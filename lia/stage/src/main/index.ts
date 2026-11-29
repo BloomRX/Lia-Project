@@ -368,11 +368,19 @@ async function main(): Promise<void> {
     return result && await stillActive() ? result : { status: 'cancelled' }
   })
 
-  ipcMain.handle(stageMemoryGet, async (event) => {
+  ipcMain.handle(stageMemoryGet, async (event, expectedConversation: unknown) => {
     if (!authorized(event))
       return { ok: false, code: 'invalid' }
-    const context = await history.memoryContext().catch(() => ({}))
-    return memory.get(context)
+    const context = await history.memoryContext().catch(() => undefined)
+    if (expectedConversation !== undefined && expectedConversation !== context?.conversationId)
+      return { ok: false, code: 'unavailable' }
+    if (!authorized(event))
+      return { ok: false, code: 'invalid' }
+    const result = await memory.get(context ?? {})
+    const latest = await history.memoryContext().catch(() => undefined)
+    if (latest?.conversationId !== context?.conversationId || latest?.projectId !== context?.projectId)
+      return { ok: false, code: 'unavailable' }
+    return authorized(event) ? result : { ok: false, code: 'invalid' }
   })
   let exportingMemory = false
   ipcMain.handle(stageMemoryExport, async (event) => {

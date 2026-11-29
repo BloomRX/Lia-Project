@@ -161,3 +161,28 @@ binário instalado. O tempo observado não estabelece desempenho geral
 para conversa, voz ou outros modelos. A evidência Windows, a configuração
 do motor e as capturas ficam em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-memoria-instalada/`.
+
+## Notas para retomar junto à mensagem
+
+**Notas para retomar** aparece abaixo do campo da mensagem quando existem
+notas válidas da conversa ou do projeto atual. Abra o painel para ler as
+notas da mais recente à mais antiga e conferir o escopo. Notas globais
+continuam disponíveis no painel Memória. Com o uso de memória desativado,
+o atalho abre a preferência sem ativá-la e mantém os trechos recolhidos.
+
+**Usar esta nota** volta ao campo de mensagem e mostra, no compositor, o
+texto escolhido para a próxima requisição com IA local. Trocar de
+conversa ou reiniciar descarta a seleção. O Main verifica a conversa
+antes e depois da leitura. A interface também descarta respostas de um
+contexto que já mudou. O armazenamento e a seleção explícita do próximo
+envio usam os contratos de Memória existentes.
+
+- PASS Electron Windows 43.4.1 com perfil descartável e HTTP sintético.
+  `node lia/desktop/scripts/check-native-memory-note.mjs` confirmou teclado
+  e foco, revisão do opt-in, identificação do escopo e seleção explícita.
+  Voltou à conversa anterior do projeto e conferiu o histórico e a nota.
+  Uma leitura foi pausada no Main durante a troca de projeto para
+  verificar que o IPC recusa o retorno atrasado.
+- PASS de 26 testes focados de memória, histórico e chat, build, lint,
+  typecheck e checagem do diff. O teste específico do atalho não mede
+  qualidade de texto gerado por um modelo real.

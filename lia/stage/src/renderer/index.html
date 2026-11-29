@@ -42,6 +42,12 @@
       #hub-context-fields input, #hub-context-result { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
       #hub-context-status { overflow-wrap: anywhere; margin-block: .4rem; }
       #chat-memory-summary { overflow-wrap: anywhere; margin-block-end: .4rem; }
+      #resume-notes { min-inline-size: 0; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
+      #resume-notes-controls { min-inline-size: 0; margin: 0; border: 0; padding: 0; }
+      #resume-notes-list { display: grid; gap: .55rem; list-style: none; max-block-size: 12rem; overflow: auto; margin: .55rem 0 0; padding: 0 .3rem .3rem; }
+      #resume-notes-list li { overflow-wrap: anywhere; padding: .4rem; background: var(--lia-foundation-surface); border-radius: .4rem; }
+      #resume-notes-list small { display: block; color: var(--lia-foundation-muted); margin-block: .2rem .35rem; }
+      #resume-notes-enable { margin-block-start: .4rem; }
       #memory-controls { min-inline-size: 0; }
       #avatar-canvas { width: 100%; height: 16rem; }
     </style>
@@ -53,6 +59,13 @@
       <form>
         <label for="message" data-translate>Mensagem</label>
         <textarea id="message" rows="3" maxlength="8000" required></textarea>
+        <details id="resume-notes" hidden>
+          <summary id="resume-notes-heading" data-translate>Notas para retomar</summary>
+          <fieldset id="resume-notes-controls" disabled>
+            <ul id="resume-notes-list" aria-labelledby="resume-notes-heading"></ul>
+            <button id="resume-notes-enable" type="button" hidden data-translate>Revisar uso da memória</button>
+          </fieldset>
+        </details>
         <div id="chat-memory" hidden>
           <p id="chat-memory-summary" role="status"></p>
           <button id="chat-memory-remove" type="button" data-translate>Retirar nota do envio</button>
@@ -190,7 +203,7 @@
         <p id="hub-skill-status" role="status"></p>
         <ol id="hub-skill-events"></ol>
       </details>
-      <details>
+      <details id="memory-panel">
         <summary data-translate>Memória</summary>
         <p data-translate>As notas ficam neste perfil e só entram em conversas com a IA local.</p>
         <fieldset id="memory-controls" disabled>
