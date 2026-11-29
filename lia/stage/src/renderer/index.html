@@ -28,7 +28,8 @@
       #project-suggestion-text { box-sizing: border-box; width: 100%; }
       #project-suggestion-text:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
       @media (forced-colors: active) { #project-suggestion-text:focus { outline-color: Highlight; } }
-      #project-suggestion-source { overflow-wrap: anywhere; white-space: pre-wrap; margin-block: .35rem 0; }
+      :is(#project-suggestion-source, #project-suggestion-previous, .project-next-step) { overflow-wrap: anywhere; white-space: pre-wrap; margin-block: .35rem 0; }
+      #note-review-next-step-fields:not([hidden]) { display: grid; gap: .35rem; }
       form { display: grid; gap: .65rem; }
       textarea, button, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { font: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .6rem; }
       textarea, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { background: var(--lia-foundation-input); color: inherit; max-inline-size: 100%; }
@@ -313,6 +314,10 @@
         </details>
         <label for="note-review-text" data-translate>Texto da nota</label>
         <textarea id="note-review-text" rows="4" maxlength="500" required autofocus></textarea>
+        <div id="note-review-next-step-fields" hidden>
+          <label for="note-review-next-step" data-translate>Próximo passo</label>
+          <textarea id="note-review-next-step" rows="2" maxlength="500"></textarea>
+        </div>
         <p id="note-review-limit" hidden data-translate>A mensagem tem mais de 500 caracteres. Escreva um resumo ou copie um trecho.</p>
         <div id="note-review-scope-controls">
           <label for="note-review-scope" data-translate>Escopo da nota</label>
@@ -332,10 +337,11 @@
     <dialog id="project-suggestion" aria-labelledby="project-suggestion-title" aria-describedby="project-suggestion-help">
       <form>
         <h2 id="project-suggestion-title" data-translate>Próximo passo do projeto</h2>
-        <p id="project-suggestion-help" data-translate>A IA local sugere um passo a partir do ponto de retomada. Revise antes de levar ao rascunho.</p>
+        <p id="project-suggestion-help" data-translate>Revise a sugestão da IA local antes de guardar no projeto ou inserir no rascunho.</p>
         <details>
           <summary data-translate>Ver ponto utilizado</summary>
           <p id="project-suggestion-source"></p>
+          <p id="project-suggestion-previous" hidden><strong data-translate>Próximo passo guardado</strong><br><span></span></p>
         </details>
         <div id="project-suggestion-content" hidden>
           <label for="project-suggestion-text" data-translate>Sugestão editável</label>
@@ -345,6 +351,7 @@
         <div id="project-suggestion-actions">
           <button id="project-suggestion-cancel" type="button" autofocus data-translate>Fechar sugestão</button>
           <button id="project-suggestion-use" type="submit" disabled data-translate>Inserir no rascunho</button>
+          <button id="project-suggestion-save" type="button" disabled data-translate>Guardar no projeto</button>
         </div>
       </form>
     </dialog>

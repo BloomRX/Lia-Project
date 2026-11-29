@@ -79,7 +79,10 @@ explícito em um envio e ausência do ponto em outras requisições e projetos.
 no Electron Windows com HTTP local sintético. Consulte `nextProjectStep`
 no relatório. O roteiro confere o conteúdo enviado, foco, edição, preservação
 do rascunho, ausência de envio automático e cancelamento durante a troca de
-projeto.
+projeto. Também guarda o texto revisado, recusa uma escrita com revisão
+antiga, cancela a substituição, reabre o Stage e verifica que o passo
+aparece apenas no projeto correspondente. O roteiro inclui o passo em
+um envio local explícito e, depois, o remove sem perder o ponto original.
 
 ### Origem do contexto enviado
 
