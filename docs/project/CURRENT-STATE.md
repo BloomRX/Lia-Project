@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Trecho Markdown no próximo envio local.** A revisão mostra origem, linhas e texto antes de selecionar. A Lia confere a versão do arquivo antes do envio e mantém a troca apenas na sessão. O Electron Windows com serviço local sintético confirmou cancelamento, remoção, recuperação após HTTP 429 e ausência da troca no histórico e no turno seguinte. [Fluxo e evidências](LIA-MEMORY-V2.1-B.md#usar-um-trecho-em-uma-mensagem)
+
 - **Busca nas notas Markdown pelo chat.** Pedidos explícitos oferecem a busca na pasta autorizada do projeto ativo. Após confirmação, o painel de Memória mostra fonte, linhas e trecho. O Electron Windows confirmou preservação do rascunho, cancelamento na troca de conversa e zero requisições ao modelo durante a busca. [Fluxo e evidência](LIA-MEMORY-V2.1-B.md#busca-pelo-chat)
 
 - **Relógio sugerido no chat.** Perguntas diretas sobre a data ou a hora oferecem consulta e envio comum. A consulta exige confirmação nativa e mostra a leitura do sistema para perguntas sem nota selecionada. O Electron Windows confirmou os dois caminhos, recusa, foco e revogação do plano após edição. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#sugestão-contextual-do-relógio)

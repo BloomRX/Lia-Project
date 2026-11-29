@@ -50,6 +50,12 @@ escolha antes da leitura. O servidor local sintético verifica que a busca
 fica fora do modelo. O CI salva o relatório e as capturas da proposta e
 dos resultados.
 
+O mesmo roteiro cobre o turno com trecho revisado. As respostas do
+diálogo são injetadas no Electron após conferir suas opções. O gate
+verifica o texto e as linhas enviados ao HTTP local, a recusa de arquivo
+alterado, a remoção da seleção por HTTP 429 e a ausência da troca no
+histórico e na próxima requisição. Consulte `reviewedExcerpt` no relatório.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

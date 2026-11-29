@@ -4,6 +4,14 @@ export interface StageMemorySelection {
   conversationId: string
 }
 
+export interface StageMarkdownSelection {
+  kind: 'markdown'
+  id: string
+  conversationId: string
+}
+
+export type StageContextSelection = StageMemorySelection | StageMarkdownSelection
+
 export interface StageClockChoice {
   proposalId: string
   choice: 'consult' | 'without-clock'

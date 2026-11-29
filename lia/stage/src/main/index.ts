@@ -134,7 +134,14 @@ async function main(): Promise<void> {
   const history = createStageHistory(join(app.getPath('userData'), 'lia-chat-history.json'))
   const markdown = createStageMarkdown(join(app.getPath('userData'), 'lia-markdown-sources.json'))
   let markdownSearch: AbortController | undefined
+  let markdownReview: AbortController | undefined
   let markdownContextRevision = 0
+  const clearMarkdownContext = () => {
+    markdownContextRevision++
+    markdownSearch?.abort()
+    markdownReview?.abort()
+    markdown.clearTurn()
+  }
   const persona = createStagePersona(join(app.getPath('userData'), 'personality'))
   const send = createStageChat({
     storage: history,
@@ -147,6 +154,11 @@ async function main(): Promise<void> {
       if (!context || context.conversationId !== selection.conversationId)
         return { ok: false, code: 'missing' }
       return memory.recallSelected(selection.id, selection.updatedAt, context)
+    },
+    async prepareMarkdown(selection) {
+      const context = await history.memoryContext().catch(() => undefined)
+      if (context?.projectId && context.conversationId === selection.conversationId)
+        return markdown.prepare(context.projectId, selection)
     },
     readCredential: providerId => vault.getSecret(providerId, 'apiKey'),
     readPersona: async id => (await persona.read(id))?.prompt,
@@ -198,8 +210,7 @@ async function main(): Promise<void> {
     releaseMicrophone()
     cancel()
     recording?.abort()
-    markdownContextRevision++
-    markdownSearch?.abort()
+    clearMarkdownContext()
     imageCopy?.abort()
     readingHubContext?.abort()
     const hubCancellation = hubSkill.cancel().catch(() => undefined)
@@ -371,13 +382,14 @@ async function main(): Promise<void> {
     const context = await history.memoryContext().catch(() => undefined)
     if (!owner || !context?.projectId)
       return { status: 'no-project' }
-    if (expectedConversation !== undefined
-      && (action !== 'search' || expectedConversation !== context.conversationId))
+    const needsConversation = action === 'review' || action === 'dismiss'
+    if ((needsConversation || expectedConversation !== undefined)
+      && ((!needsConversation && action !== 'search') || expectedConversation !== context.conversationId))
       return { status: 'cancelled' }
     const project = context.projectId
     const stillActive = async () => {
       const current = await history.memoryContext().catch(() => undefined)
-      return !closingStage && revision === markdownContextRevision && authorized(event)
+      return !closingStage && revision === markdownContextRevision && Boolean(authorized(event))
         && current?.conversationId === context.conversationId && current?.projectId === project
     }
     if (!await stillActive())
@@ -390,8 +402,45 @@ async function main(): Promise<void> {
         return { status: 'busy' }
       const controller = new AbortController()
       markdownSearch = controller
-      try { result = await markdown.search(project, query, controller.signal) }
+      try { result = await markdown.search(project, query, controller.signal, context.conversationId) }
       finally { markdownSearch = undefined }
+    }
+    else if (action === 'review' || action === 'dismiss') {
+      if (typeof query !== 'string' || query.length !== 36 || !context.conversationId)
+        return { status: 'unavailable' }
+      if (action === 'dismiss') {
+        markdown.dismiss(query)
+        return { status: 'dismissed' }
+      }
+      if (active || updatingHistory || markdownReview)
+        return { status: 'busy' }
+      const controller = new AbortController()
+      markdownReview = controller
+      try {
+        result = await markdown.review(project, context.conversationId, query, async (hit) => {
+          const locale = await readLocale()
+          if (controller.signal.aborted || !await stillActive())
+            return false
+          const { response } = await dialog.showMessageBox(owner, {
+            type: 'question',
+            title: 'Lia',
+            message: stageText(locale, 'Usar este trecho com a IA local?'),
+            detail: `${hit.path} · ${stageText(locale, 'Linhas')} ${hit.lineStart}–${hit.lineEnd}\n\n${hit.excerpt}\n\n${stageText(locale, 'Somente no próximo envio de texto. Esta troca fica apenas nesta sessão.')}`,
+            buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Usar trecho')],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+            signal: controller.signal,
+          })
+          return response === 1 && !controller.signal.aborted && await stillActive()
+        })
+        if (result.status === 'selected')
+          send.clearProposal()
+      }
+      catch {
+        return { status: controller.signal.aborted ? 'cancelled' : 'unavailable' }
+      }
+      finally { markdownReview = undefined }
     }
     else if (action === 'disconnect')
       result = await markdown.disconnect(project)
@@ -620,8 +669,7 @@ async function main(): Promise<void> {
       return undefined
     updatingHistory = true
     try {
-      markdownContextRevision++
-      markdownSearch?.abort()
+      clearMarkdownContext()
       const state = await history.changeConversation(action, typeof id === 'string' ? id : undefined)
       if (state) {
         updateAnswer()

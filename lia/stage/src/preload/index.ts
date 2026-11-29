@@ -1,4 +1,4 @@
-import type { StageChatIntent, StageMemorySelection } from '../shared/chat-ipc.ts'
+import type { StageChatIntent, StageContextSelection } from '../shared/chat-ipc.ts'
 import type { ExpressionPhase } from '../shared/expression-phase.ts'
 
 import type { LiaMemoryMutation } from '../../../core/src/memory/contracts.ts'
@@ -77,7 +77,7 @@ contextBridge.exposeInMainWorld('liaStageImage', {
 
 contextBridge.exposeInMainWorld('liaStageMemory', {
   get: (conversationId?: string) => ipcRenderer.invoke(stageMemoryGet, conversationId),
-  markdown: (action: 'status' | 'search' | 'connect' | 'disconnect', query?: string, expectedConversation?: string) =>
+  markdown: (action: 'status' | 'search' | 'connect' | 'disconnect' | 'review' | 'dismiss', query?: string, expectedConversation?: string) =>
     ipcRenderer.invoke(stageMarkdown, action, query, expectedConversation),
   exportNotes: () => ipcRenderer.invoke(stageMemoryExport),
   mutate: (request: LiaMemoryMutation, scope: string | undefined, conversationId: string) =>
@@ -96,7 +96,7 @@ contextBridge.exposeInMainWorld('liaStageChat', {
   changeConversation: (action: 'create' | 'create-project' | 'select' | 'delete', id?: string) => ipcRenderer.invoke(stageConversationChange, action, id),
   importHistory: (file: string) => ipcRenderer.invoke(stageHistoryImport, file),
   changeHistory: (action: 'enable' | 'disable' | 'clear') => ipcRenderer.invoke(stageHistoryChange, action),
-  send: (message: string, image?: Uint8Array, intent?: StageChatIntent, selection?: StageMemorySelection) => ipcRenderer.invoke(stageChatSend, message, image, intent, selection),
+  send: (message: string, image?: Uint8Array, intent?: StageChatIntent, selection?: StageContextSelection) => ipcRenderer.invoke(stageChatSend, message, image, intent, selection),
   cancel: () => ipcRenderer.invoke(stageChatCancel),
   dismissClock: (id: string) => ipcRenderer.invoke(stageChatDismissClock, id),
   speak: (request?: true | string) => ipcRenderer.invoke(stageChatSpeak, request),

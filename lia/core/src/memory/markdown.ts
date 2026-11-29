@@ -45,6 +45,61 @@ export async function selectMarkdownRoot(path: string): Promise<MarkdownRoot | u
   catch { return undefined }
 }
 
+async function readMarkdownFile(path: string, reserve: (size: number) => boolean, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const stat = await lstat(path, { bigint: true })
+  if (!stat.isFile() || stat.nlink !== 1n || !await canonical(path))
+    return undefined
+  const size = Number(stat.size)
+  if (!reserve(size))
+    return undefined
+  signal?.throwIfAborted()
+  const file = await open(path, 'r')
+  try {
+    const opened = await file.stat({ bigint: true })
+    if (identityOf(opened) !== identityOf(stat) || opened.size !== stat.size || !await canonical(path))
+      return undefined
+    const data = Buffer.alloc(size + 1)
+    let read = 0
+    while (read < data.length) {
+      signal?.throwIfAborted()
+      const result = await file.read(data, read, data.length - read, read)
+      if (!result.bytesRead)
+        break
+      read += result.bytesRead
+    }
+    signal?.throwIfAborted()
+    const latest = await lstat(path, { bigint: true })
+    if (read !== size || latest.mtimeNs !== stat.mtimeNs || latest.ctimeNs !== stat.ctimeNs
+      || identityOf(latest) !== identityOf(stat) || latest.nlink !== 1n || !await canonical(path))
+      return undefined
+    return { buffer: data.subarray(0, size), size, modifiedAt: new Date(Number(stat.mtimeMs)).toISOString() }
+  }
+  finally { await file.close() }
+}
+
+export async function verifyMarkdownHit(root: MarkdownRoot, hit: MarkdownHit, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (isAbsolute(hit.path) || hit.path.split(/[\\/]/u).some(part => !part || internal(part) || part.includes(':'))
+    || !hit.path.toLowerCase().endsWith('.md'))
+    return false
+  try {
+    if ((await selectMarkdownRoot(root.path))?.identity !== root.identity)
+      return false
+    const document = await readMarkdownFile(join(root.path, hit.path),
+      size => size === hit.size && size <= markdownLimits.fileBytes, signal)
+    if (!document || createHash('sha256').update(document.buffer).digest('hex') !== hit.sha256)
+      return false
+    const verified = await selectMarkdownRoot(root.path)
+    signal.throwIfAborted()
+    return verified?.identity === root.identity
+  }
+  catch {
+    signal.throwIfAborted()
+    return false
+  }
+}
+
 export async function searchMarkdown(root: MarkdownRoot, query: string, signal?: AbortSignal) {
   signal?.throwIfAborted()
   const current = await selectMarkdownRoot(root.path)
@@ -78,43 +133,25 @@ export async function searchMarkdown(root: MarkdownRoot, query: string, signal?:
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md'))
         continue
       try {
-        const stat = await lstat(path, { bigint: true })
-        if (!stat.isFile() || stat.nlink !== 1n || !await canonical(path))
-          continue
-        const size = Number(stat.size)
-        if (size > markdownLimits.fileBytes || bytes + size + 1 > markdownLimits.totalBytes) { limited = true; continue }
-        signal?.throwIfAborted()
-        const file = await open(path, 'r')
-        let buffer: Buffer
-        try {
-          const opened = await file.stat({ bigint: true })
-          if (identityOf(opened) !== identityOf(stat) || opened.size !== stat.size || !await canonical(path))
-            continue
-          const data = Buffer.alloc(size + 1)
-          bytes += size + 1
-          let read = 0
-          while (read < data.length) {
-            signal?.throwIfAborted()
-            const result = await file.read(data, read, data.length - read, read)
-            if (!result.bytesRead)
-              break
-            read += result.bytesRead
+        const document = await readMarkdownFile(path, (size) => {
+          if (size > markdownLimits.fileBytes || bytes + size + 1 > markdownLimits.totalBytes) {
+            limited = true
+            return false
           }
-          signal?.throwIfAborted()
-          const latest = await lstat(path, { bigint: true })
-          if (read !== size || latest.mtimeNs !== stat.mtimeNs || latest.ctimeNs !== stat.ctimeNs || identityOf(latest) !== identityOf(stat) || latest.nlink !== 1n || !await canonical(path))
-            continue
-          buffer = data.subarray(0, size)
-        }
-        finally { await file.close() }
+          bytes += size + 1
+          return true
+        }, signal)
         signal?.throwIfAborted()
+        if (!document)
+          continue
+        const { buffer, size, modifiedAt } = document
         const lines = new TextDecoder('utf-8', { fatal: true }).decode(buffer).split(/\r?\n/)
         const line = lines.findIndex(value => terms(value).includes(needle))
         if (line < 0)
           continue
         if (hits.length >= markdownLimits.results) { limited = true; continue }
         hits.push({ path: relative(root.path, path), sha256: createHash('sha256').update(buffer).digest('hex'),
-          size, modifiedAt: new Date(Number(stat.mtimeMs)).toISOString(), lineStart: line + 1, lineEnd: line + 1,
+          size, modifiedAt, lineStart: line + 1, lineEnd: line + 1,
           excerpt: lines[line]!.slice(0, markdownLimits.excerpt) })
       }
       catch { signal?.throwIfAborted() }

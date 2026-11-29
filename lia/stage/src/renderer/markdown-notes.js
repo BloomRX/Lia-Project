@@ -18,6 +18,36 @@ function controls(busy) {
   disconnect.disabled = !source || busy
   query.disabled = !source || busy
   search.disabled = !source || busy
+  for (const button of results.querySelectorAll('button'))
+    button.disabled = busy
+}
+
+async function reviewHit(hit) {
+  const observed = generation
+  const conversation = conversationId
+  controls(true)
+  try {
+    const result = await window.liaStageMemory.markdown('review', hit.id, conversation)
+    if (observed !== generation) {
+      if (result.status === 'selected')
+        void window.liaStageMemory.markdown('dismiss', result.reference.id, conversation).catch(() => {})
+      return
+    }
+    if (result.status === 'selected')
+      results.dispatchEvent(new CustomEvent('lia:markdown-selected', { detail: result }))
+    else if (result.status === 'busy')
+      status.textContent = t('Aguarde a operação em andamento nas notas.')
+    else if (result.status !== 'cancelled')
+      status.textContent = t('O trecho mudou ou está indisponível. Busque e revise novamente.')
+  }
+  catch {
+    if (observed === generation)
+      status.textContent = t('O trecho mudou ou está indisponível. Busque e revise novamente.')
+  }
+  finally {
+    if (observed === generation)
+      controls(false)
+  }
 }
 
 function showHits(hits) {
@@ -30,7 +60,11 @@ function showHits(hits) {
     excerpt.style.whiteSpace = 'pre-wrap'
     excerpt.style.overflowWrap = 'anywhere'
     excerpt.textContent = hit.excerpt
-    row.append(origin, excerpt)
+    const review = document.createElement('button')
+    review.type = 'button'
+    review.textContent = t('Revisar trecho')
+    review.addEventListener('click', () => void reviewHit(hit))
+    row.append(origin, excerpt, review)
     return row
   }))
 }
@@ -59,6 +93,8 @@ async function run(action, expectedConversation) {
       status.textContent = t('Aguarde a operação em andamento nas notas.')
     else
       status.textContent = t('Pasta de notas indisponível.')
+    if ((action === 'connect' && result.status === 'connected') || (action === 'disconnect' && result.status === 'disconnected'))
+      results.dispatchEvent(new Event('lia:markdown-source-changed'))
   }
   catch {
     if (observed === generation)

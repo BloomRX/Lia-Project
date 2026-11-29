@@ -83,6 +83,66 @@ test('isolates grants across projects, persists selection and reconciles sources
   assert.deepEqual(await createStageMarkdown(config).search(a, 'ignore'), { status: 'disconnected' })
 })
 
+test('binds one approved excerpt to the source, project and conversation and consumes it only once', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'lia-markdown-review-'))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  const source = join(temp, 'notes')
+  const note = join(source, 'farol.md')
+  await mkdir(source)
+  await writeFile(note, 'Farol original')
+  const config = join(temp, 'sources.json')
+  const owner = createStageMarkdown(config)
+  const project = randomUUID()
+  const conversation = randomUUID()
+  const signal = new AbortController().signal
+  const routeUnchanged = async () => true
+  await owner.connect(project, async () => source)
+  const result = await owner.search(project, 'farol', signal, conversation)
+  assert.ok(result.status === 'ready' && result.hits[0])
+  const hit = result.hits[0]
+  assert.deepEqual(await owner.review(randomUUID(), conversation, hit.id, routeUnchanged), { status: 'unavailable' })
+  assert.deepEqual(await owner.review(project, randomUUID(), hit.id, routeUnchanged), { status: 'unavailable' })
+  assert.deepEqual(await owner.review(project, conversation, randomUUID(), routeUnchanged), { status: 'unavailable' })
+  assert.deepEqual(await owner.review(project, conversation, hit.id, async () => false), { status: 'cancelled' })
+  const confirm = async () => {
+    const approval = await owner.review(project, conversation, hit.id, async (reviewed) => {
+      assert.deepEqual(reviewed, hit)
+      return true
+    })
+    assert.equal(approval.status, 'selected')
+    return approval.reference
+  }
+  const reference = await confirm()
+  assert.equal(owner.prepare(project, { ...reference, id: hit.id }), undefined)
+  assert.equal(owner.prepare(project, { ...reference, conversationId: randomUUID() }), undefined)
+  assert.equal(createStageMarkdown(config).prepare(project, reference), undefined)
+  const turn = owner.prepare(project, reference)
+  assert.ok(turn)
+  assert.deepEqual(JSON.parse(turn.text), { arquivo: 'farol.md', linhas: [1, 1], trecho: 'Farol original' })
+  await writeFile(note, 'Farol alterado')
+  assert.equal(await turn.consume(signal, routeUnchanged), false)
+  await writeFile(note, 'Farol original')
+  assert.equal(await turn.consume(signal, async () => false), false)
+  assert.equal(await turn.consume(signal, async () => {
+    await writeFile(note, 'Farol alterado durante a validação da rota')
+    return true
+  }), false)
+  await writeFile(note, 'Farol original')
+  const concurrent = await Promise.all([turn.consume(signal, routeUnchanged), turn.consume(signal, routeUnchanged)])
+  assert.deepEqual(concurrent.sort(), [false, true])
+  assert.equal(owner.prepare(project, reference), undefined)
+
+  const dismissed = await confirm()
+  const dismissedTurn = owner.prepare(project, dismissed)
+  assert.ok(dismissedTurn)
+  owner.dismiss(dismissed.id)
+  assert.equal(await dismissedTurn.consume(signal, routeUnchanged), false)
+  const disconnected = await confirm()
+  await owner.disconnect(project)
+  assert.equal(owner.prepare(project, disconnected), undefined)
+  assert.equal(await readFile(note, 'utf8'), 'Farol original')
+})
+
 test('bounds traversal and result count for a folder of several thousand notes', async (t) => {
   const source = await mkdtemp(join(tmpdir(), 'lia-markdown-many-'))
   t.after(() => rm(source, { recursive: true, force: true }))
