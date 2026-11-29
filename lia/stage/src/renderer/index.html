@@ -25,11 +25,11 @@
       textarea, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { background: var(--lia-foundation-input); color: inherit; max-inline-size: 100%; }
       textarea { resize: vertical; }
       button { min-width: 6rem; background: var(--lia-foundation-raised); color: inherit; }
-      button[type="submit"]:not(#suggest-clock) { background: var(--lia-foundation-action); color: var(--lia-foundation-on-action); }
-      button[type="submit"]:not(#suggest-clock):hover:not(:disabled) { background: var(--lia-foundation-action-hover); }
+      form > div > button[type="submit"]:not(#suggest-clock) { background: var(--lia-foundation-action); color: var(--lia-foundation-on-action); }
+      form > div > button[type="submit"]:not(#suggest-clock):hover:not(:disabled) { background: var(--lia-foundation-action-hover); }
       button:disabled { opacity: .55; }
-      :focus-visible { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
-      @media (forced-colors: active) { :focus-visible { outline-color: Highlight; } }
+      :focus-visible, #clock-proposal-actions button:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
+      @media (forced-colors: active) { :focus-visible, #clock-proposal-actions button:focus { outline-color: Highlight; } }
       #status { min-height: 1.6em; color: var(--lia-foundation-muted); }
       #traits-fieldset { min-inline-size: 0; margin: .5rem 0 0; }
       #trait-inputs { display: grid; gap: .35rem; margin-bottom: .65rem; }
@@ -42,6 +42,8 @@
       #hub-context-fields input, #hub-context-result { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
       #hub-context-status { overflow-wrap: anywhere; margin-block: .4rem; }
       #chat-memory-summary { overflow-wrap: anywhere; margin-block-end: .4rem; }
+      #clock-proposal { border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
+      #clock-proposal-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block-start: .45rem; }
       #resume-notes { min-inline-size: 0; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
       #resume-notes-controls { min-inline-size: 0; margin: 0; border: 0; padding: 0; }
       #resume-notes-list { display: grid; gap: .55rem; list-style: none; max-block-size: 12rem; overflow: auto; margin: .55rem 0 0; padding: 0 .3rem .3rem; }
@@ -97,6 +99,13 @@
           <button id="suggest-clock" type="submit" data-translate>Sugerir plano para data e hora</button>
           <button id="cancel" type="button" disabled data-translate>Cancelar</button>
         </div>
+        <section id="clock-proposal" aria-labelledby="clock-proposal-text" hidden>
+          <p id="clock-proposal-text" data-translate>Plano sugerido. Posso consultar a data e a hora deste computador para responder.</p>
+          <div id="clock-proposal-actions">
+            <button id="clock-consult" type="submit" aria-describedby="clock-proposal-text" data-translate>Consultar relógio</button>
+            <button id="clock-without" type="submit" aria-describedby="clock-proposal-text" data-translate>Enviar sem consultar</button>
+          </div>
+        </section>
       </form>
       <div>
         <label for="microphone" data-translate>Microfone</label>

@@ -86,14 +86,105 @@ test('clock permission is opt-in and unknown tool calls cannot trigger a follow-
 test('suggests or requests confirmation without dispatching a model or capability', async () => {
   const send = fixture([{ ...record, baseUrl: 'http://127.0.0.1:1234/v1' }])
   const signal = new AbortController().signal
-  assert.deepEqual(await send('Hora?', signal, undefined, { capability: 'local-clock', mode: 'suggest' }),
-    { ok: false, code: 'capability-suggested', capability: 'local-clock' })
+  const suggested = await send('Hora?', signal, undefined, { capability: 'local-clock', mode: 'suggest' })
+  assert.ok(!suggested.ok && suggested.code === 'capability-suggested')
+  assert.equal(suggested.capability, 'local-clock')
+  assert.match(suggested.proposalId, /^[a-f0-9-]{36}$/)
   assert.deepEqual(await send('Hora?', signal, undefined, { capability: 'local-clock', mode: 'request' }),
     { ok: false, code: 'confirmation-required', capability: 'local-clock' })
   assert.deepEqual(await send('Hora?', signal, undefined, { capability: 'hub-tool', mode: 'request' }),
     { ok: false, code: 'invalid' })
   assert.deepEqual(await send('Hora?', signal, undefined, { capability: 'local-clock', mode: 'request', confirmed: true }),
     { ok: false, code: 'invalid' })
+})
+
+test('suggests a clock check before contacting a model, then can send the exact question without tools', async () => {
+  const local = { ...record, baseUrl: 'http://127.0.0.1:1234/v1' }
+  const requests: { tools?: unknown, messages: { content: unknown }[] }[] = []
+  const send = createStageChat({
+    async fetch(_url, init) {
+      requests.push(JSON.parse(String(init?.body)))
+      return Response.json({ choices: [{ message: { content: 'Resposta.' } }] })
+    },
+    async readProduct() {
+      return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
+    },
+    async readTransports() {
+      return { schemaVersion: 1, revision: 1, records: [local], tombstones: [], migration: { version: 1, imported: [] } }
+    },
+  })
+  const signal = new AbortController().signal
+  for (const text of ['Lia, que horas são agora?', 'Qual é a data de hoje?', 'What’s today’s date?']) {
+    const result = await send(text, signal)
+    assert.ok(!result.ok && result.code === 'capability-suggested')
+    assert.equal(requests.length, 0)
+  }
+  const question = 'What time is it?'
+  const prior = await send(question, signal)
+  const proposal = await send(question, signal)
+  assert.ok(!prior.ok && prior.code === 'capability-suggested' && !proposal.ok && proposal.code === 'capability-suggested')
+  send.clearProposal(prior.proposalId)
+  const skip = { proposalId: proposal.proposalId, choice: 'without-clock' }
+  assert.deepEqual(await send(question, signal, undefined, skip, async () => assert.fail('Unexpected clock confirmation')),
+    { ok: true, text: 'Resposta.' })
+  assert.equal(requests[0]?.tools, undefined)
+  assert.equal(requests[0]?.messages.at(-1)?.content, question)
+  assert.deepEqual(await send(question, signal, undefined, skip), { ok: false, code: 'proposal-unavailable' })
+  for (const text of ['Qual é a hora da reunião?', 'Explique a frase “que horas são?”', 'A data da viagem já foi escolhida.'])
+    assert.deepEqual(await send(text, signal), { ok: true, text: 'Resposta.' })
+  assert.equal(requests.length, 4)
+  assert.ok(requests.every(request => request.tools === undefined))
+})
+
+test('invalidates a clock proposal when the draft, note, route or conversation changes', async () => {
+  const local = { ...record, baseUrl: 'http://127.0.0.1:1234/v1' }
+  const send = fixture([local])
+  const question = 'Que horas são?'
+  const signal = new AbortController().signal
+  const denied = { ok: false, code: 'proposal-unavailable' }
+  for (const change of ['draft', 'note', 'route', 'conversation', 'dismiss'] as const) {
+    const proposal = await send(question, signal)
+    assert.ok(!proposal.ok && proposal.code === 'capability-suggested')
+    if (change === 'route')
+      local.baseUrl = 'http://127.0.0.1:4321/v1'
+    if (change === 'conversation')
+      send.clearContext()
+    if (change === 'dismiss')
+      send.clearProposal(proposal.proposalId)
+    const confirm = { proposalId: proposal.proposalId, choice: 'consult' }
+    const text = change === 'draft' ? 'Outra pergunta' : question
+    const note = change === 'note' ? memorySelection : undefined
+    assert.deepEqual(await send(text, signal, undefined, confirm, async () => assert.fail('Unexpected clock confirmation'), note), denied)
+  }
+})
+
+test('answers an approved clock proposal from the OS without calling a model, memory or credentials', async (t) => {
+  const now = new Date('2026-11-29T13:48:50.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const local = { ...record, baseUrl: 'http://127.0.0.1:1234/v1' }
+  const send = createStageChat({
+    async fetch() { return assert.fail('Clock result must be local') },
+    async recallMemory() { return assert.fail('Clock must not read memory') },
+    readCredential: () => assert.fail('Clock must not access credentials'),
+    async readProduct() {
+      return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } },
+        preferences: { language: 'en-US' } } }
+    },
+    async readTransports() {
+      return { schemaVersion: 1, revision: 1, records: [local], tombstones: [], migration: { version: 1, imported: [] } }
+    },
+  })
+  const signal = new AbortController().signal
+  const question = 'What time is it?'
+  const suggested = await send(question, signal)
+  assert.ok(!suggested.ok && suggested.code === 'capability-suggested')
+  assert.deepEqual(await send(question, signal, undefined, { proposalId: suggested.proposalId, choice: 'consult' }, async () => false),
+    { ok: false, code: 'cancelled' })
+  const retry = await send(question, signal)
+  assert.ok(!retry.ok && retry.code === 'capability-suggested')
+  assert.deepEqual(await send(question, signal, undefined, { proposalId: retry.proposalId, choice: 'consult' }, async () => true), {
+    ok: true, text: `This computer’s clock · ${now.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'long' })}`, localVoiceOnly: true,
+  })
 })
 
 test('does not dispatch or recall private context if the local route changes during confirmation', async () => {
@@ -247,7 +338,7 @@ test('uses a bound chat credential only for the configured HTTPS origin', async 
   assert.deepEqual(await send('oi', new AbortController().signal, undefined, false, undefined, memorySelection),
     { ok: false, code: 'memory-note-local-only' })
   assert.equal(calls, 0)
-  const submit = () => send('oi', new AbortController().signal)
+  const submit = () => send('Que horas são?', new AbortController().signal)
   assert.deepEqual(await submit(), { ok: true, text: 'Resposta' })
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
   assert.deepEqual(await send('Imagem', new AbortController().signal, png), { ok: true, text: 'Resposta' })

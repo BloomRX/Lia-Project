@@ -114,9 +114,12 @@ reviewForm.addEventListener('submit', async (event) => {
 })
 
 function showSelection(value) {
+  const changed = selection !== value
   selection = value
   selectedNote.hidden = !selection
   selectionSummary.textContent = selection ? t('Nota para o próximo envio com IA local') + ' · ' + selection.text : ''
+  if (changed)
+    selectedNote.dispatchEvent(new Event('lia:memory-selection-changed'))
 }
 
 export function selectedMemory() {

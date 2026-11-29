@@ -147,6 +147,7 @@ record.addEventListener('click', async () => {
           return
         }
         draft.value = text
+        draft.dispatchEvent(new Event('input'))
         finish(job, t('Transcrição inserida. Revise antes de enviar.'))
         draft.focus()
       }

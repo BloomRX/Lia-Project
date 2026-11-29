@@ -4,8 +4,16 @@ export interface StageMemorySelection {
   conversationId: string
 }
 
+export interface StageClockChoice {
+  proposalId: string
+  choice: 'consult' | 'without-clock'
+}
+
+export type StageChatIntent = boolean | { capability: 'local-clock', mode: 'suggest' | 'request' } | StageClockChoice
+
 export const stageChatSend = 'lia:stage:chat:send'
 export const stageChatCancel = 'lia:stage:chat:cancel'
+export const stageChatDismissClock = 'lia:stage:chat:dismiss-clock'
 export const stageChatSpeak = 'lia:stage:chat:speak'
 export const stageChatStopSpeech = 'lia:stage:chat:stop-speech'
 export const stageChatAuthorizePlayback = 'lia:stage:chat:authorize-playback'

@@ -1,4 +1,4 @@
-import type { StageMemorySelection } from '../shared/chat-ipc.ts'
+import type { StageChatIntent, StageMemorySelection } from '../shared/chat-ipc.ts'
 import type { ExpressionPhase } from '../shared/expression-phase.ts'
 
 import type { LiaMemoryMutation } from '../../../core/src/memory/contracts.ts'
@@ -9,6 +9,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
+import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceVisibility } from '../shared/chat-ipc.ts'
 import { stageExpressionChanged, stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
@@ -95,8 +96,9 @@ contextBridge.exposeInMainWorld('liaStageChat', {
   changeConversation: (action: 'create' | 'create-project' | 'select' | 'delete', id?: string) => ipcRenderer.invoke(stageConversationChange, action, id),
   importHistory: (file: string) => ipcRenderer.invoke(stageHistoryImport, file),
   changeHistory: (action: 'enable' | 'disable' | 'clear') => ipcRenderer.invoke(stageHistoryChange, action),
-  send: (message: string, image?: Uint8Array, intent?: boolean | { capability: 'local-clock', mode: 'suggest' }, selection?: StageMemorySelection) => ipcRenderer.invoke(stageChatSend, message, image, intent, selection),
+  send: (message: string, image?: Uint8Array, intent?: StageChatIntent, selection?: StageMemorySelection) => ipcRenderer.invoke(stageChatSend, message, image, intent, selection),
   cancel: () => ipcRenderer.invoke(stageChatCancel),
+  dismissClock: (id: string) => ipcRenderer.invoke(stageChatDismissClock, id),
   speak: (request?: true | string) => ipcRenderer.invoke(stageChatSpeak, request),
   authorizePlayback: (token: string) => ipcRenderer.invoke(stageChatAuthorizePlayback, token),
   stopSpeech: () => ipcRenderer.invoke(stageChatStopSpeech),

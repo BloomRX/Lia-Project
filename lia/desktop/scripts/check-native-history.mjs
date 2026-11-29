@@ -352,28 +352,61 @@ try {
     }
   }, response)
   const callIndex = requests.length
-  await page.getByLabel('Mensagem', { exact: true }).fill('Que horas são?')
+  const clockDraft = page.getByLabel('Mensagem', { exact: true })
+  const clockSend = page.getByRole('button', { name: 'Enviar', exact: true })
+  const clockPlan = page.locator('#clock-proposal')
+  const withoutClock = page.getByRole('button', { name: 'Enviar sem consultar', exact: true })
+  const consultClock = page.getByRole('button', { name: 'Consultar relógio', exact: true })
+  await clockDraft.fill('Que horas são?')
   await page.getByRole('button', { name: 'Sugerir plano para data e hora' }).click()
-  await page.getByText(/^Plano sugerido\./).waitFor()
+  await clockPlan.waitFor()
   assert.equal(requests.length, callIndex)
-  assert.equal(await page.getByLabel('Mensagem', { exact: true }).inputValue(), 'Que horas são?')
+  assert.equal(await clockDraft.inputValue(), 'Que horas são?')
+  await clockDraft.fill('Que horas são no Japão?')
+  await clockPlan.waitFor({ state: 'hidden' })
+  const dismissed = await page.evaluate(async () => {
+    const proposal = await window.liaStageChat.send('Que horas são?')
+    await window.liaStageChat.dismissClock(proposal.proposalId)
+    return window.liaStageChat.send('Que horas são?', undefined, { proposalId: proposal.proposalId, choice: 'without-clock' })
+  })
+  assert.deepEqual(dismissed, { ok: false, code: 'proposal-unavailable' })
+  await clockDraft.fill('Que horas são?')
+  await clockSend.click()
+  await clockPlan.waitFor()
+  assert.equal(requests.length, callIndex)
+  assert.equal(await withoutClock.evaluate(element => element === document.activeElement), true)
+  await mkdir(join(root, 'captures'), { recursive: true })
+  await page.screenshot({ path: join(root, 'captures', 'sugestao-relogio.png') })
   await confirmClock(0)
-  await clock.check()
-  await page.getByRole('textbox', { name: 'Mensagem' }).fill('Que horas são?')
-  await page.getByRole('button', { name: 'Enviar', exact: true }).click()
-  await page.getByRole('button', { name: 'Enviar', exact: true }).waitFor()
-  await page.waitForFunction(() => !document.querySelector('#allow-clock').disabled)
+  await consultClock.click()
+  await page.getByText('Envio cancelado.', { exact: true }).waitFor()
   assert.equal(requests.length, callIndex)
-  assert.equal(await page.getByRole('textbox', { name: 'Mensagem' }).inputValue(), 'Que horas são?')
+  assert.equal(await clockDraft.inputValue(), 'Que horas são?')
   await confirmClock(1)
+  await clockSend.click()
+  await clockPlan.waitFor()
+  assert.equal(requests.length, callIndex)
+  await consultClock.click()
+  await page.getByText(/^Lia: Relógio deste computador · .*\d{2}:\d{2}:\d{2}/).waitFor()
+  assert.equal(requests.length, callIndex)
   await clock.check()
-  await submit(page, 'Que horas são?', callIndex + 2)
+  await clockDraft.fill('Consulte o relógio deste computador.')
+  await clockSend.click()
+  await page.getByText(`Lia: Resposta ${callIndex + 2}`, { exact: true }).waitFor()
   assert.equal(requests[callIndex].messages.at(-1).role, 'user')
   assert.deepEqual(requests[callIndex + 1].messages.at(-1).tool_call_id, 'clock_fixture')
   assert.equal(requests[callIndex + 1].messages.at(-1).role, 'tool')
   assert.match(requests[callIndex + 1].messages.at(-1).content, /\d{2}:\d{2}:\d{2}/)
   assert.equal(requests[callIndex + 1].tools, undefined)
   assert.equal(await clock.isChecked(), false)
+  await clockDraft.fill('Qual é a data de hoje?')
+  await clockSend.click()
+  await clockPlan.waitFor()
+  assert.equal(requests.length, callIndex + 2)
+  await withoutClock.click()
+  await page.getByText(`Lia: Resposta ${callIndex + 3}`, { exact: true }).waitFor()
+  assert.equal(requests.at(-1).tools, undefined)
+  assert.equal(requests.at(-1).messages.at(-1).content, 'Qual é a data de hoje?')
   await submit(page, 'Mensagem sem ferramenta', requests.length + 1)
   assert.equal(requests.at(-1).tools, undefined)
   assert.equal(requests.at(-1).messages.some(message => message.role === 'tool'), false)
@@ -565,7 +598,6 @@ try {
   await confirmDraftAction('Guardar rascunho', true, 'Substituir o rascunho guardado desta conversa?')
   await page.getByText('Rascunho guardado neste dispositivo.', { exact: true }).waitFor()
   assert.equal(requests.length, beforeDraftRequests)
-  await mkdir(join(root, 'captures'))
   await page.screenshot({ path: join(root, 'captures', 'rascunho-guardado.png') })
 
   await submit(page, 'Uma pergunta separada na conversa Alfa.', requests.length + 1)
@@ -616,6 +648,10 @@ try {
   await page.getByText('Draft saved on this device.', { exact: true }).waitFor()
   await draftButton('Restore draft').waitFor()
   await draftButton('Delete draft').waitFor()
+  await page.getByLabel('Message', { exact: true }).fill('What time is it?')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.getByRole('button', { name: 'Check the clock', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Send without checking', exact: true }).waitFor()
   assert.equal(requests.length, beforeDraftRequests + 2)
 
   // Hold the cleanup's final quit so the live renderer can attempt one late write.
@@ -639,8 +675,10 @@ try {
   report.designFoundation = { colorsApplied: true, keyboardFocusVisible: true }
   report.simulatedExpression = { successfulReply: true, localMutedPlayback: withVoice ? true : null }
   report.localClockRoundTrip = true
-  report.clockSuggestion = { draftPreserved: true, noModelRequest: true }
-  report.clockConfirmation = { dialogResponse: 'injected', deniedWithoutRequest: true, acceptedRoundTrip: true }
+  report.clockSuggestion = { contextual: true, draftPreserved: true, noModelRequest: true, editedDraftInvalidated: true,
+    dismissedIdRejected: true, safeChoiceFocused: true, sendWithoutTool: true, locales: ['pt-BR', 'en-US'] }
+  report.clockConfirmation = { dialogResponse: 'injected', deniedWithoutRequest: true,
+    localReadingWithoutModel: true, manualRoundTrip: true }
   report.identityStableWithImportedPersona = true
   report.singleMessageRemoved = { dialogResponse: 'injected', remainingReplyVisible: true }
   report.scopedMemory = { explicitScope: true, projectIsolation: true, conversationIsolation: true, globalsRecalled: true, restart: true, scopedExport: true }

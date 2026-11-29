@@ -82,6 +82,43 @@ delegada permanecem indisponíveis.
 Próxima ação concreta. Definir estados expressivos simulados, ligados aos
 eventos reais de conversa e expostos aos consumidores de voz e presença.
 
+### Sugestão contextual do relógio
+
+Ao enviar uma pergunta direta sobre a hora ou a data atual, o Main
+pode propor a consulta do relógio. A regra reconhece texto em pt-BR
+e en-US, exige uma conexão de IA local configurada e só atua em
+mensagens sem imagem. A sugestão preserva a mensagem e aparece
+antes de qualquer requisição ao modelo. **Enviar sem consultar**
+manda a pergunta como um turno de texto comum.
+
+**Consultar relógio** abre a confirmação nativa com **Cancelar** como
+padrão. O Main aceita cada proposta uma vez e revalida a rota.
+O identificador fica vinculado ao texto e à nota selecionada.
+Editar, anexar, mudar a seleção de nota ou trocar de conversa
+invalida a proposta. Recusar preserva a pergunta para revisão.
+
+Em perguntas diretas sem nota selecionada, a resposta identificada
+como **Relógio deste computador** vem do sistema. Ela pode aparecer
+no histórico opt-in, fica fora do contexto reutilizado pelo modelo e
+pode ser lida por voz local. O caminho manual de autorização por
+turno continua usando o protocolo de ferramenta quando precisa
+responder com o modelo.
+
+Dois ensaios exploratórios com Qwen local devolveram HTTP 200 nos
+dois passos e receberam o resultado da ferramenta. Para a pergunta
+direta, as respostas finais ficaram sem horário verificável. Isso
+motivou usar a leitura do sistema para esse caso.
+
+PASS no Electron Windows em um perfil descartável. O gate
+confirmou foco em **Enviar sem consultar**, rejeição da proposta
+revogada, cancelamento sem envio, leitura direta sem modelo e
+envio comum sem ferramenta. O fluxo manual de ida e volta foi
+exercitado com HTTP sintético e respostas do diálogo injetadas.
+A regressão manual em Node no Windows também passou com Qwen
+3.5 9B e llama.cpp 12424 em loopback. Foram duas respostas HTTP
+200 e o horário final coincidiu com a leitura enviada à ferramenta.
+[Roteiro Windows](../../Tests/windows/README-completion.md#sugestão-contextual-do-relógio)
+
 ## Meta 05 com expressão no chat e na reprodução
 
 A Meta 04 está publicada em `a97d8f33`. O Stage exibe repouso, foco,

@@ -48,6 +48,15 @@ export function composeStageContext(
 
 export type CognitiveDecision = 'respond' | 'suggest' | 'confirm' | 'dispatch-clock' | 'invalid'
 
+/** Only direct questions about the current clock are candidates for a suggestion. */
+export function asksForLocalTime(input: string): boolean {
+  const question = input.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+    .replaceAll('’', "'").replace(/\s+/g, ' ').replace(/[?!.]+$/u, '')
+    .replace(/^(?:lia, |por favor, |please,? )+/u, '')
+    .replace(/,? (?:por favor|please)$/u, '')
+  return /^(?:que horas sao(?: agora)?|qual (?:e )?a hora(?: atual| agora)?|que dia e hoje|qual (?:e )?a data (?:de hoje|atual)|what time is it(?: now)?|what day is it(?: today)?|what(?: is|'s) (?:the date today|today's date))$/u.test(question)
+}
+
 /** The Renderer can request an action, but only an explicit per-turn opt-in grants execution. */
 export function decideStageTurn(intent: unknown): CognitiveDecision {
   if (intent === undefined || intent === false)

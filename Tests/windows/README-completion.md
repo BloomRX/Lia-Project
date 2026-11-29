@@ -31,6 +31,16 @@ encerramento e ausência do rascunho no envio de outra pergunta na
 mesma conversa e em outro projeto. O resumo fica no campo `savedDraft`
 do relatório. As respostas às confirmações são dadas pelo roteiro.
 
+### Sugestão contextual do relógio
+
+O mesmo gate em `lia/desktop/scripts/check-native-history.mjs` envia
+perguntas diretas sobre o relógio em pt-BR e en-US. Confere o
+rascunho, foco, revogação após edição, as duas escolhas e a
+confirmação nativa com resposta injetada. O relógio direto usa
+o horário do sistema. O servidor sintético verifica o envio sem
+consulta e o fluxo manual com a ferramenta. Consulte
+`clockSuggestion` e `clockConfirmation` no relatório.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

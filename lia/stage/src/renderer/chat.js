@@ -13,6 +13,9 @@ const draftStatus = document.querySelector('#draft-status')
 const savedDraftActions = document.querySelector('#saved-draft-actions')
 const allowClock = document.querySelector('#allow-clock')
 const suggestClock = document.querySelector('#suggest-clock')
+const clockProposalPanel = document.querySelector('#clock-proposal')
+const clockConsult = document.querySelector('#clock-consult')
+const clockWithout = document.querySelector('#clock-without')
 const send = document.querySelector('button[type="submit"]')
 const cancel = document.querySelector('#cancel')
 const messages = document.querySelector('#messages')
@@ -75,6 +78,7 @@ let unsavedMessages = false
 let hasDraft = false
 let savedDraftText
 let draftBusy = false
+let clockProposal
 
 async function loadVoiceAutoPlay() {
   try {
@@ -110,6 +114,7 @@ void loadVoiceAutoPlay()
 
 function clearAttachment() {
   attachment = undefined
+  discardClockProposal()
   imageFile.value = ''
   imageRemove.hidden = true
   imageCopy.hidden = true
@@ -222,7 +227,7 @@ const errors = {
   'memory-note-unavailable': t('A nota escolhida mudou ou está indisponível. Escolha-a novamente em Memória.'),
   'memory-note-local-only': t('Use uma IA local para enviar a nota ou retire-a da mensagem.'),
   'persona-unavailable': t('Este cartão não está disponível para esta conexão. Use IA local ou selecione a personalidade padrão.'),
-  'capability-suggested': t('Plano sugerido. Marque a consulta e envie a mensagem. Se confirmar, a Lia poderá consultar o relógio deste computador e usar o resultado na resposta.'),
+  'proposal-unavailable': t('A sugestão ficou desatualizada. Envie a mensagem novamente.'),
   'tool-unavailable': t('A consulta de data e hora está disponível em mensagens de texto com IA local compatível.'),
   'rate-limit': t('A conexão de IA atingiu seu limite de uso. Aguarde e tente novamente.'),
   timeout: t('A IA demorou para responder. Tente novamente.'),
@@ -299,6 +304,18 @@ function updateDraftActions() {
   savedDraftActions.hidden = !hasDraft
 }
 
+function clearClockProposal() {
+  clockProposal = undefined
+  clockProposalPanel.hidden = true
+}
+
+function discardClockProposal() {
+  const id = clockProposal?.id
+  clearClockProposal()
+  if (id)
+    void window.liaStageChat.dismissClock(id).catch(() => {})
+}
+
 async function changeDraft(action) {
   const button = action === 'save' ? draftSave : action === 'restore' ? draftRestore : draftDelete
   if (button.disabled || !recordCancel.disabled || send.disabled || historyEnabled.disabled)
@@ -321,6 +338,7 @@ async function changeDraft(action) {
         throw new Error('draft-restore')
       savedDraftText = restored
       message.value = restored
+      discardClockProposal()
       message.focus()
       draftStatus.textContent = t('Rascunho retomado. Revise antes de enviar.')
     }
@@ -345,7 +363,11 @@ async function changeDraft(action) {
   }
 }
 
-message.addEventListener('input', updateDraftActions)
+message.addEventListener('input', () => {
+  discardClockProposal()
+  updateDraftActions()
+})
+document.querySelector('#chat-memory').addEventListener('lia:memory-selection-changed', discardClockProposal)
 draftSave.addEventListener('click', () => void changeDraft('save'))
 draftRestore.addEventListener('click', () => void changeDraft('restore'))
 draftDelete.addEventListener('click', () => void changeDraft('delete'))
@@ -361,8 +383,10 @@ function updateClearAction() {
 }
 
 function showConversation(state) {
-  if (state.activeId !== activeConversation)
+  if (state.activeId !== activeConversation) {
     draftStatus.textContent = ''
+    discardClockProposal()
+  }
   if (state.activeId !== activeConversation || !state.hasDraft)
     savedDraftText = undefined
   hasDraft = state.hasDraft
@@ -635,12 +659,21 @@ form.addEventListener('submit', async (event) => {
   const text = message.value.trim()
   if (send.disabled || copyingImage || draftBusy || !text)
     return
+  const choice = event.submitter === clockConsult ? 'consult' : event.submitter === clockWithout ? 'without-clock' : undefined
+  if (choice && (clockProposal?.text !== text || attachment)) {
+    discardClockProposal()
+    status.textContent = errors['proposal-unavailable']
+    message.focus()
+    return
+  }
+  const intent = choice ? { proposalId: clockProposal.id, choice }
+    : event.submitter === suggestClock ? { capability: 'local-clock', mode: 'suggest' }
+      : allowClock.checked
+  clearClockProposal()
 
   send.disabled = true
   updateClearAction()
   cancelRequested = false
-  const suggestion = event.submitter === suggestClock
-  const clockAllowed = allowClock.checked
   const note = selectedMemory()
   allowClock.checked = false
   allowClock.disabled = true
@@ -658,9 +691,20 @@ form.addEventListener('submit', async (event) => {
       status.textContent = errors.cancelled
       return
     }
-    const intent = suggestion ? { capability: 'local-clock', mode: 'suggest' } : clockAllowed
     const result = await window.liaStageChat.send(text, bytes, intent, note)
     if (!result.ok) {
+      if (result.code === 'capability-suggested') {
+        if (cancelRequested || message.value.trim() !== text || selectedMemory() !== note || attachment) {
+          void window.liaStageChat.dismissClock(result.proposalId).catch(() => {})
+          status.textContent = cancelRequested ? errors.cancelled : errors['proposal-unavailable']
+        }
+        else {
+          clockProposal = { id: result.proposalId, text }
+          clockProposalPanel.hidden = false
+          status.textContent = ''
+        }
+        return
+      }
       status.textContent = errors[result.code] ?? errors.unavailable
       if (result.code === 'memory-note-unavailable')
         clearSelectedMemory(note)
@@ -704,7 +748,10 @@ form.addEventListener('submit', async (event) => {
     suggestClock.disabled = false
     imagePick.disabled = false
     imageRemove.disabled = false
-    message.focus()
+    if (clockProposal)
+      clockWithout.focus()
+    else
+      message.focus()
   }
 })
 
