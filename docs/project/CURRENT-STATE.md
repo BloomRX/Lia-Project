@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Retomada por voz em loopback.** No Electron 43.4.1 no Windows, o Stage transcreveu um WAV em pt-BR por microfone virtual com Whisper, enviou o rascunho revisado com a nota escolhida ao Qwen local e reproduziu a resposta pelo Kokoro CPU em modo silenciado. A transcrição levou 0,83 s e a reprodução começou 23,59 s após pedir a leitura. [Ensaio, WAV e limites](LIA-MEMORY-V2.1-A.md#retomada-por-voz)
+
 - **Notas para retomar junto à mensagem.** O Stage mostra um atalho para notas válidas da conversa ou do projeto atual e devolve o foco ao compositor ao escolher uma. Com a memória desativada, o atalho leva à preferência sem mudar a autorização. O Electron Windows confirmou reabertura, envio explícito e descarte de uma leitura atrasada após a troca. [Fluxo e gate](LIA-MEMORY-V2.1-A.md#notas-para-retomar-junto-à-mensagem)
 
 - **Memória com modelo local no Stage instalado.** O NSIS privado de `b4edac04` confirmou gravação do texto revisado, reabertura e resposta com o código guardado pelo Qwen 3.5 9B em llama.cpp. O ensaio restaurou o Robô Pêndulo e recusou a mesma nota em outro projeto. O CI exercita o mesmo executável instalado com HTTP sintético. [Perfil de teste, medições e limites](LIA-MEMORY-V2.1-A.md#retomada-no-stage-instalado)

@@ -88,6 +88,31 @@ O relatório de memória e as capturas ficam dentro da pasta do gate de
 instalação. O ensaio de desinstalação confere também a retirada do Stage
 e do seu ASAR.
 
+### Retomada por voz com serviços locais
+
+Prepare o Stage e inicie o servidor de chat e o de transcrição compatível
+com OpenAI em portas distintas de `127.0.0.1`. Para repetir o ensaio
+com whisper.cpp, sirva `/v1/audio/transcriptions` com `ggml-tiny`
+multilíngue, português, FFmpeg para WebM e sem aceleração.
+O Kokoro local deve estar instalado e apto a sintetizar com Dora.
+
+A entrada é um WAV sintético PCM mono de 16 kHz com a frase
+“Qual palavra escolhemos para identificar o projeto Neblina?” em até
+quatro segundos. Defina `RUNNER_TEMP` para guardar a evidência no
+diretório escolhido.
+
+```powershell
+node lia/desktop/scripts/check-native-memory-note.mjs --local-port=19381 --local-model=qwen3.5-9b-lia-qa --stt-port=19382 --voice-input='<arquivo WAV>'
+```
+
+O gate configura um perfil descartável. O Chromium usa sua entrada
+virtual e a saída silenciada. O teste para a captura, verifica o
+rascunho do STT e registra a correção quando necessária. Depois confirma
+a resposta do modelo com a nota escolhida, o WAV não silencioso gerado
+pelo Kokoro, o avanço da reprodução e a parada. O relatório diferencia
+esse cenário do HTTP sintético do CI. Somente dados de teste passam pelos
+serviços locais.
+
 O roteiro legado e sua documentação podem ser reproduzidos em um checkout
 separado no commit [5cba44cc](https://github.com/BloomRX/Lia-Project/tree/5cba44ccfb721b5301c3ed3c0796c92aba30c9ef/Tests/windows).
 Os resultados e comandos históricos em relatórios anteriores se referem

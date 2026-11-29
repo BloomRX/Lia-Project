@@ -186,3 +186,43 @@ envio usam os contratos de Memória existentes.
 - PASS de 26 testes focados de memória, histórico e chat, build, lint,
   typecheck e checagem do diff. O teste específico do atalho não mede
   qualidade de texto gerado por um modelo real.
+
+## Retomada por voz
+
+PASS Windows 11 x64 no Stage de desenvolvimento em `a767020b` com
+Electron 43.4.1, whisper.cpp 1.8.4 com `ggml-tiny` multilíngue em CPU,
+Qwen 3.5 9B em llama.cpp 12424 e Kokoro local em CPU. O perfil
+descartável reabriu com o histórico e o Robô Pêndulo. O operador de
+teste selecionou a nota pelo atalho novo. O microfone virtual do Chromium
+capturou a pergunta sintética em pt-BR e liberou a trilha ao transcrever.
+
+A transcrição saiu com um artigo a mais e a palavra Neblina partida em
+duas linhas. O roteiro verificou o conteúdo reconhecido e corrigiu
+o rascunho de forma explícita antes de enviar. O Qwen devolveu o código
+da nota, e a leitura sob demanda gerou um WAV PCM mono de 24 kHz
+com 17,51 s, decodificável e com amostras não silenciosas.
+O player avançou com saída silenciada e parou ao receber o comando.
+O Main recusou a nota em outro projeto. Duas saídas com código zero,
+nenhum erro do Renderer e os servidores do ensaio foram encerrados.
+
+| Etapa | Tempo |
+| --- | ---: |
+| Parar gravação até o rascunho do Whisper | 0,83 s |
+| Enviar com a nota até a resposta do Qwen | 5,85 s |
+| Clicar em Ouvir resposta até a reprodução | 23,59 s |
+
+Havia 6.922 MiB de RAM livre antes da inicialização e 884 MiB após
+subir Qwen e Whisper. Uma amostra durante a síntese registrou 54 MiB
+livres. A latência do Kokoro e a pressão de memória limitam a
+experiência observada. Houve uma tentativa que parou no avatar antes
+da primeira requisição e outra que capturou a divergência da
+transcrição. A última execução passou com seleção pelo controle normal
+de arquivo e revisão explícita do rascunho.
+
+Esta execução usou entrada virtual e reprodução silenciada. Hardware
+físico, inteligibilidade audível, uso prolongado e a cadeia de voz
+no pacote instalado ainda não foram avaliados neste ensaio. A regressão
+sintética de memória também passou separadamente. O
+[roteiro Windows](../../Tests/windows/README-completion.md#retomada-por-voz-com-serviços-locais)
+lista os pré-requisitos. Ambiente, captura, WAV e logs em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-retomada-voz/`.
