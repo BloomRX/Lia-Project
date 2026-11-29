@@ -1,4 +1,4 @@
-import type { LiaMemoryContext, LiaMemoryEntry, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryResult, LiaMemoryScope, LiaMemoryState } from './contracts.ts'
+import type { LiaMemoryContext, LiaMemoryEntry, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryRead, LiaMemoryResult, LiaMemoryScope, LiaMemoryState } from './contracts.ts'
 
 import { randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -11,8 +11,7 @@ const empty = (): LiaMemoryState => ({ schemaVersion: 1, enabled: false, entries
 const fail = (code: 'invalid' | 'unavailable' | 'limit' | 'missing'): LiaMemoryResult<never> => ({ ok: false, code })
 const queues = new Map<string, Promise<unknown>>()
 
-export interface LiaSelectedMemory {
-  text: string
+export interface LiaSelectedMemory extends LiaMemoryRead {
   expiresAt?: number
 }
 function object(value: unknown): value is Record<string, unknown> {
@@ -124,6 +123,14 @@ export function createLiaMemoryStore(params: { filePath: string }) {
   async function read(): Promise<LiaMemoryState> {
     return await readDocument(filePath) ?? empty()
   }
+  const recallContext = (query: string, context: LiaMemoryContext = {}) => serial(async (): Promise<LiaMemoryResult<LiaMemoryRead>> => {
+    if (typeof query !== 'string' || query.length > LIA_MEMORY_LIMITS.query)
+      return fail('invalid')
+    try {
+      return { ok: true, value: buildMemoryContext(await read(), query, context) }
+    }
+    catch { return fail('unavailable') }
+  })
   async function write(state: LiaMemoryState, publish = rename): Promise<void> {
     await mkdir(dirname(filePath), { recursive: true })
     const temp = `${filePath}.${randomUUID()}.tmp`
@@ -259,17 +266,14 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         if (!entry)
           return fail('missing')
         const expiresAt = entry.metadata?.expiresAt
-        return { ok: true, value: { text: formatMemoryContext([entry]), ...(expiresAt ? { expiresAt: Date.parse(expiresAt) } : {}) } }
+        return { ok: true, value: { ...formatMemoryContext([entry]), ...(expiresAt ? { expiresAt: Date.parse(expiresAt) } : {}) } }
       }
       catch { return fail('unavailable') }
     }),
-    recall: (query: string, context: LiaMemoryContext = {}) => serial(async (): Promise<LiaMemoryResult<string>> => {
-      if (typeof query !== 'string' || query.length > LIA_MEMORY_LIMITS.query)
-        return fail('invalid')
-      try {
-        return { ok: true, value: buildMemoryContext(await read(), query, context) }
-      }
-      catch { return fail('unavailable') }
-    }),
+    recallContext,
+    async recall(query: string, context?: LiaMemoryContext): Promise<LiaMemoryResult<string>> {
+      const result = await recallContext(query, context)
+      return result.ok ? { ok: true, value: result.value.text } : result
+    },
   }
 }

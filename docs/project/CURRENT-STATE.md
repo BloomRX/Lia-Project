@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Origem do contexto enviado.** O Stage mostra as notas que acompanharam uma requisição e abre a revisão original na Memória. O Electron Windows com Qwen local confirmou a referência após reiniciar. Respostas a trechos Markdown mostram arquivo e linhas na sessão. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#origem-do-contexto-no-chat)
+
 - **Ponto de retomada por projeto.** Registre onde parou e o próximo passo no Stage. O ponto reaparece ao reabrir e pode ser revisado e selecionado para um envio local. O Qwen local recuperou o código do ponto após reabrir o Electron Windows. O gate sintético confirmou isolamento, edição e ausência do ponto em envios comuns. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#ponto-de-retomada-do-projeto)
 
 - **Trecho Markdown no próximo envio local.** A revisão mostra origem, linhas e texto antes de selecionar. A Lia confere a versão do arquivo antes do envio e mantém a troca apenas na sessão. O Electron Windows com serviço local sintético confirmou cancelamento, remoção, recuperação após HTTP 429 e ausência da troca no histórico e no turno seguinte. [Fluxo e evidências](LIA-MEMORY-V2.1-B.md#usar-um-trecho-em-uma-mensagem)

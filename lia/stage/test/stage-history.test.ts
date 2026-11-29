@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -33,6 +33,29 @@ test('removing one saved message keeps its partner visible and excludes the inco
   assert.deepEqual((await reopened.get()).turns, removed.turns)
   assert.deepEqual((await reopened.changeConversation('select', other.activeId))?.turns,
     [{ user: 'Pergunta B', assistant: 'Resposta B' }])
+})
+
+test('stores only valid note references with the answer and removes them with it', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-sources-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'history.json')
+  const route = 'a'.repeat(64)
+  const history = createStageHistory(path)
+  await history.setEnabled(true)
+  const source = { kind: 'project-resume', mode: 'selected', scope: 'project',
+    id: '10000000-0000-0000-0000-000000000001', updatedAt: '2026-11-29T10:00:00.000Z' } as const
+  const turn = { route, user: 'Pergunta', assistant: 'Resposta', reusable: false }
+  await history.append({ ...turn, contextSources: [source] })
+  const withText = { ...source, excerpt: 'Trecho privado de teste' }
+  await history.append({ ...turn, contextSources: [withText] })
+  const reopened = createStageHistory(path)
+  const view = await reopened.get()
+  assert.deepEqual(view.turns.map(item => item.contextSources), [[source], undefined])
+  assert.doesNotMatch(await readFile(path, 'utf8'), /Trecho privado de teste/)
+  assert.deepEqual(await reopened.recall(route), [])
+  const removed = await reopened.removeMessage(view.activeId, view.revision, 0, 'assistant')
+  assert.deepEqual(removed?.turns[0], { user: 'Pergunta', assistant: '' })
+  assert.doesNotMatch(await readFile(path, 'utf8'), /contextSources/)
 })
 
 test('history is opt-in, bounded, route-scoped and clearable', async (t) => {

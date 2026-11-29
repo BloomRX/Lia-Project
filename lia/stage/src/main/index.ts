@@ -147,7 +147,7 @@ async function main(): Promise<void> {
     storage: history,
     async recallMemory(query) {
       const context = await history.memoryContext().catch(() => ({}))
-      return memory.recall(query, context)
+      return memory.recallContext(query, context)
     },
     async recallSelectedMemory(selection) {
       const context = await history.memoryContext().catch(() => undefined)

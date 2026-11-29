@@ -1,9 +1,9 @@
 import type { LiaProductConfigRead } from '@lia/core/product/config'
 
 import type { TransportSnapshot } from '../../../core/src/transports/contracts.ts'
-import type { LiaMemoryResult } from '../../../core/src/memory/contracts.ts'
+import type { LiaMemoryRead, LiaMemoryResult } from '../../../core/src/memory/contracts.ts'
 import type { LiaSelectedMemory } from '../../../core/src/memory/store.ts'
-import type { StageClockChoice, StageMarkdownSelection, StageMemorySelection } from '../shared/chat-ipc.ts'
+import type { StageClockChoice, StageContextSource, StageMarkdownSelection, StageMemorySelection } from '../shared/chat-ipc.ts'
 import type { CognitiveTurn } from './stage-cognition.ts'
 import type { createStageHistory } from './stage-history.ts'
 import type { StageMarkdownTurn } from './stage-markdown.ts'
@@ -23,7 +23,7 @@ import { asksForLocalTime, composeStageContext, decideStageTurn, defaultPersonal
 interface StageChatDependencies {
   fetch?: typeof globalThis.fetch
   storage?: ReturnType<typeof createStageHistory>
-  recallMemory?: (query: string) => Promise<LiaMemoryResult<string>>
+  recallMemory?: (query: string) => Promise<LiaMemoryResult<LiaMemoryRead>>
   recallSelectedMemory?: (selection: StageMemorySelection) => Promise<LiaMemoryResult<LiaSelectedMemory>>
   prepareMarkdown?: (selection: StageMarkdownSelection) => Promise<StageMarkdownTurn | undefined>
   readCredential?: (providerId: string) => string | undefined
@@ -33,7 +33,7 @@ interface StageChatDependencies {
 }
 
 export type StageChatResult
-  = | { ok: true, text: string, historyUnavailable?: true, localVoiceOnly?: true, sessionOnly?: true }
+  = | { ok: true, text: string, historyUnavailable?: true, localVoiceOnly?: true, sessionOnly?: true, contextSources?: StageContextSource[] }
     | { ok: false, code: 'capability-suggested', capability: 'local-clock', proposalId: string }
     | { ok: false, code: 'confirmation-required', capability: 'local-clock' }
     | { ok: false, code: 'proposal-unavailable' }
@@ -160,7 +160,9 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
 
   async function saveTurn(result: Extract<StageChatResult, { ok: true }>, route: string, text: string, reusable: boolean): Promise<StageChatResult> {
     try {
-      await storage?.append({ route, user: text, assistant: result.text.slice(0, 8_000), reusable })
+      const sources = result.contextSources?.filter(source => source.kind !== 'markdown')
+      await storage?.append({ route, user: text, assistant: result.text.slice(0, 8_000), reusable,
+        ...(sources?.length ? { contextSources: sources } : {}) })
       return result
     }
     catch {
@@ -266,7 +268,8 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       const credential = definition.localOnly ? undefined : credentialForDestination(readCredential?.(providerId), providerId, destination, 'chat')
       if (!definition.localOnly && !credential)
         return unavailableConfiguration()
-      const context = excerpt?.text ?? (selected?.ok ? selected.value.text : recalled?.ok ? recalled.value : '')
+      const noteContext = selected?.ok ? selected.value : recalled?.ok ? recalled.value : undefined
+      const context = excerpt?.text ?? noteContext?.text ?? ''
       const expiresAt = selected?.ok ? selected.value.expiresAt : undefined
       const fetchWithContext: typeof globalThis.fetch = async (url, init) => {
         // The runtime can yield while preparing its request. Validate immediately before the network call.
@@ -308,10 +311,14 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       if (credential && response.text.includes(credential))
         return { ok: false, code: 'unavailable' }
       if (excerpt)
-        return { ok: true, text: response.text, localVoiceOnly: true, sessionOnly: true }
+        return { ok: true, text: response.text, localVoiceOnly: true, sessionOnly: true, contextSources: [excerpt.source] }
       if (!context && !attachment && !useClock)
         current.turns = [...current.turns, { user: text, assistant: response.text.slice(0, 8_000) }].slice(-historyTurns)
-      const result = { ok: true as const, text: response.text, ...(selection ? { localVoiceOnly: true as const } : {}) }
+      const sources: StageContextSource[] | undefined = noteContext?.references.map(reference => ({
+        ...reference, mode: selection ? 'selected' : 'recalled',
+      }))
+      const result = { ok: true as const, text: response.text, ...(selection ? { localVoiceOnly: true as const } : {}),
+        ...(sources?.length ? { contextSources: sources } : {}) }
       if (!attachment && (!credential || !text.includes(credential)))
         return saveTurn(result, route, text, !context && !useClock)
       return result

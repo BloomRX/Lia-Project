@@ -209,6 +209,27 @@ function scopeLabel(entry) {
   return t(entry.scope?.kind === 'project' ? 'Projeto atual' : entry.scope?.kind === 'conversation' ? 'Conversa atual' : 'Global')
 }
 
+export async function showReferencedMemory(source) {
+  const expected = conversationId
+  if (!expected)
+    return 'unavailable'
+  const observed = contextRevision
+  const result = await memory.get(expected).catch(() => undefined)
+  if (!result?.ok || observed !== contextRevision || (controls.disabled && current))
+    return 'unavailable'
+  render(result.value)
+  const available = result.value.entries.some(entry => entry.id === source.id && entry.updatedAt === source.updatedAt
+    && (entry.scope?.kind ?? 'global') === source.scope && Boolean(entry.projectResume) === (source.kind === 'project-resume'))
+  if (!available)
+    return 'missing'
+  const row = [...entries.children].find(item => item.dataset.noteId === source.id)
+  if (!row)
+    return 'unavailable'
+  document.querySelector('#memory-panel').open = true
+  row.focus()
+  return 'shown'
+}
+
 function expired(entry) {
   return Boolean(entry.metadata?.expiresAt && Date.parse(entry.metadata.expiresAt) <= Date.now())
 }
@@ -291,6 +312,8 @@ function render(state) {
   entries.replaceChildren()
   for (const entry of state.entries) {
     const row = document.createElement('li')
+    row.dataset.noteId = entry.id
+    row.tabIndex = -1
     const text = document.createElement('span')
     text.textContent = entry.text
     const label = document.createElement('small')

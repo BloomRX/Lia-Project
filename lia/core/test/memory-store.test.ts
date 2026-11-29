@@ -256,6 +256,26 @@ test('rejects scoped data in v1 without modifying the file and caps lexical resu
   assert.equal(result.value.split('\n').length, 5)
 })
 
+test('reports only references whose note text fits in the actual prompt', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-memory-provenance-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = createLiaMemoryStore({ filePath: join(root, 'lia-memory.json') })
+  await store.mutate({ action: 'enable', enabled: true })
+  const ids = []
+  for (const prefix of ['alfa', 'beta', 'gama', 'delta']) {
+    const saved = await store.mutate({ action: 'save', text: ('Farol ' + prefix + ' ' + 'z'.repeat(500)).slice(0, 500),
+      metadata: { kind: 'project', classification: 'fact' } })
+    assert.ok(saved.ok)
+    ids.push(saved.value.entries.at(-1)!.id)
+  }
+  const result = await store.recallContext('Farol')
+  assert.ok(result.ok)
+  assert.deepEqual(result.value.references.map(source => source.id), ids.slice(0, 3))
+  assert.match(result.value.text, /gama/)
+  assert.doesNotMatch(result.value.text, /delta/)
+  assert.ok(result.value.references.every(ref => ref.kind === 'note' && ref.scope === 'global'))
+})
+
 test('uses an explicitly chosen stored note only while its revision, scope and opt-in remain current', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lia-memory-selected-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
