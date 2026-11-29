@@ -49,26 +49,33 @@ function release(job) {
   job.stream?.getTracks().forEach(track => track.stop())
 }
 
-function finish(job, message) {
+async function finish(job, message, cancelMicrophone = false) {
   release(job)
-  if (current !== job)
+  if (current !== job || job.finishing)
     return
+  job.finishing = true
+  if (cancelMicrophone && job.microphoneRequested) {
+    record.disabled = true
+    cancel.disabled = true
+    status.textContent = t('Encerrando a gravação…')
+    await window.liaStageChat.cancelTranscription().catch(() => {})
+  }
   current = undefined
   record.textContent = t('Gravar mensagem')
   record.disabled = false
   cancel.disabled = true
   microphone.disabled = false
   status.textContent = message
+  record.dispatchEvent(new CustomEvent('lia:recording-audio-hold', { detail: false }))
 }
 
 function discard() {
   const job = current
-  if (!job)
+  if (!job || job.finishing)
     return
   if (job.recorder?.state === 'recording')
     job.recorder.stop()
-  finish(job, t('Gravação cancelada.'))
-  void window.liaStageChat.cancelTranscription().catch(() => {})
+  void finish(job, t('Gravação cancelada.'), true)
 }
 
 record.addEventListener('click', async () => {
@@ -87,12 +94,18 @@ record.addEventListener('click', async () => {
   status.textContent = t('Aguardando acesso ao microfone…')
 
   try {
-    if (!MediaRecorder.isTypeSupported(mimeType) || !await window.liaStageChat.armMicrophone())
+    if (!MediaRecorder.isTypeSupported(mimeType))
       throw new Error('Microphone unavailable')
-    if (current !== job)
+    job.microphoneRequested = true
+    if (!await window.liaStageChat.armMicrophone()) {
+      job.microphoneRequested = false
+      throw new Error('Microphone unavailable')
+    }
+    if (current !== job || job.finishing)
       return
+    record.dispatchEvent(new CustomEvent('lia:recording-audio-hold', { detail: true }))
     job.stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { deviceId: { exact: deviceId } } : true })
-    if (current !== job) {
+    if (current !== job || job.finishing) {
       release(job)
       return
     }
@@ -100,7 +113,7 @@ record.addEventListener('click', async () => {
     const recorder = new MediaRecorder(job.stream, { mimeType })
     job.recorder = recorder
     recorder.addEventListener('dataavailable', ({ data }) => {
-      if (current !== job)
+      if (current !== job || job.finishing)
         return
       job.size += data.size
       if (job.size <= 24 * 1024 * 1024)
@@ -108,24 +121,24 @@ record.addEventListener('click', async () => {
       else
         discard()
     })
-    recorder.addEventListener('error', () => finish(job, t('Não foi possível gravar a mensagem.')))
+    recorder.addEventListener('error', () => finish(job, t('Não foi possível gravar a mensagem.'), true))
     recorder.addEventListener('stop', async () => {
       release(job)
-      if (current !== job)
+      if (current !== job || job.finishing)
         return
       record.disabled = true
       status.textContent = t('Transcrevendo a gravação…')
       try {
         const bytes = new Uint8Array(await new Blob(job.chunks).arrayBuffer())
-        if (current !== job)
+        if (current !== job || job.finishing)
           return
         const result = await window.liaStageChat.transcribe(bytes, mimeType)
-        if (current !== job)
+        if (current !== job || job.finishing)
           return
         if (!result.ok || !result.text.trim()) {
           finish(job, result.code === 'cancelled'
             ? t('Transcrição cancelada.')
-            : t('Não foi possível transcrever. Confira a configuração de transcrição.'))
+            : t('Não foi possível transcrever. Confira a configuração de transcrição.'), true)
           return
         }
         const text = [draft.value.trim(), result.text.trim()].filter(Boolean).join(' ')
@@ -138,7 +151,7 @@ record.addEventListener('click', async () => {
         draft.focus()
       }
       catch {
-        finish(job, t('Não foi possível transcrever a gravação.'))
+        finish(job, t('Não foi possível transcrever a gravação.'), true)
       }
     }, { once: true })
     recorder.start(500)
@@ -151,12 +164,10 @@ record.addEventListener('click', async () => {
     status.textContent = t('Gravando…')
   }
   catch (error) {
-    if (current === job)
-      void window.liaStageChat.cancelTranscription().catch(() => {})
     const key = error?.name === 'NotFoundError' || error?.name === 'OverconstrainedError'
       ? 'O microfone solicitado não está disponível.'
       : 'Não foi possível acessar o microfone.'
-    finish(job, t(key))
+    finish(job, t(key), true)
   }
 })
 

@@ -16,6 +16,7 @@ interface VoiceJob {
   synthesizing: boolean
   stopping?: Promise<void>
   controller: AbortController
+  settled: Promise<void>
 }
 
 type StageSpeechResult =
@@ -86,7 +87,8 @@ export function createStageVoice(
       return { ok: false, code: 'unavailable' } as const
     continuation = undefined
     prepared = undefined
-    const job: VoiceJob = { cancelled: false, synthesizing: false, controller: new AbortController() }
+    const settled = Promise.withResolvers<void>()
+    const job: VoiceJob = { cancelled: false, synthesizing: false, controller: new AbortController(), settled: settled.promise }
     pending = job
     try {
       const config = await readProduct()
@@ -146,6 +148,7 @@ export function createStageVoice(
     finally {
       await job.stopping?.catch(() => {})
       pending = undefined
+      settled.resolve()
     }
   }
 
@@ -168,6 +171,10 @@ export function createStageVoice(
       return config?.status === 'ok' && readVoiceEnabledConfig(config.value.voice) && voiceConfigKey(config.value) === current.voiceKey
     },
     cancel,
+    async interruptForRecording() {
+      const job = pending
+      await Promise.allSettled([cancel(), job?.settled])
+    },
     async stop() {
       disposed = true
       const localSynthesis = pending?.synthesizing

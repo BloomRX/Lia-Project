@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Gravar interrompe a fala da Lia.** Ao preparar uma gravação autorizada, o Stage para o player e descarta a síntese anterior antes de solicitar o microfone. A captura e a transcrição mantêm a fala suspensa. O Electron Windows confirmou encerramento de trilhas, rascunho preservado e rearme após cancelamento. [Gate e limites](LIA-MEMORY-V2.1-A.md#gravar-enquanto-a-lia-fala)
+
 - **Leitura local em duas partes.** O Stage pode começar a leitura pelo Kokoro enquanto sintetiza o restante, mantendo o texto no chat. No Electron Windows, a mesma resposta iniciou em 8,30 s contra 13,17 s na síntese integral, com 0,42 s de pausa entre trechos. [Condições e gate](LIA-MEMORY-V2.1-A.md#tempo-até-o-início-da-fala)
 
 - **Retomada por voz em loopback.** No Electron 43.4.1 no Windows, o Stage transcreveu um WAV em pt-BR por microfone virtual com Whisper, enviou o rascunho revisado com a nota escolhida ao Qwen local e reproduziu a resposta pelo Kokoro CPU em modo silenciado. A transcrição levou 0,83 s e a reprodução começou 23,59 s após pedir a leitura. [Ensaio, WAV e limites](LIA-MEMORY-V2.1-A.md#retomada-por-voz)

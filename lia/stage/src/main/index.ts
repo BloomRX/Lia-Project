@@ -158,23 +158,36 @@ async function main(): Promise<void> {
   let imageCopy: AbortController | undefined
   const imageFiles = createStageImageCopy()
   let recording: AbortController | undefined
+  let recordingSettled: Promise<void> | undefined
   let updatingHistory = false
   let lastAnswer: { text: string, localVoiceOnly?: true } | undefined
+  let speechRevision = 0
+  let interruptedSpeech: Promise<void> | undefined
+  const stopSpeech = () => {
+    speechRevision++
+    return voice.cancel().catch(() => {})
+  }
   const updateAnswer = (answer?: typeof lastAnswer) => {
-    void voice.cancel().catch(() => {})
+    void stopSpeech()
     lastAnswer = answer
   }
   let microphoneUntil = 0
+  let microphoneGranted = false
+  const voiceBlockedForRecording = () => microphoneGranted || Date.now() < microphoneUntil || Boolean(recording)
+  const releaseMicrophone = () => {
+    microphoneUntil = 0
+    microphoneGranted = false
+  }
   const cancel = () => active?.abort()
   const cancelOperations = () => {
-    microphoneUntil = 0
+    releaseMicrophone()
     cancel()
     recording?.abort()
     imageCopy?.abort()
     readingHubContext?.abort()
     const hubCancellation = hubSkill.cancel().catch(() => undefined)
     presence.setExpression('idle')
-    void voice.cancel().catch(() => {})
+    void stopSpeech()
     return Promise.allSettled([hubCancellation, hubContextProcess])
   }
   const authorized = (event: Electron.IpcMainInvokeEvent) =>
@@ -646,22 +659,29 @@ async function main(): Promise<void> {
     if (authorized(event))
       cancel()
   })
-  ipcMain.handle(stageChatSpeak, (event, request: unknown) => {
-    if (!authorized(event))
+  ipcMain.handle(stageChatSpeak, async (event, request: unknown) => {
+    if (!authorized(event) || voiceBlockedForRecording())
       return { ok: false, code: 'unavailable' }
-    if (request === undefined || request === true)
+    if (request === undefined || request === true) {
+      if (interruptedSpeech) {
+        const revision = speechRevision
+        await interruptedSpeech
+        if (revision !== speechRevision || !authorized(event) || voiceBlockedForRecording())
+          return { ok: false, code: 'cancelled' }
+      }
       return voice.speak(lastAnswer?.text, lastAnswer?.localVoiceOnly, request === true)
+    }
     if (typeof request === 'string' && request.length === 36)
       return voice.continueSpeech(request)
     return { ok: false, code: 'unavailable' }
   })
   ipcMain.handle(stageChatAuthorizePlayback, async (event, token: unknown) => {
-    return authorized(event) && typeof token === 'string' && token.length === 36
-      && await voice.authorizePlayback(token) && Boolean(authorized(event))
+    return authorized(event) && !voiceBlockedForRecording() && typeof token === 'string' && token.length === 36
+      && await voice.authorizePlayback(token) && Boolean(authorized(event)) && !voiceBlockedForRecording()
   })
   ipcMain.handle(stageChatStopSpeech, async (event) => {
     if (authorized(event))
-      await voice.cancel().catch(() => {})
+      await stopSpeech()
   })
   ipcMain.handle(stageVoiceAutoPlay, async (event, enabled: unknown) => {
     if (!authorized(event) || (enabled !== undefined && typeof enabled !== 'boolean'))
@@ -678,7 +698,10 @@ async function main(): Promise<void> {
     if (!owner || !authorized(event) || recording)
       return { ok: false, code: 'configuration' }
     const controller = new AbortController()
+    const settled = Promise.withResolvers<void>()
+    microphoneUntil = 0
     recording = controller
+    recordingSettled = settled.promise
     try {
       return await transcribe(bytes, mimeType, controller.signal, async (providerId, destination, signal) => {
         const locale = await readLocale()
@@ -700,18 +723,29 @@ async function main(): Promise<void> {
     }
     finally {
       recording = undefined
+      recordingSettled = undefined
+      releaseMicrophone()
+      settled.resolve()
     }
   })
-  ipcMain.handle(stageTranscriptionCancel, (event) => {
+  ipcMain.handle(stageTranscriptionCancel, async (event) => {
     if (authorized(event)) {
-      microphoneUntil = 0
+      releaseMicrophone()
       recording?.abort()
+      await recordingSettled
     }
   })
   ipcMain.handle(stageMicrophoneArm, (event) => {
-    if (!authorized(event))
+    if (!authorized(event) || voiceBlockedForRecording())
       return false
     microphoneUntil = Date.now() + 15_000
+    speechRevision++
+    const drain = voice.interruptForRecording()
+    interruptedSpeech = drain
+    void drain.then(() => {
+      if (interruptedSpeech === drain)
+        interruptedSpeech = undefined
+    })
     return true
   })
   const host = createStageHost({
@@ -740,8 +774,10 @@ async function main(): Promise<void> {
         const allowed = permission === 'media' && 'mediaTypes' in details
           && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio'
           && ownsMicrophoneRequest(owner, details.isMainFrame, details.requestingUrl)
-        if (allowed)
+        if (allowed) {
           microphoneUntil = 0
+          microphoneGranted = true
+        }
         reply(allowed)
       })
       stageWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

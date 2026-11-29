@@ -250,3 +250,29 @@ test('a voice opt-out or cancellation after preparing the remainder prevents its
     assert.equal(await voice.authorizePlayback(next.playbackToken), false)
   }
 })
+
+test('a recording interrupts immediately and resolves after synthesis has discarded its result', async () => {
+  const started = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<{ audio: ArrayBuffer, engine: string }>()
+  let calls = 0
+  let stopped = false
+  let drained = false
+  const engine = engineFixture(async () => {
+    if (++calls === 1) {
+      started.resolve()
+      return late.promise
+    }
+    return { audio, engine: 'kokoro' }
+  }, async () => { stopped = true })
+  const voice = createStageVoice(engine, async () => config)
+  const first = voice.speak('Voz anterior')
+  await started.promise
+  const interruption = voice.interruptForRecording().then(() => { drained = true })
+  assert.equal(stopped, true)
+  assert.deepEqual(await voice.speak('Ainda encerrando'), { ok: false, code: 'unavailable' })
+  assert.equal(drained, false)
+  late.resolve({ audio, engine: 'kokoro' })
+  await interruption
+  assert.deepEqual(await first, { ok: false, code: 'cancelled' })
+  assert.deepEqual(await voice.speak('Nova leitura'), { ok: true, audio })
+})
