@@ -169,17 +169,18 @@ async function observeAudio(page) {
 }
 
 async function recordQuestion(page) {
-  await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).click()
+  const draft = page.getByLabel('Mensagem', { exact: true })
+  await draft.press('Control+Shift+M')
   await page.getByText('Gravando…', { exact: true }).waitFor()
   // Chromium plays the PCM fixture into the microphone in real time.
   await delay(4_000)
   const start = performance.now()
-  await page.getByRole('button', { name: 'Parar e transcrever', exact: true }).click()
+  await draft.press('Control+Shift+M')
   await page.getByText('Transcrição inserida. Revise antes de enviar.', { exact: true }).waitFor({ timeout: 30_000 })
   report.audio.transcriptionMs = Math.round(performance.now() - start)
-  const draft = page.getByLabel('Mensagem', { exact: true })
+  assert.equal(await draft.evaluate(element => element === document.activeElement), true)
   const transcript = await draft.inputValue()
-  const reviewed = 'Qual palavra escolhemos para identificar o projeto Neblina?'
+  const reviewed = 'Qual palavra escolhemos para identificar o projeto Neblina? Copie exatamente o identificador da nota e responda apenas com esse valor.'
   report.audio.transcript = transcript
   assert.match(transcript.normalize('NFC').replace(/\s/g, ''), /^qual[ao]?palavraescolhemosparaidentificaroprojetoneblina[?!.]?$/i)
   assert.deepEqual(await page.evaluate(() => window.qaAudio().tracks), ['ended'])
@@ -233,15 +234,16 @@ async function verifyRecordingHandoff(page) {
   assert.equal(await audio.evaluate(player => !player.paused && !player.ended), true)
   const before = await page.evaluate(() => window.qaAudio())
   assert.ok(before.playing > 0)
-  await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).click()
+  await draft.press('Control+Shift+M')
   await page.getByText('Gravando…', { exact: true }).waitFor()
   const capture = await page.evaluate(() => window.qaAudio().captures.at(-1))
   report.audio.playerAtMicrophoneOpen = capture
   assert.deepEqual(capture, { paused: true, hidden: true, hasSource: false, playbackEnded: 0 })
   assert.equal(await listen.isDisabled(), true)
-  await page.getByRole('button', { name: 'Cancelar gravação', exact: true }).click()
+  await draft.press('Escape')
   await page.getByText('Gravação cancelada.', { exact: true }).waitFor()
   assert.equal(await draft.inputValue(), draftText)
+  assert.equal(await draft.evaluate(element => element === document.activeElement), true)
   assert.equal(await listen.isEnabled(), true)
   await audio.waitFor({ state: 'hidden' })
   assert.equal(await audio.evaluate(element => element.paused && !element.hasAttribute('src')), true)
@@ -252,7 +254,7 @@ async function verifyRecordingHandoff(page) {
   report.checks.recordingInterruptedMemoryReplyAndPreservedDraft = true
 
   const send = page.getByRole('button', { name: 'Enviar', exact: true })
-  await send.click()
+  await draft.press('Control+Enter')
   await page.getByText(/^Lia:\s+SEGUIMOS[.!]?$/i).waitFor({ timeout: 60_000 })
   await send.and(page.locator(':enabled')).waitFor()
   assert.equal(await draft.inputValue(), '')
@@ -327,11 +329,13 @@ async function verifyRealMemoryResume() {
   })
   const startResume = performance.now()
   if (voiceInput)
-    await page.getByRole('button', { name: 'Enviar', exact: true }).click()
+    await page.getByLabel('Mensagem', { exact: true }).press('Control+Enter')
   else
     await sendMessage(page, 'Qual é o identificador combinado para a próxima sessão? Responda só com o valor.')
   await page.getByText(new RegExp('^Lia:.*' + code, 'is')).waitFor({ timeout: 60_000 })
   report.resumedReplyMs = Math.round(performance.now() - startResume)
+  if (voiceInput)
+    report.checks.voiceTurnControlledByKeyboard = true
   await page.locator('#chat-memory').waitFor({ state: 'hidden' })
   await page.locator('#messages').scrollIntoViewIfNeeded()
   await page.screenshot({ path: join(root, 'retomada-modelo-local.png') })

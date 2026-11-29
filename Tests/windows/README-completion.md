@@ -41,6 +41,20 @@ o horário do sistema. O servidor sintético verifica o envio sem
 consulta e o fluxo manual com a ferramenta. Consulte
 `clockSuggestion` e `clockConfirmation` no relatório.
 
+### Voz pelo teclado
+
+Execute `node lia/desktop/scripts/check-native-stt-consent.mjs --local`
+para o ensaio em Electron com microfone virtual, transcrição e chat
+sintéticos. A chave `chromiumRecording.keyboard` do relatório cobre
+combinação repetida, edição em outro campo, cancelamento, foco, bloqueio
+do envio durante a captura e envio do texto revisado.
+
+O mesmo roteiro com certificado e chave sintéticos verifica o adaptador
+HTTPS e seu consentimento. Execute as duas variações em sequência por
+causa da instância única do Launcher. Para Whisper, Qwen e Kokoro
+locais, o modo `--voice-input` do gate
+`check-native-memory-note.mjs` opera os mesmos atalhos.
+
 ### Ponto de retomada do projeto
 
 `node lia/desktop/scripts/check-native-history.mjs` usa o Electron Windows

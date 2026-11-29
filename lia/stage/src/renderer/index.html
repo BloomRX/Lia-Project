@@ -36,6 +36,7 @@
       :focus-visible, .proposal-actions button:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
       @media (forced-colors: active) { :focus-visible, .proposal-actions button:focus { outline-color: Highlight; } }
       #status { min-height: 1.6em; color: var(--lia-foundation-muted); }
+      #voice-shortcuts { color: var(--lia-foundation-muted); font-size: .875rem; }
       #traits-fieldset { min-inline-size: 0; margin: .5rem 0 0; }
       #trait-inputs { display: grid; gap: .35rem; margin-bottom: .65rem; }
       #trait-inputs > div { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; align-items: center; gap: .5rem; }
@@ -71,7 +72,8 @@
       <div id="messages" role="log" aria-label="Mensagens" tabindex="0"></div>
       <form>
         <label for="message" data-translate>Mensagem</label>
-        <textarea id="message" rows="3" maxlength="8000" required></textarea>
+        <textarea id="message" rows="3" maxlength="8000" aria-describedby="voice-shortcuts" aria-keyshortcuts="Control+Enter" required></textarea>
+        <p id="voice-shortcuts" data-translate>Ctrl + Shift + M grava ou para. Esc cancela. Ctrl + Enter envia pelo campo Mensagem.</p>
         <div>
           <button id="draft-save" type="button" disabled data-translate>Guardar rascunho</button>
           <span id="saved-draft-actions" hidden>
@@ -108,7 +110,7 @@
           <p id="image-status" role="status"></p>
         </div>
         <div>
-          <button type="submit" data-translate>Enviar</button>
+          <button type="submit" aria-keyshortcuts="Control+Enter" data-translate>Enviar</button>
           <button id="suggest-clock" type="submit" data-translate>Sugerir plano para data e hora</button>
           <button id="cancel" type="button" disabled data-translate>Cancelar</button>
         </div>
@@ -131,8 +133,8 @@
         <label for="microphone" data-translate>Microfone</label>
         <select id="microphone"><option value="" data-translate>Microfone padrão</option></select>
         <p id="microphone-status" role="status"></p>
-        <button id="record" type="button" data-translate>Gravar mensagem</button>
-        <button id="record-cancel" type="button" disabled data-translate>Cancelar gravação</button>
+        <button id="record" type="button" aria-keyshortcuts="Control+Shift+M" disabled data-translate>Gravar mensagem</button>
+        <button id="record-cancel" type="button" aria-keyshortcuts="Escape" disabled data-translate>Cancelar gravação</button>
         <p id="record-status" role="status"></p>
       </div>
       <div id="voice" hidden>
