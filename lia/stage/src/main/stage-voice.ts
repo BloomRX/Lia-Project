@@ -19,6 +19,12 @@ interface VoiceJob {
   settled: Promise<void>
 }
 
+interface SpeechContinuation {
+  token: string
+  chunks: string[]
+  voiceKey: string
+}
+
 type StageSpeechResult =
   | { ok: true, audio: ArrayBuffer, continuation?: string, playbackToken?: string }
   | { ok: false, code: 'unavailable' | 'cancelled' | 'disabled' | 'local-only' }
@@ -27,20 +33,29 @@ const sentenceSegmenter = new Intl.Segmenter(undefined, { granularity: 'sentence
 
 function splitReply(text: string) {
   if (text.length < 140)
-    return { first: text }
+    return [text]
+  const boundaries: number[] = []
   const middle = text.length / 2
   let boundary = 0
   for (const { segment, index } of sentenceSegmenter.segment(text)) {
     const end = index + segment.length
-    if (end > text.length * 0.65)
+    if (end > text.length * 0.73)
       break
-    if (end >= text.length * 0.35 && /[.!?…]["'”’)\]]*$/u.test(segment.trim())
+    if (!/[.!?…]["'”’)\]]*$/u.test(segment.trim()))
+      continue
+    boundaries.push(end)
+    if (end >= text.length * 0.35 && end <= text.length * 0.65
       && Math.abs(end - middle) < Math.abs(boundary - middle))
       boundary = end
-    if (end >= middle && boundary)
-      break
   }
-  return boundary ? { first: text.slice(0, boundary).trim(), remaining: text.slice(boundary).trim() } : { first: text }
+  // Prefer three similarly sized chunks only when the first starts sooner than
+  // the half split. Uneven boundaries leave too much speech to prepare during playback.
+  const first = boundaries.findLast(end => end >= text.length * 0.27 && end <= text.length * 0.36 && end < boundary)
+  const second = first === undefined ? undefined : boundaries.find(end =>
+    end >= text.length * 0.60 && end - first >= text.length * 0.27 && end - first <= text.length * 0.40)
+  if (text.length >= 180 && first !== undefined && second !== undefined)
+    return [text.slice(0, first), text.slice(first, second), text.slice(second)].map(chunk => chunk.trim())
+  return boundary ? [text.slice(0, boundary).trim(), text.slice(boundary).trim()] : [text]
 }
 
 function voiceConfigKey(config: LiaProductConfigSnapshot) {
@@ -56,7 +71,7 @@ export function createStageVoice(
 ) {
   let voice: LiaProductVoiceConfig | undefined
   let pending: VoiceJob | undefined
-  let continuation: { token: string, text: string, voiceKey: string } | undefined
+  let continuation: SpeechContinuation | undefined
   let prepared: { token: string, voiceKey: string } | undefined
   let disposed = false
   const selection = () => resolveVoiceEngineSelection({
@@ -82,7 +97,8 @@ export function createStageVoice(
       await (job.stopping ??= engine.stop())
   }
 
-  async function speak(text: string | undefined, localOnly = false, progressive = false, expectedVoice?: string): Promise<StageSpeechResult> {
+  async function speak(text: string | undefined, localOnly = false, progressive = false,
+    next?: Pick<SpeechContinuation, 'voiceKey' | 'chunks'>): Promise<StageSpeechResult> {
     if (pending || disposed || !text?.trim())
       return { ok: false, code: 'unavailable' } as const
     continuation = undefined
@@ -101,7 +117,7 @@ export function createStageVoice(
         return { ok: false, code: 'disabled' } as const
       const target = voice?.tts?.preferred
       const voiceKey = voiceConfigKey(config.value)
-      if (expectedVoice !== undefined && expectedVoice !== voiceKey)
+      if (next && next.voiceKey !== voiceKey)
         return { ok: false, code: 'unavailable' }
       if (target) {
         if (target.providerId === allTalkSpeechProvider) {
@@ -125,22 +141,17 @@ export function createStageVoice(
       }
       job.synthesizing = true
       const input = text.slice(0, 8_000)
-      const { first, remaining } = progressive ? splitReply(input) : { first: input }
+      const [first, ...remaining] = progressive ? splitReply(input) : [input, ...(next?.chunks ?? [])]
       const { audio } = await service.synthesize({ text: first, voiceId: target?.voiceId })
       if (job.cancelled)
         return { ok: false, code: 'cancelled' }
       if (disposed || audio.byteLength > 32 * 1024 * 1024)
         return { ok: false, code: 'unavailable' }
-      if (expectedVoice !== undefined) {
-        const token = randomUUID()
-        prepared = { token, voiceKey }
-        return { ok: true, audio, playbackToken: token }
-      }
-      if (!remaining)
-        return { ok: true, audio }
-      const token = randomUUID()
-      continuation = { token, text: remaining, voiceKey }
-      return { ok: true, audio, continuation: token }
+      if (next)
+        prepared = { token: randomUUID(), voiceKey }
+      if (remaining.length)
+        continuation = { token: randomUUID(), chunks: remaining, voiceKey }
+      return { ok: true, audio, ...(prepared && { playbackToken: prepared.token }), ...(continuation && { continuation: continuation.token }) }
     }
     catch {
       return { ok: false, code: job.cancelled ? 'cancelled' : 'unavailable' } as const
@@ -155,10 +166,11 @@ export function createStageVoice(
   return {
     speak,
     async continueSpeech(token: string): Promise<StageSpeechResult> {
-      if (pending || continuation?.token !== token)
+      if (pending || prepared || continuation?.token !== token)
         return { ok: false, code: 'unavailable' }
       const next = continuation
-      return speak(next.text, true, false, next.voiceKey)
+      const [text, ...chunks] = next.chunks
+      return speak(text, true, false, { chunks, voiceKey: next.voiceKey })
     },
     async authorizePlayback(token: string) {
       const current = prepared
@@ -168,10 +180,13 @@ export function createStageVoice(
       if (prepared !== current)
         return false
       prepared = undefined
-      return config?.status === 'ok' && readVoiceEnabledConfig(config.value.voice) && voiceConfigKey(config.value) === current.voiceKey
+      const allowed = config?.status === 'ok' && readVoiceEnabledConfig(config.value.voice) && voiceConfigKey(config.value) === current.voiceKey
+      if (!allowed)
+        continuation = undefined
+      return allowed
     },
     cancel,
-    async interruptForRecording() {
+    async cancelAndWait() {
       const job = pending
       await Promise.allSettled([cancel(), job?.settled])
     },

@@ -134,9 +134,14 @@ Com o Stage compilado e o Kokoro apto a sintetizar com Dora, execute
 duas instâncias em sequência no mesmo perfil descartável, com texto idêntico.
 Compara a síntese integral e a leitura em duas partes, ambas com
 saída silenciada. O relatório mede o início do player e a pausa entre
-as partes. O roteiro confirma a resposta completa no chat, os dois
-trechos no player, a parada e o cancelamento. A leitura em duas partes
-não exige outro motor.
+as partes. O roteiro confirma a resposta completa no chat, a reprodução
+de cada trecho uma vez, a parada e o cancelamento.
+
+Para a resposta de teste com três trechos equilibrados, execute
+`node lia/desktop/scripts/check-native-first-speech.mjs --expect-parts=3`.
+Use `--expect-parts=2` com a mesma resposta na implementação anterior
+para medir a diferença. Compare a espera pelo primeiro trecho e cada
+intervalo registrado em `gapsMs`.
 
 Para exercitar a passagem da voz para o microfone, acrescente
 `--recording-handoff` ao mesmo comando. Esse modo usa Kokoro local,
