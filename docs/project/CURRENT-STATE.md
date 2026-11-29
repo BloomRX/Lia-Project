@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Leitura local de Skills no Stage.** O painel do Hub lê um membro textual de um pacote escolhido e confirmado no Main. O limite é contado em bytes UTF-8. A CLI local verifica o pacote e as revogações configuradas. O Electron Windows confirmou recusa, leitura e reinício em perfil de teste. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#leitura-local-de-skills-no-stage)
+
 - **Retomada da validação supervisionada.** Com um Hub compatível, o Stage consulta a tarefa anterior ao abrir o painel. A retomada exige reapresentar e confirmar o trecho original. O Electron Windows com a CLI oficial recuperou a mesma tarefa depois de interromper os dois processos de ensaio. O perfil guarda apenas o identificador da solicitação. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#retomada-supervisionada-no-stage)
 
 - **Diagnóstico do gate Windows do Stage.** A automação registra a descoberta do campo de mensagem, o envio e as contagens do HTTP sintético nos relatórios existentes. Três repetições no NSIS privado passaram com a coleta final. Uma falha anterior na descoberta do campo ficou registrada com zero requisições. [Evidências e limites](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#diagnóstico-das-falhas-da-automação-do-stage)

@@ -308,3 +308,64 @@ audit.addEventListener('click', async () => {
     renderSkill()
   }
 })
+
+const contextPanel = document.querySelector('#hub-context-panel')
+const contextMember = document.querySelector('#hub-context-member')
+const contextLimit = document.querySelector('#hub-context-limit')
+const contextRead = document.querySelector('#hub-context-read')
+const contextCancel = document.querySelector('#hub-context-cancel')
+const contextStatus = document.querySelector('#hub-context-status')
+const contextResult = document.querySelector('#hub-context-result')
+
+function clearContextResult() {
+  contextResult.value = ''
+  contextResult.hidden = true
+}
+
+contextCancel.addEventListener('click', () => {
+  void skill.cancelSkillContext().catch(() => {})
+})
+function dismissContext() {
+  clearContextResult()
+  contextStatus.textContent = ''
+  if (contextRead.disabled)
+    void skill.cancelSkillContext().catch(() => {})
+}
+for (const details of [contextPanel, panel]) {
+  details.addEventListener('toggle', () => {
+    if (!details.open)
+      dismissContext()
+  })
+}
+
+contextRead.addEventListener('click', async () => {
+  contextRead.disabled = true
+  contextCancel.hidden = false
+  clearContextResult()
+  contextStatus.textContent = t('Aguardando seleção e leitura…')
+  try {
+    const response = await skill.readSkillContext(contextMember.value, contextLimit.valueAsNumber)
+    if (!contextPanel.open || !panel.open)
+      return
+    if (!response.ok) {
+      const message = response.code === 'cancelled' ? 'Leitura cancelada.'
+        : response.code === 'invalid' ? 'Escolha SKILL.md ou uma referência .md ou .txt e confira o limite.'
+        : response.code === 'refused' ? 'O Hub recusou o manifesto, o pacote, o arquivo ou o limite escolhido.'
+        : 'Não foi possível consultar a CLI local do Hub.'
+      contextStatus.textContent = t(message)
+      return
+    }
+    const { path, bytes, text } = response.value
+    contextResult.value = text
+    contextResult.hidden = false
+    contextStatus.textContent = t('Arquivo lido') + ' · ' + path + ' · ' + bytes + ' bytes'
+  }
+  catch {
+    if (contextPanel.open && panel.open)
+      contextStatus.textContent = t('Não foi possível consultar a CLI local do Hub.')
+  }
+  finally {
+    contextRead.disabled = false
+    contextCancel.hidden = true
+  }
+})

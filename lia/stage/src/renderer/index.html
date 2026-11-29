@@ -15,8 +15,8 @@
       .message { background: var(--lia-foundation-surface); border-radius: .65rem; padding: .7rem .85rem; overflow-wrap: anywhere; white-space: pre-wrap; }
       .message .message-remove { display: block; margin-top: .35rem; padding: .2rem .45rem; font-size: .8rem; }
       form { display: grid; gap: .65rem; }
-      textarea, button, select, input:where([type='search'], [type='date'], [type='number']) { font: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .6rem; }
-      textarea, select, input:where([type='search'], [type='date'], [type='number']) { background: var(--lia-foundation-input); color: inherit; max-inline-size: 100%; }
+      textarea, button, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { font: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .6rem; }
+      textarea, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { background: var(--lia-foundation-input); color: inherit; max-inline-size: 100%; }
       textarea { resize: vertical; }
       button { min-width: 6rem; background: var(--lia-foundation-raised); color: inherit; }
       button[type="submit"]:not(#suggest-clock) { background: var(--lia-foundation-action); color: var(--lia-foundation-on-action); }
@@ -32,6 +32,9 @@
       #trait-context { max-width: 100%; margin-block: .25rem; }
       #conversation-project-controls, #memory-editor { display: grid; gap: .4rem; margin-block: .5rem; }
       #conversation-project-name { min-width: 0; background: var(--lia-foundation-input); color: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .6rem; font: inherit; }
+      #hub-context-fields { display: grid; gap: .4rem; margin-block: .5rem; }
+      #hub-context-fields input, #hub-context-result { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
+      #hub-context-status { overflow-wrap: anywhere; margin-block: .4rem; }
       #memory-controls { min-inline-size: 0; }
       #avatar-canvas { width: 100%; height: 16rem; }
     </style>
@@ -150,6 +153,19 @@
         <input id="hub-search" type="search" maxlength="160" disabled>
         <p id="hub-status" role="status"></p>
         <ul id="hub-capabilities" aria-label="Capacidades publicadas"></ul>
+        <details id="hub-context-panel">
+          <summary data-translate>Leitura local de Skill</summary>
+          <div id="hub-context-fields">
+            <label for="hub-context-member" data-translate>Arquivo no pacote</label>
+            <input id="hub-context-member" type="text" value="SKILL.md" maxlength="256" spellcheck="false">
+            <label for="hub-context-limit" data-translate>Limite de leitura em bytes</label>
+            <input id="hub-context-limit" type="number" value="8192" min="1" max="65536" step="1">
+          </div>
+          <button id="hub-context-read" type="button" data-translate>Escolher pacote e ler</button>
+          <button id="hub-context-cancel" type="button" hidden data-translate>Cancelar leitura</button>
+          <p id="hub-context-status" role="status"></p>
+          <textarea id="hub-context-result" rows="6" readonly hidden aria-label="Texto lido da Skill"></textarea>
+        </details>
         <h2 data-translate>Validação de Skill</h2>
         <label for="hub-skill-text" data-translate>Texto da Skill</label>
         <textarea id="hub-skill-text" rows="5" maxlength="65536"></textarea>
