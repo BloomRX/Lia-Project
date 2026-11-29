@@ -21,6 +21,16 @@ e capturas. Com `--legacy-user-data`, o primeiro gate usa um perfil
 sintético de formato histórico em uma pasta AppData isolada. Ele confirma
 que Launcher e Stage encontram o perfil sem precisar da árvore AIRI.
 
+### Rascunho local
+
+`node lia/desktop/scripts/check-native-history.mjs` também exercita
+guardar, retomar, substituir e apagar um rascunho após reabrir o Stage.
+Usa histórico desligado e texto sintético. Confere foco, diferenças
+entre português e inglês, proteção contra escrita tardia no
+encerramento e ausência do rascunho no envio de outra pergunta na
+mesma conversa e em outro projeto. O resumo fica no campo `savedDraft`
+do relatório. As respostas às confirmações são dadas pelo roteiro.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

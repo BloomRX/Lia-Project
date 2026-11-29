@@ -18,6 +18,7 @@ interface Conversation {
   enabled: boolean
   project?: { id: string, name: string }
   turns: Turn[]
+  draft?: string
 }
 interface History {
   version: 2
@@ -64,6 +65,10 @@ function validTurn(value: unknown): value is Turn {
     && 'assistant' in value && typeof value.assistant === 'string' && value.assistant.length <= maxText
 }
 
+export function isStageDraftText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= maxText && Boolean(value.trim())
+}
+
 export function createStageHistory(path: string) {
   function conversation(id: string): Conversation {
     return { id, enabled: false, turns: [] }
@@ -87,6 +92,7 @@ export function createStageHistory(path: string) {
       && typeof value.enabled === 'boolean' && Array.isArray(value.turns)
       && value.turns.length <= maxTurns && value.turns.every(validTurn)
       && (value.enabled || value.turns.length === 0)
+      && (value.draft === undefined || isStageDraftText(value.draft))
   }
 
   async function read(): Promise<History> {
@@ -119,13 +125,14 @@ export function createStageHistory(path: string) {
   function current(state: History): Conversation {
     return state.conversations.find(item => item.id === state.activeId)!
   }
-  function revisionOf(conversation: Conversation): string {
-    return createHash('sha256').update(JSON.stringify(conversation)).digest('hex')
+  function revisionOf({ id, enabled, project, turns }: Conversation): string {
+    return createHash('sha256').update(JSON.stringify({ id, enabled, project, turns })).digest('hex')
   }
   function view(state: History) {
-    const { enabled, turns } = current(state)
+    const { enabled, turns, draft } = current(state)
     return {
       enabled,
+      hasDraft: draft !== undefined,
       revision: revisionOf(current(state)),
       turns: turns.map(({ user, assistant }) => ({ user, assistant })),
       activeId: state.activeId,
@@ -150,6 +157,26 @@ export function createStageHistory(path: string) {
   return {
     async get() {
       return view(await read())
+    },
+    async readDraft(id: string) {
+      const state = await read()
+      return id === state.activeId ? current(state).draft : undefined
+    },
+    async updateDraft(id: string, draft: string | null) {
+      if (draft !== null && !isStageDraftText(draft))
+        return false
+      const state = await read()
+      if (id !== state.activeId)
+        return false
+      const active = current(state)
+      if (active.draft !== (draft ?? undefined)) {
+        if (draft === null)
+          delete active.draft
+        else
+          active.draft = draft
+        await write(state)
+      }
+      return true
     },
     async memoryContext() {
       const state = await read()

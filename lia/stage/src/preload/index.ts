@@ -8,6 +8,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
+import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceVisibility } from '../shared/chat-ipc.ts'
 import { stageExpressionChanged, stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
@@ -84,6 +85,8 @@ contextBridge.exposeInMainWorld('liaStageMemory', {
 
 contextBridge.exposeInMainWorld('liaStageChat', {
   history: () => ipcRenderer.invoke(stageHistoryGet),
+  readDraft: (id: string) => ipcRenderer.invoke(stageHistoryDraft, id),
+  updateDraft: (id: string, text: string | null) => ipcRenderer.invoke(stageHistoryDraft, id, text),
   removeSavedMessage: (id: string, revision: string, index: number, side: 'user' | 'assistant') =>
     ipcRenderer.invoke(stageHistoryRemoveMessage, id, revision, index, side),
   changePersona: (input: string | Uint8Array | null | { attributes: LiaPersonalityAttributes, contextId: LiaIntensityContextId }) =>

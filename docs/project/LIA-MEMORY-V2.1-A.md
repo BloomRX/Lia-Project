@@ -392,3 +392,31 @@ conversa prosseguiu. Microfone físico e escuta humana seguem pendentes.
 [Roteiro Windows](../../Tests/windows/README-completion.md#tempo-até-o-início-da-fala-local).
 Evidências locais em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-fala-em-tres-trechos/`.
+
+## Guardar e retomar um rascunho
+
+**Guardar rascunho** salva uma cópia do texto atual no perfil local
+do Stage. Há uma cópia por conversa e ela continua disponível após
+fechar a janela. **Retomar rascunho** a recoloca no compositor e
+devolve o foco à mensagem, que pode ser revisada antes de enviar.
+Substituir texto em edição, sobrescrever a cópia e apagá-la têm
+confirmações próprias.
+
+A gravação é explícita e funciona com **Guardar histórico** desligado.
+A cópia permanece até ser substituída ou apagada. Excluir a conversa
+também exclui o rascunho. O arquivo local usa a mesma escrita atômica
+do histórico. Só o texto é guardado. Anexos, notas selecionadas e
+permissões de um turno exigem uma nova escolha. A cópia fica fora da
+recuperação de memória e do contexto do modelo. O compositor continua
+exigindo **Enviar**.
+
+PASS no Electron Windows com perfil descartável e um servidor HTTP
+sintético. O gate confirmou reinício com histórico desligado, descarte
+de edição que ficou apenas na tela, retorno de foco, cancelamento,
+substituição e exclusão persistente. Uma nova requisição na mesma
+conversa e outra em um projeto distinto ficaram livres do rascunho.
+O IPC recusou leitura e escrita para a conversa inativa. O teste
+provocou o evento real de encerramento e reteve a saída final para
+verificar a recusa de uma escrita tardia. Exercitou também as ações em
+inglês. O roteiro usou o Stage de desenvolvimento e respondeu às
+confirmações. [Roteiro Windows](../../Tests/windows/README-completion.md#rascunho-local)

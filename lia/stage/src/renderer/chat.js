@@ -6,6 +6,11 @@ import { clearSelectedMemory, reviewNoteFromMessage, selectedMemory, setMemoryCo
 
 const form = document.querySelector('form')
 const message = document.querySelector('#message')
+const draftSave = document.querySelector('#draft-save')
+const draftRestore = document.querySelector('#draft-restore')
+const draftDelete = document.querySelector('#draft-delete')
+const draftStatus = document.querySelector('#draft-status')
+const savedDraftActions = document.querySelector('#saved-draft-actions')
 const allowClock = document.querySelector('#allow-clock')
 const suggestClock = document.querySelector('#suggest-clock')
 const send = document.querySelector('button[type="submit"]')
@@ -67,6 +72,9 @@ let attachment
 let cancelRequested = false
 let activeConversation
 let unsavedMessages = false
+let hasDraft = false
+let savedDraftText
+let draftBusy = false
 
 async function loadVoiceAutoPlay() {
   try {
@@ -188,6 +196,7 @@ function clearAudio() {
 }
 
 record.addEventListener('lia:recording-audio-hold', (event) => {
+  updateDraftActions()
   if (event.detail === speechHeldForRecording)
     return
   speechHeldForRecording = event.detail
@@ -282,7 +291,67 @@ function appendMessage(author, text, container = messages, saved) {
     messages.scrollTop = messages.scrollHeight
 }
 
+function updateDraftActions() {
+  const blocked = !activeConversation || send.disabled || historyEnabled.disabled || !recordCancel.disabled || draftBusy
+  draftSave.disabled = blocked || !message.value.trim() || message.value === savedDraftText
+  draftRestore.disabled = blocked || !hasDraft
+  draftDelete.disabled = blocked || !hasDraft
+  savedDraftActions.hidden = !hasDraft
+}
+
+async function changeDraft(action) {
+  const button = action === 'save' ? draftSave : action === 'restore' ? draftRestore : draftDelete
+  if (button.disabled || !recordCancel.disabled || send.disabled || historyEnabled.disabled)
+    return
+  const id = activeConversation
+  const text = message.value
+  const prompt = action === 'delete' ? 'Apagar o rascunho guardado desta conversa?'
+    : action === 'save' && hasDraft ? 'Substituir o rascunho guardado desta conversa?'
+      : action === 'restore' && text.trim() && text !== savedDraftText ? 'Substituir o texto da mensagem pelo rascunho guardado?' : undefined
+  if (prompt && !window.confirm(t(prompt)))
+    return
+
+  draftBusy = true
+  draftStatus.textContent = t('Processando rascunho…')
+  updateDraftActions()
+  try {
+    if (action === 'restore') {
+      const restored = await window.liaStageChat.readDraft(id)
+      if (typeof restored !== 'string' || id !== activeConversation || message.value !== text)
+        throw new Error('draft-restore')
+      savedDraftText = restored
+      message.value = restored
+      message.focus()
+      draftStatus.textContent = t('Rascunho retomado. Revise antes de enviar.')
+    }
+    else {
+      const saved = action === 'save'
+      if (await window.liaStageChat.updateDraft(id, saved ? text : null) !== true || id !== activeConversation)
+        throw new Error('draft-write')
+      hasDraft = saved
+      savedDraftText = saved ? text : undefined
+      message.focus()
+      draftStatus.textContent = t(saved ? 'Rascunho guardado neste dispositivo.' : 'Rascunho apagado.')
+    }
+  }
+  catch {
+    draftStatus.textContent = t('Não foi possível concluir a ação no rascunho. Tente novamente.')
+  }
+  finally {
+    draftBusy = false
+    updateDraftActions()
+    if (document.activeElement === document.body)
+      button.focus()
+  }
+}
+
+message.addEventListener('input', updateDraftActions)
+draftSave.addEventListener('click', () => void changeDraft('save'))
+draftRestore.addEventListener('click', () => void changeDraft('restore'))
+draftDelete.addEventListener('click', () => void changeDraft('delete'))
+
 function updateClearAction() {
+  updateDraftActions()
   const blocked = !activeConversation || historyEnabled.disabled || send.disabled
   historyClear.disabled = blocked || !messages.childElementCount
   for (const remove of messages.querySelectorAll('.message-remove'))
@@ -292,6 +361,11 @@ function updateClearAction() {
 }
 
 function showConversation(state) {
+  if (state.activeId !== activeConversation)
+    draftStatus.textContent = ''
+  if (state.activeId !== activeConversation || !state.hasDraft)
+    savedDraftText = undefined
+  hasDraft = state.hasDraft
   activeConversation = state.activeId
   conversation.replaceChildren(...state.conversations.map(({ id, title, projectName }, index) =>
     new Option((projectName ? `${projectName} · ` : '') + (title || `${t('Conversa')} ${index + 1}`), id)))
@@ -312,10 +386,12 @@ function showConversation(state) {
 
 async function changeConversation(action, id) {
   conversation.value = activeConversation
-  if (send.disabled || historyEnabled.disabled || speechHeldForRecording || !recordCancel.disabled || id === activeConversation)
+  if (send.disabled || historyEnabled.disabled || speechHeldForRecording || !recordCancel.disabled || draftBusy || id === activeConversation)
     return
-  const prompt = action === 'delete' ? 'Excluir esta conversa e todas as suas mensagens?'
-    : (message.value || attachment || unsavedMessages) ? 'Trocar de conversa? O rascunho e as mensagens não guardadas serão descartados.' : undefined
+  const prompt = action === 'delete'
+    ? (hasDraft ? 'Excluir esta conversa, suas mensagens e o rascunho guardado?' : 'Excluir esta conversa e todas as suas mensagens?')
+    : ((message.value && message.value !== savedDraftText) || attachment || unsavedMessages)
+        ? 'Trocar de conversa? O rascunho e as mensagens não guardadas serão descartados.' : undefined
   if (prompt && !window.confirm(t(prompt)))
     return
   const controls = [send, conversation, newConversation, newProject, deleteConversation, historyEnabled, historyClear, record, imagePick, imageRemove]
@@ -477,7 +553,7 @@ async function changeHistory(action) {
 }
 
 historyEnabled.addEventListener('change', () => {
-  if (!historyEnabled.checked && !window.confirm(t('Desativar o histórico e apagar a conversa guardada?'))) {
+  if (!historyEnabled.checked && !window.confirm(t('Desativar o histórico e apagar as mensagens guardadas?'))) {
     historyEnabled.checked = true
     return
   }
@@ -557,7 +633,7 @@ finally {
 form.addEventListener('submit', async (event) => {
   event.preventDefault()
   const text = message.value.trim()
-  if (send.disabled || copyingImage || !text)
+  if (send.disabled || copyingImage || draftBusy || !text)
     return
 
   send.disabled = true

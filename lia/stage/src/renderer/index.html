@@ -59,6 +59,14 @@
       <form>
         <label for="message" data-translate>Mensagem</label>
         <textarea id="message" rows="3" maxlength="8000" required></textarea>
+        <div>
+          <button id="draft-save" type="button" disabled data-translate>Guardar rascunho</button>
+          <span id="saved-draft-actions" hidden>
+            <button id="draft-restore" type="button" data-translate>Retomar rascunho</button>
+            <button id="draft-delete" type="button" data-translate>Apagar rascunho</button>
+          </span>
+        </div>
+        <div id="draft-status" role="status"></div>
         <details id="resume-notes" hidden>
           <summary id="resume-notes-heading" data-translate>Notas para retomar</summary>
           <fieldset id="resume-notes-controls" disabled>
