@@ -28,8 +28,8 @@
       form > div > button[type="submit"]:not(#suggest-clock) { background: var(--lia-foundation-action); color: var(--lia-foundation-on-action); }
       form > div > button[type="submit"]:not(#suggest-clock):hover:not(:disabled) { background: var(--lia-foundation-action-hover); }
       button:disabled { opacity: .55; }
-      :focus-visible, #clock-proposal-actions button:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
-      @media (forced-colors: active) { :focus-visible, #clock-proposal-actions button:focus { outline-color: Highlight; } }
+      :focus-visible, .proposal-actions button:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
+      @media (forced-colors: active) { :focus-visible, .proposal-actions button:focus { outline-color: Highlight; } }
       #status { min-height: 1.6em; color: var(--lia-foundation-muted); }
       #traits-fieldset { min-inline-size: 0; margin: .5rem 0 0; }
       #trait-inputs { display: grid; gap: .35rem; margin-bottom: .65rem; }
@@ -42,8 +42,8 @@
       #hub-context-fields input, #hub-context-result { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
       #hub-context-status { overflow-wrap: anywhere; margin-block: .4rem; }
       #chat-memory-summary { overflow-wrap: anywhere; margin-block-end: .4rem; }
-      #clock-proposal { border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
-      #clock-proposal-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block-start: .45rem; }
+      .chat-proposal { border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; overflow-wrap: anywhere; }
+      .proposal-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block-start: .45rem; }
       #resume-notes { min-inline-size: 0; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
       #resume-notes-controls { min-inline-size: 0; margin: 0; border: 0; padding: 0; }
       #resume-notes-list { display: grid; gap: .55rem; list-style: none; max-block-size: 12rem; overflow: auto; margin: .55rem 0 0; padding: 0 .3rem .3rem; }
@@ -51,6 +51,9 @@
       #resume-notes-list small { display: block; color: var(--lia-foundation-muted); margin-block: .2rem .35rem; }
       #resume-notes-enable { margin-block-start: .4rem; }
       #memory-controls { min-inline-size: 0; }
+      #markdown-notes { display: grid; gap: .45rem; margin-block-start: .65rem; }
+      #markdown-source-actions, #markdown-search-controls { display: flex; flex-wrap: wrap; gap: .4rem; }
+      #markdown-query { flex: 1 1 12rem; min-inline-size: 0; }
       #avatar-canvas { width: 100%; height: 16rem; }
     </style>
   </head>
@@ -99,11 +102,18 @@
           <button id="suggest-clock" type="submit" data-translate>Sugerir plano para data e hora</button>
           <button id="cancel" type="button" disabled data-translate>Cancelar</button>
         </div>
-        <section id="clock-proposal" aria-labelledby="clock-proposal-text" hidden>
+        <section id="clock-proposal" class="chat-proposal" aria-labelledby="clock-proposal-text" hidden>
           <p id="clock-proposal-text" data-translate>Plano sugerido. Posso consultar a data e a hora deste computador para responder.</p>
-          <div id="clock-proposal-actions">
+          <div class="proposal-actions">
             <button id="clock-consult" type="submit" aria-describedby="clock-proposal-text" data-translate>Consultar relógio</button>
             <button id="clock-without" type="submit" aria-describedby="clock-proposal-text" data-translate>Enviar sem consultar</button>
+          </div>
+        </section>
+        <section id="markdown-proposal" class="chat-proposal" aria-labelledby="markdown-proposal-text" hidden>
+          <p id="markdown-proposal-text"></p>
+          <div class="proposal-actions">
+            <button id="markdown-review" type="button" aria-describedby="markdown-proposal-text"></button>
+            <button id="markdown-cancel" type="button" data-translate>Voltar à mensagem</button>
           </div>
         </section>
       </form>
@@ -260,14 +270,18 @@
           <button id="memory-clear" type="button" disabled data-translate>Apagar notas</button>
         </fieldset>
         <p id="memory-status" role="status"></p>
-        <section aria-labelledby="markdown-heading">
-          <h3 id="markdown-heading" data-translate>Notas Markdown externas</h3>
+        <section id="markdown-notes" aria-labelledby="markdown-heading">
+          <h3 id="markdown-heading" tabindex="-1" data-translate>Notas Markdown externas</h3>
           <p data-translate>Somente leitura. Os trechos aparecem aqui e ficam fora do chat.</p>
-          <button id="markdown-connect" type="button" disabled data-translate>Escolher pasta de notas Markdown</button>
-          <button id="markdown-disconnect" type="button" disabled data-translate>Desconectar pasta de notas</button>
+          <div id="markdown-source-actions">
+            <button id="markdown-connect" type="button" disabled data-translate>Escolher pasta de notas Markdown</button>
+            <button id="markdown-disconnect" type="button" disabled data-translate>Desconectar pasta de notas</button>
+          </div>
           <label for="markdown-query" data-translate>Buscar nas notas Markdown</label>
-          <input id="markdown-query" type="search" maxlength="200" disabled>
-          <button id="markdown-search" type="button" disabled data-translate>Buscar notas</button>
+          <div id="markdown-search-controls">
+            <input id="markdown-query" type="search" maxlength="200" disabled>
+            <button id="markdown-search" type="button" disabled data-translate>Buscar notas</button>
+          </div>
           <p id="markdown-status" role="status"></p>
           <ul id="markdown-results"></ul>
         </section>

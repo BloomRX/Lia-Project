@@ -357,7 +357,7 @@ export function setMemoryContext(detail) {
   resume.open = false
   resumeNotes.replaceChildren()
   showSelection(undefined)
-  setMarkdownContext(detail.hasProject)
+  setMarkdownContext(detail)
   project.disabled = !detail.hasProject
   current = undefined
   entries.replaceChildren()
