@@ -9,7 +9,9 @@ param(
   [switch]$RequireIndependent,
   [switch]$RequireBranding,
   [switch]$RequireAvatarRig,
-  [switch]$RequireMemoryResume
+  [switch]$RequireMemoryResume,
+  [ValidateRange(0, 65535)][int]$SttPort = 0,
+  [string]$VoiceInput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +57,15 @@ if (($LocalModelPort -gt 0) -ne [bool]$LocalModel -or ($LocalModel -and ($Previo
 if ($DirectStageConversation -and $PreviousInstaller) { throw 'A conversa direta exige instalação limpa.' }
 if ($RequireMemoryResume -and $PreviousInstaller) { throw 'O ensaio de memória exige instalação limpa.' }
 
+$voiceFixture = $null
+if ($VoiceInput -or $SttPort) {
+  if (!$RequireMemoryResume -or !$VoiceInput -or !$LocalModelPort -or !$SttPort -or $SttPort -eq $LocalModelPort) {
+    throw 'O ensaio de voz exige -RequireMemoryResume, um WAV de teste e portas distintas para chat e STT locais.'
+  }
+  $fixture = Get-Item -LiteralPath $VoiceInput
+  if ($fixture.PSIsContainer -or $fixture.Extension -ine '.wav') { throw 'Informe um arquivo WAV de teste.' }
+  $voiceFixture = $fixture.FullName
+}
 if (Get-PreviewRegistration) {
   throw 'Já existe uma instalação da prévia neste usuário. Use um perfil de teste dedicado.'
 }
@@ -79,6 +90,7 @@ $report = [ordered]@{
   installedAvatarRig = if ($RequireAvatarRig) { $false } else { $null }
   installedMemoryResume = if ($RequireMemoryResume) { $false } else { $null }
   installedMemoryResumeSource = $null
+  installedVoiceMemoryHandoff = if ($voiceFixture) { $false } else { $null }
   lifecycle = $false
   installedConversation = $null
   conversationThroughLauncher = $null
@@ -148,6 +160,7 @@ try {
   if ($RequireMemoryResume) {
     $memoryArguments = @("--installed-stage=$installedStage")
     if ($LocalModelPort) { $memoryArguments += @("--local-port=$LocalModelPort", "--local-model=$LocalModel") }
+    if ($voiceFixture) { $memoryArguments += @("--stt-port=$SttPort", "--voice-input=$voiceFixture") }
     $originalRunnerTemp = $env:RUNNER_TEMP
     try {
       $env:RUNNER_TEMP = $evidence
@@ -155,6 +168,7 @@ try {
       if ($LASTEXITCODE -ne 0) { throw 'A retomada com memória falhou no Stage instalado.' }
       $report['installedMemoryResume'] = $true
       $report['installedMemoryResumeSource'] = if ($LocalModelPort) { 'operator-loopback' } else { 'synthetic-loopback' }
+      if ($voiceFixture) { $report['installedVoiceMemoryHandoff'] = $true }
     }
     finally { $env:RUNNER_TEMP = $originalRunnerTemp }
   }

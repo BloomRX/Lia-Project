@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Voz, memória e troca de turno no Stage instalado.** O NSIS privado de `eb6ac3d1` confirmou transcrição local com Whisper, resposta do Qwen com a nota escolhida após reiniciar e leitura pelo Kokoro. A gravação interrompeu o áudio, o cancelamento preservou o rascunho e o envio seguinte recebeu resposta. O Robô Pêndulo foi restaurado, a nota foi recusada em outro projeto e a desinstalação passou. [Gate e limites](LIA-MEMORY-V2.1-A.md#continuidade-por-voz-no-stage-instalado)
+
 - **Gravar interrompe a fala da Lia.** Ao preparar uma gravação autorizada, o Stage para o player e descarta a síntese anterior antes de solicitar o microfone. A captura e a transcrição mantêm a fala suspensa. O Electron Windows confirmou encerramento de trilhas, rascunho preservado e rearme após cancelamento. [Gate e limites](LIA-MEMORY-V2.1-A.md#gravar-enquanto-a-lia-fala)
 
 - **Leitura local em duas partes.** O Stage pode começar a leitura pelo Kokoro enquanto sintetiza o restante, mantendo o texto no chat. No Electron Windows, a mesma resposta iniciou em 8,30 s contra 13,17 s na síntese integral, com 0,42 s de pausa entre trechos. [Condições e gate](LIA-MEMORY-V2.1-A.md#tempo-até-o-início-da-fala)

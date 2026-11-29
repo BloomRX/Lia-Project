@@ -145,17 +145,30 @@ async function submit(page, text, index) {
   await page.getByText('Lia: ' + reply(index), { exact: true }).waitFor()
 }
 
-async function recordQuestion(page) {
+async function observeAudio(page) {
   await page.evaluate(() => {
     const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    const player = document.querySelector('#voice audio')
+    const observed = { captures: [], playing: 0, ended: 0 }
     const tracks = []
+    player.addEventListener('playing', () => { observed.playing++ })
+    player.addEventListener('ended', () => { observed.ended++ })
     navigator.mediaDevices.getUserMedia = async (constraints) => {
+      observed.captures.push({
+        paused: player.paused,
+        hidden: player.hidden,
+        hasSource: player.hasAttribute('src'),
+        playbackEnded: observed.ended,
+      })
       const stream = await original(constraints)
       tracks.push(...stream.getAudioTracks())
       return stream
     }
-    window.qaAudioTrackStates = () => tracks.map(track => track.readyState)
+    window.qaAudio = () => ({ ...observed, tracks: tracks.map(track => track.readyState) })
   })
+}
+
+async function recordQuestion(page) {
   await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).click()
   await page.getByText('Gravando…', { exact: true }).waitFor()
   // Chromium plays the PCM fixture into the microphone in real time.
@@ -169,7 +182,7 @@ async function recordQuestion(page) {
   const reviewed = 'Qual palavra escolhemos para identificar o projeto Neblina?'
   report.audio.transcript = transcript
   assert.match(transcript.normalize('NFC').replace(/\s/g, ''), /^qual[ao]?palavraescolhemosparaidentificaroprojetoneblina[?!.]?$/i)
-  assert.deepEqual(await page.evaluate(() => window.qaAudioTrackStates()), ['ended'])
+  assert.deepEqual(await page.evaluate(() => window.qaAudio().tracks), ['ended'])
   await draft.scrollIntoViewIfNeeded()
   await page.screenshot({ path: join(root, 'transcricao-memoria.png') })
   if (transcript !== reviewed)
@@ -184,7 +197,10 @@ async function playMemoryReply(page) {
   const start = performance.now()
   await page.getByRole('button', { name: 'Ouvir resposta', exact: true }).click()
   await audio.waitFor({ timeout: 90_000 })
-  await page.waitForFunction(() => document.querySelector('#voice audio').currentTime > 0)
+  await page.waitForFunction(() => {
+    const player = document.querySelector('#voice audio')
+    return !player.paused && player.currentTime > 0
+  })
   report.audio.playbackStartedMs = Math.round(performance.now() - start)
   const playback = await audio.evaluate(async (element) => {
     const result = await fetch(element.currentSrc)
@@ -205,10 +221,42 @@ async function playMemoryReply(page) {
   await writeFile(join(root, 'resposta-kokoro.wav'), wav, { flag: 'wx' })
   Object.assign(report.audio, { seconds: playback.seconds, channels: playback.channels, peak: playback.peak,
     wavSha256: createHash('sha256').update(wav).digest('hex') })
-  await page.getByRole('button', { name: 'Parar áudio', exact: true }).click()
+  report.checks.memoryReplySynthesizedLocallyAndPlayed = true
+}
+
+async function verifyRecordingHandoff(page) {
+  const audio = page.locator('#voice audio')
+  const listen = page.getByRole('button', { name: 'Ouvir resposta', exact: true })
+  const draft = page.getByLabel('Mensagem', { exact: true })
+  const draftText = 'Para confirmar que continuamos, responda só com a palavra SEGUIMOS.'
+  await draft.fill(draftText)
+  assert.equal(await audio.evaluate(player => !player.paused && !player.ended), true)
+  const before = await page.evaluate(() => window.qaAudio())
+  assert.ok(before.playing > 0)
+  await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).click()
+  await page.getByText('Gravando…', { exact: true }).waitFor()
+  const capture = await page.evaluate(() => window.qaAudio().captures.at(-1))
+  report.audio.playerAtMicrophoneOpen = capture
+  assert.deepEqual(capture, { paused: true, hidden: true, hasSource: false, playbackEnded: 0 })
+  assert.equal(await listen.isDisabled(), true)
+  await page.getByRole('button', { name: 'Cancelar gravação', exact: true }).click()
+  await page.getByText('Gravação cancelada.', { exact: true }).waitFor()
+  assert.equal(await draft.inputValue(), draftText)
+  assert.equal(await listen.isEnabled(), true)
   await audio.waitFor({ state: 'hidden' })
   assert.equal(await audio.evaluate(element => element.paused && !element.hasAttribute('src')), true)
-  report.checks.memoryReplySynthesizedLocallyPlayedAndStopped = true
+  const after = await page.evaluate(() => window.qaAudio())
+  assert.equal(after.captures.length, before.captures.length + 1)
+  assert.deepEqual(after.tracks, ['ended', 'ended'])
+  assert.equal(after.playing, before.playing)
+  report.checks.recordingInterruptedMemoryReplyAndPreservedDraft = true
+
+  const send = page.getByRole('button', { name: 'Enviar', exact: true })
+  await send.click()
+  await page.getByText(/^Lia:\s+SEGUIMOS[.!]?$/i).waitFor({ timeout: 60_000 })
+  await send.and(page.locator(':enabled')).waitFor()
+  assert.equal(await draft.inputValue(), '')
+  report.checks.conversationContinuedAfterRecordingCancel = true
 }
 
 async function verifyRealMemoryResume() {
@@ -266,6 +314,7 @@ async function verifyRealMemoryResume() {
     await page.locator('#resume-notes-heading').click()
     await quick.getByRole('button', { name: /^Usar esta nota/ }).click()
     await page.getByText('Nota para o próximo envio com IA local · ' + checkpoint, { exact: true }).waitFor()
+    await observeAudio(page)
     await recordQuestion(page)
     assert.equal(await page.getByText('Nota para o próximo envio com IA local · ' + checkpoint, { exact: true }).isVisible(), true)
   }
@@ -290,6 +339,8 @@ async function verifyRealMemoryResume() {
   if (voiceInput) {
     phase = 'voz local da resposta com memória'
     await playMemoryReply(page)
+    phase = 'troca de turno durante a resposta com memória'
+    await verifyRecordingHandoff(page)
   }
 
   phase = 'isolamento em outro projeto'
