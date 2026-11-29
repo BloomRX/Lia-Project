@@ -650,7 +650,8 @@ try {
   await suggestion.getByRole('button', { name: 'Inserir no rascunho' }).click()
   await suggestion.waitFor({ state: 'hidden' })
   assert.equal(await resumeDraft.inputValue(), 'Rascunho original.\n\n' + editedStep)
-  assert.equal(await resumeDraft.evaluate(element => element === document.activeElement), true)
+  // Hiding the dialog is observable before its close event restores focus.
+  await resumeDraft.and(page.locator(':focus')).waitFor()
   assert.equal(requests.length, sizeBeforeSuggestion + 1)
   assert.equal(await page.locator('#messages .message').count(), messageCount)
   assert.equal(await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8'), historyBeforeSuggestion)
@@ -663,7 +664,7 @@ try {
     ])
     await suggestion.getByRole('button', { name: 'Fechar sugestão' }).press('Escape')
     await suggestion.waitFor({ state: 'hidden' })
-    assert.equal(await suggestionButton.evaluate(element => element === document.activeElement), true)
+    await suggestionButton.and(page.locator(':focus')).waitFor()
   }
   finally {
     heldSuggestion.release.resolve()
@@ -714,7 +715,7 @@ try {
   await page.getByText('Próximo passo guardado neste projeto.', { exact: true }).waitFor()
   await resumePanel().getByText(savedStep, { exact: true }).waitFor()
   await resumePanel().getByText(checkpointEdited, { exact: true }).waitFor()
-  assert.equal(await resumePanel().locator('summary').evaluate(element => element === document.activeElement), true)
+  await resumePanel().locator('summary:focus').waitFor()
   assert.equal(await resumeDraft.inputValue(), 'Rascunho preservado ao guardar.')
   assert.equal(requests.length, requestsBeforeSave + 1)
   assert.equal(await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8'), historyBeforeSuggestion)
