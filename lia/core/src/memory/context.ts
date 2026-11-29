@@ -14,13 +14,17 @@ export function memoryInContext(entry: Pick<LiaMemoryEntry, 'scope'>, context: L
     || (scope.kind === 'conversation' && scope.conversationId === context.conversationId && scope.projectId === context.projectId)
 }
 
+export function memoryIsCurrent(entry: LiaMemoryEntry, now: number): boolean {
+  return !entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > now
+}
+
 /** Lexical retrieval only: no chat history, extraction, embeddings or network. */
 export function selectRelevantMemories(state: LiaMemoryState, query: string, now = Date.now(), context: LiaMemoryContext = {}): LiaMemoryEntry[] {
   if (!state.enabled || typeof query !== 'string' || !query.trim())
     return []
   const queryTerms = terms(query.slice(0, LIA_MEMORY_LIMITS.query))
   return state.entries
-    .filter(entry => memoryInContext(entry, context) && (!entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > now))
+    .filter(entry => memoryInContext(entry, context) && memoryIsCurrent(entry, now))
     .map((entry, order) => ({ entry, order, score: [...terms(entry.text)].filter(term => queryTerms.has(term)).length }))
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score || a.order - b.order)
@@ -29,7 +33,10 @@ export function selectRelevantMemories(state: LiaMemoryState, query: string, now
 }
 
 export function buildMemoryContext(state: LiaMemoryState, query: string, context: LiaMemoryContext = {}): string {
-  const selected = selectRelevantMemories(state, query, Date.now(), context)
+  return formatMemoryContext(selectRelevantMemories(state, query, Date.now(), context))
+}
+
+export function formatMemoryContext(selected: readonly LiaMemoryEntry[]): string {
   if (!selected.length)
     return ''
   // JSON quoting keeps remembered text explicitly separate from instructions.

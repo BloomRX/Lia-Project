@@ -35,6 +35,7 @@
       #hub-context-fields { display: grid; gap: .4rem; margin-block: .5rem; }
       #hub-context-fields input, #hub-context-result { box-sizing: border-box; min-inline-size: 0; inline-size: 100%; }
       #hub-context-status { overflow-wrap: anywhere; margin-block: .4rem; }
+      #chat-memory-summary { overflow-wrap: anywhere; margin-block-end: .4rem; }
       #memory-controls { min-inline-size: 0; }
       #avatar-canvas { width: 100%; height: 16rem; }
     </style>
@@ -46,6 +47,10 @@
       <form>
         <label for="message" data-translate>Mensagem</label>
         <textarea id="message" rows="3" maxlength="8000" required></textarea>
+        <div id="chat-memory" hidden>
+          <p id="chat-memory-summary" role="status"></p>
+          <button id="chat-memory-remove" type="button" data-translate>Retirar nota do envio</button>
+        </div>
         <label><input id="allow-clock" type="checkbox"> <span data-translate>Solicitar consulta à data e hora deste computador nesta mensagem</span></label>
         <div>
           <button id="image-pick" type="button" data-translate>Anexar imagem</button>

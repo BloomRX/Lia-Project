@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Nota escolhida no próximo envio.** A Memória do Stage permite escolher uma nota salva, ver o trecho no compositor e retirá-lo antes de enviar. O Main confere a revisão, o escopo e a expiração e usa a nota somente com IA local. Respostas desse envio exigem voz local. O Electron Windows confirmou continuidade após reiniciar, remoção da seleção e isolamento entre projetos com HTTP local sintético. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#usar-uma-nota-no-próximo-envio)
+
 - **Leitura local de Skills no Stage.** O painel do Hub lê um membro textual de um pacote escolhido e confirmado no Main. O limite é contado em bytes UTF-8. A CLI local verifica o pacote e as revogações configuradas. O Stage instalado no Windows confirmou os seletores nativos, a confirmação e o cancelamento. A regressão em perfil descartável também verificou o limite de bytes, a revogação e o reinício. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#leitura-local-de-skills-no-stage)
 
 - **Retomada da validação supervisionada.** Com um Hub compatível, o Stage consulta a tarefa anterior ao abrir o painel. A retomada exige reapresentar e confirmar o trecho original. O Electron Windows com a CLI oficial recuperou a mesma tarefa depois de interromper os dois processos de ensaio. O perfil guarda apenas o identificador da solicitação. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#retomada-supervisionada-no-stage)

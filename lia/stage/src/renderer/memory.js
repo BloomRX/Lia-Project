@@ -19,6 +19,31 @@ const cancelEdit = document.querySelector('#memory-cancel-edit')
 const exportNotes = document.querySelector('#memory-export')
 let current
 let editingId
+let selection
+const message = document.querySelector('#message')
+const selectedNote = document.querySelector('#chat-memory')
+const selectionSummary = document.querySelector('#chat-memory-summary')
+const removeSelection = document.querySelector('#chat-memory-remove')
+
+function showSelection(value) {
+  selection = value
+  selectedNote.hidden = !selection
+  selectionSummary.textContent = selection ? t('Nota para o próximo envio com IA local') + ' · ' + selection.text : ''
+}
+
+export function selectedMemory() {
+  return selection?.reference
+}
+
+export function clearSelectedMemory(reference) {
+  if (reference && selection?.reference === reference)
+    showSelection(undefined)
+}
+
+removeSelection.addEventListener('click', () => {
+  showSelection(undefined)
+  message.focus()
+})
 
 function resetEditor() {
   editingId = undefined
@@ -34,6 +59,9 @@ function resetEditor() {
 function render(state) {
   current = state
   enabled.checked = state.enabled
+  if (selection && (!state.enabled || !state.entries.some(entry =>
+    entry.id === selection.reference.id && entry.updatedAt === selection.reference.updatedAt)))
+    showSelection(undefined)
   clear.disabled = state.entries.length === 0
   exportNotes.disabled = clear.disabled
   if (editingId && !state.entries.some(entry => entry.id === editingId))
@@ -45,6 +73,14 @@ function render(state) {
     text.textContent = entry.text
     const label = document.createElement('small')
     label.textContent = t(entry.scope?.kind === 'project' ? 'Projeto atual' : entry.scope?.kind === 'conversation' ? 'Conversa atual' : 'Global')
+    const use = document.createElement('button')
+    use.type = 'button'
+    use.textContent = t('Usar no próximo envio')
+    use.disabled = !state.enabled || Boolean(entry.metadata?.expiresAt && Date.parse(entry.metadata.expiresAt) <= Date.now())
+    use.addEventListener('click', () => {
+      showSelection({ text: entry.text, reference: { id: entry.id, updatedAt: entry.updatedAt, conversationId } })
+      message.focus()
+    })
     const edit = document.createElement('button')
     edit.type = 'button'
     edit.textContent = t('Editar nota')
@@ -68,7 +104,7 @@ function render(state) {
         note.focus()
       }
     })
-    row.append(text, ' · ', label, ' ', edit, ' ', remove)
+    row.append(text, ' · ', label, ' ', use, ' ', edit, ' ', remove)
     entries.append(row)
   }
 }
@@ -156,6 +192,7 @@ export function setMemoryContext(detail) {
   if (detail.conversationId === conversationId)
     return
   conversationId = detail.conversationId
+  showSelection(undefined)
   setMarkdownContext(detail.hasProject)
   project.disabled = !detail.hasProject
   current = undefined

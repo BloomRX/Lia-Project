@@ -66,3 +66,43 @@ Controles e traduções em `lia/stage/src/renderer` e `lia/stage/src/shared`.
 Gate em `lia/desktop/scripts/check-native-history.mjs`.
 
 O leitor Markdown externo é um incremento separado.
+
+## Usar uma nota no próximo envio
+
+Com **Usar minhas notas** ativo, escolha **Usar no próximo envio** em uma
+nota de Memória. A mensagem mostra qual nota será usada com IA local.
+**Retirar nota do envio** remove a seleção e devolve o foco ao campo da
+mensagem. Quando a pessoa muda de conversa ou reinicia o Stage, a nota
+continua no perfil e a seleção é descartada.
+
+O Main confere o opt-in, a conversa ativa, o escopo, a revisão e a validade
+da nota. Uma seleção indisponível impede o envio e mantém o rascunho. O turno
+usa a nota escolhida em vez da busca por palavras. O texto entra como dado
+no turno de usuário e não altera permissões. A rota é conferida após a
+leitura e a expiração é testada no momento de cada requisição, inclusive
+quando a ferramenta de relógio exige uma segunda chamada. A resposta só
+pode ser lida por uma voz local, inclusive na leitura automática.
+
+Com histórico ativado, a conversa volta após reiniciar. A nota não é
+copiada para o texto gravado como mensagem do usuário. O modelo ainda
+pode citá-la na resposta gravada. O par de mensagens fica fora do
+contexto reaproveitado automaticamente. Notas elegíveis podem voltar pela
+busca por palavras em um novo envio, conforme a preferência de memória.
+O formato do arquivo e os escopos existentes foram preservados.
+
+Validação do incremento:
+
+- PASS automatizado. Oito testes de memória no Core e 92 do Stage,
+  incluindo revisão no mesmo instante, expiração antes das requisições,
+  remoção da rota durante a leitura e bloqueio da síntese remota.
+  Typecheck, lint, build do Stage e checagem do diff passaram.
+- PASS Electron Windows 43.4.1. O gate
+  `node lia/desktop/scripts/check-native-memory-note.mjs`, depois do build,
+  confirma seleção e remoção com foco, nota e histórico após reiniciar,
+  envio explícito sem palavras em comum, bloqueio de leitura remota
+  automática e manual, ausência de reaproveitamento do turno e recusa de
+  uma seleção de outro projeto. O relatório registra três encerramentos
+  com código zero e nenhum erro no Renderer.
+- O gate usa um perfil descartável e um servidor HTTP local sintético.
+  A qualidade da resposta de um modelo real, a síntese de áudio desse
+  turno e a nova ação no Stage instalado ficam fora desse ensaio.

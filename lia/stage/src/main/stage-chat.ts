@@ -2,6 +2,8 @@ import type { LiaProductConfigRead } from '@lia/core/product/config'
 
 import type { TransportSnapshot } from '../../../core/src/transports/contracts.ts'
 import type { LiaMemoryResult } from '../../../core/src/memory/contracts.ts'
+import type { LiaSelectedMemory } from '../../../core/src/memory/store.ts'
+import type { StageMemorySelection } from '../shared/chat-ipc.ts'
 import type { CognitiveTurn } from './stage-cognition.ts'
 import type { createStageHistory } from './stage-history.ts'
 
@@ -20,6 +22,7 @@ interface StageChatDependencies {
   fetch?: typeof globalThis.fetch
   storage?: ReturnType<typeof createStageHistory>
   recallMemory?: (query: string) => Promise<LiaMemoryResult<string>>
+  recallSelectedMemory?: (selection: StageMemorySelection) => Promise<LiaMemoryResult<LiaSelectedMemory>>
   readCredential?: (providerId: string) => string | undefined
   readPersona?: (id: string) => Promise<string | undefined>
   readProduct: () => Promise<LiaProductConfigRead>
@@ -27,9 +30,9 @@ interface StageChatDependencies {
 }
 
 export type StageChatResult
-  = | { ok: true, text: string, historyUnavailable?: true }
+  = | { ok: true, text: string, historyUnavailable?: true, localVoiceOnly?: true }
     | { ok: false, code: 'capability-suggested' | 'confirmation-required', capability: 'local-clock' }
-    | { ok: false, code: 'invalid' | 'image-invalid' | 'image-unavailable' | 'configuration' | 'persona-unavailable' | 'tool-unavailable' | 'unavailable' | 'cancelled' | 'busy' | 'credentials' | 'timeout' | 'rate-limit' }
+    | { ok: false, code: 'invalid' | 'image-invalid' | 'image-unavailable' | 'configuration' | 'persona-unavailable' | 'memory-note-unavailable' | 'memory-note-local-only' | 'tool-unavailable' | 'unavailable' | 'cancelled' | 'busy' | 'credentials' | 'timeout' | 'rate-limit' }
 
 const historyTurns = 6
 const brainCatalog = createProductionBrainCatalog()
@@ -46,7 +49,20 @@ function imageContent(input: unknown) {
   return `data:image/${png ? 'png' : 'jpeg'};base64,${Buffer.from(input).toString('base64')}`
 }
 
-export function createStageChat({ fetch, storage, recallMemory, readCredential, readPersona, readProduct, readTransports }: StageChatDependencies) {
+function readMemorySelection(input: unknown): StageMemorySelection | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 3)
+    return undefined
+  if (!Object.hasOwn(input, 'id') || !Object.hasOwn(input, 'updatedAt') || !Object.hasOwn(input, 'conversationId'))
+    return undefined
+  const { id, updatedAt, conversationId } = input as Partial<StageMemorySelection>
+  if (typeof id !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)
+    || typeof updatedAt !== 'string' || updatedAt.length > 40 || !Number.isFinite(Date.parse(updatedAt))
+    || typeof conversationId !== 'string' || conversationId.length > 36 || !conversationId)
+    return undefined
+  return { id, updatedAt, conversationId }
+}
+
+export function createStageChat({ fetch, storage, recallMemory, recallSelectedMemory, readCredential, readPersona, readProduct, readTransports }: StageChatDependencies) {
   let history: { route: string, turns: CognitiveTurn[] } | undefined
 
   function unavailableConfiguration(): StageChatResult {
@@ -108,21 +124,27 @@ export function createStageChat({ fetch, storage, recallMemory, readCredential, 
     return { providerId, modelId, requestModel, definition, transportId: record.id, destination, customCard }
   }
 
-  async function send(input: unknown, signal: AbortSignal, image?: unknown, intent?: unknown, confirmClock?: () => Promise<boolean>): Promise<StageChatResult> {
+  async function send(input: unknown, signal: AbortSignal, image?: unknown, intent?: unknown, confirmClock?: () => Promise<boolean>, selectedNote?: unknown): Promise<StageChatResult> {
     if (typeof input !== 'string' || input.length > 8_000 || !input.trim())
       return { ok: false, code: 'invalid' }
     const attachment = image === undefined ? undefined : imageContent(image)
     if (image !== undefined && !attachment)
       return { ok: false, code: 'image-invalid' }
+    const selection = readMemorySelection(selectedNote)
+    if (selectedNote !== undefined && !selection)
+      return { ok: false, code: 'invalid' }
     const decision = decideStageTurn(intent)
     if (decision === 'invalid')
       return { ok: false, code: 'invalid' }
+    let selectedNoteUnavailable = false
     try {
       signal.throwIfAborted()
       const initial = await resolveRoute(Boolean(attachment))
       if (typeof initial === 'string')
         return initial === 'configuration' ? unavailableConfiguration() : { ok: false, code: initial }
       const { providerId, modelId, requestModel, definition, destination, customCard } = initial
+      if (selection && !definition.localOnly)
+        return { ok: false, code: 'memory-note-local-only' }
       if (decision !== 'respond' && (!definition.localOnly || attachment))
         return { ok: false, code: 'tool-unavailable' }
       const sameRoute = async () => {
@@ -160,8 +182,13 @@ export function createStageChat({ fetch, storage, recallMemory, readCredential, 
       }
       const current = history
       const text = input.trim()
-      const memory = definition.localOnly ? await recallMemory?.(text.slice(0, LIA_MEMORY_LIMITS.query)) : undefined
+      const selected = selection ? await recallSelectedMemory?.(selection) : undefined
+      const recalled = !selection && definition.localOnly
+        ? await recallMemory?.(text.slice(0, LIA_MEMORY_LIMITS.query))
+        : undefined
       signal.throwIfAborted()
+      if (selection && !selected?.ok)
+        return { ok: false, code: 'memory-note-unavailable' }
       // Preparation can yield while the Launcher edits the route. Ask the user to
       // retry a draft rather than silently sending it to another destination.
       const unchanged = await sameRoute()
@@ -171,38 +198,60 @@ export function createStageChat({ fetch, storage, recallMemory, readCredential, 
       const credential = definition.localOnly ? undefined : credentialForDestination(readCredential?.(providerId), providerId, destination, 'chat')
       if (!definition.localOnly && !credential)
         return unavailableConfiguration()
-      const context = memory?.ok ? memory.value : ''
+      const context = selected?.ok ? selected.value.text : recalled?.ok ? recalled.value : ''
+      const expiresAt = selected?.ok ? selected.value.expiresAt : undefined
+      const fetchBeforeExpiry: typeof globalThis.fetch = (url, init) => {
+        // The runtime can yield while preparing its request. Validate immediately before the network call.
+        if (expiresAt !== undefined && expiresAt <= Date.now()) {
+          selectedNoteUnavailable = true
+          throw new ProviderError('configuration')
+        }
+        return (fetch ?? globalThis.fetch)(url, init)
+      }
 
       const registry = new ProviderRegistry()
       registry.register({ id: providerId, protocol: 'chat-completions', credentialRequired: definition.requiresApiKey })
-      const runtime = new ProviderRuntime(registry, { fetch, resolveCredential: () => credential })
+      const runtime = new ProviderRuntime(registry, {
+        fetch: expiresAt === undefined ? fetch : fetchBeforeExpiry,
+        resolveCredential: () => credential,
+      })
       const config = { providerId, baseUrl: destination.href }
       const request: Parameters<typeof runtime.chat>[1] = {
         model: requestModel,
         messages: composeStageContext(personality, context, current.turns, text, attachment),
       }
       const response = useClock
-        ? await chatWithLocalClock(runtime, config, request, signal, sameRoute)
+        ? await chatWithLocalClock(runtime, config, request, signal, async () => {
+          if (selection) {
+            signal.throwIfAborted()
+            const latest = await recallSelectedMemory?.(selection)
+            selectedNoteUnavailable = !latest?.ok || latest.value.text !== context || latest.value.expiresAt !== expiresAt
+          }
+          return !selectedNoteUnavailable && await sameRoute()
+        })
         : await runtime.chat(config, request, { signal })
       signal.throwIfAborted()
       if (credential && response.text.includes(credential))
         return { ok: false, code: 'unavailable' }
       if (!context && !attachment && !useClock)
         current.turns = [...current.turns, { user: text, assistant: response.text.slice(0, 8_000) }].slice(-historyTurns)
+      const result = { ok: true as const, text: response.text, ...(selection ? { localVoiceOnly: true as const } : {}) }
       const turn = { route, user: text, assistant: response.text.slice(0, 8_000), reusable: !context && !useClock }
       if (storage && !attachment && (!credential || !text.includes(credential))) {
         try {
           await storage.append(turn)
         }
         catch {
-          return { ok: true, text: response.text, historyUnavailable: true }
+          return { ...result, historyUnavailable: true }
         }
       }
-      return { ok: true, text: response.text }
+      return result
     }
     catch (error) {
       if (signal.aborted)
         return { ok: false, code: 'cancelled' }
+      if (selectedNoteUnavailable)
+        return { ok: false, code: 'memory-note-unavailable' }
       if (error instanceof ProviderError) {
         if (error.code === 'configuration')
           return unavailableConfiguration()

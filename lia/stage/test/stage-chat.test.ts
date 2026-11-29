@@ -10,6 +10,8 @@ import { createProductionBrainCatalog } from '@lia/core'
 import { bindCredential } from '../../core/src/credentials/destination.ts'
 import { createStageChat } from '../src/main/stage-chat.ts'
 
+const memorySelection = { id: '10000000-0000-0000-0000-000000000001', updatedAt: '2026-11-29T09:00:00.000Z', conversationId: 'initial' }
+
 const record: TransportRecord = {
   id: 'local-chat',
   definitionId: 'local-chat',
@@ -230,6 +232,9 @@ test('uses a bound chat credential only for the configured HTTPS origin', async 
     async recallMemory() {
       assert.fail('Remote chat must never read the memory store')
     },
+    async recallSelectedMemory() {
+      assert.fail('Remote chat must never open the selected note')
+    },
     async readProduct() {
       return { filePath: '', status: 'ok', value: { brain: { mode: 'automatic' }, provider: { chat: { preferred: { providerId: 'groq', modelId: 'test-model' } } } } }
     },
@@ -239,6 +244,9 @@ test('uses a bound chat credential only for the configured HTTPS origin', async 
   })
   assert.deepEqual(await send('Hora?', new AbortController().signal, undefined, { capability: 'local-clock', mode: 'request' }),
     { ok: false, code: 'tool-unavailable' })
+  assert.deepEqual(await send('oi', new AbortController().signal, undefined, false, undefined, memorySelection),
+    { ok: false, code: 'memory-note-local-only' })
+  assert.equal(calls, 0)
   const submit = () => send('oi', new AbortController().signal)
   assert.deepEqual(await submit(), { ok: true, text: 'Resposta' })
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
@@ -329,5 +337,90 @@ test('carries completed turns and keeps history out of a different model', async
   finally {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+test('sends the selected note for one local turn and never silently falls back', async () => {
+  const requests: { messages: { role: string, content: string }[] }[] = []
+  const selection = memorySelection
+  const local = { ...record, baseUrl: 'http://127.0.0.1:1234/v1' }
+  let valid = true
+  let uses = 0
+  let ordinaryRecalls = 0
+  const send = createStageChat({
+    async fetch(_url, request) {
+      requests.push(JSON.parse(String(request?.body)))
+      return Response.json({ choices: [{ message: { content: 'Resposta da fixture' } }] })
+    },
+    async recallMemory() {
+      ordinaryRecalls++
+      return { ok: true, value: '' }
+    },
+    async recallSelectedMemory(reference) {
+      uses++
+      assert.deepEqual(reference, selection)
+      return valid ? { ok: true, value: { text: 'Nota selecionada da fixture' } } : { ok: false, code: 'missing' }
+    },
+    async readProduct() {
+      return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
+    },
+    async readTransports() {
+      return { schemaVersion: 1, revision: 1, records: [local], tombstones: [], migration: { version: 1, imported: [] } }
+    },
+  })
+  const signal = new AbortController().signal
+  const use = (input: unknown) => send('Podemos continuar?', signal, undefined, false, undefined, input)
+  assert.deepEqual(await use({ ...selection, text: 'texto não autorizado' }), { ok: false, code: 'invalid' })
+  assert.deepEqual(await use(selection), { ok: true, text: 'Resposta da fixture', localVoiceOnly: true })
+  assert.equal(ordinaryRecalls, 0)
+  assert.equal(requests[0]!.messages.at(-1)?.content, 'Podemos continuar?\n\nNota selecionada da fixture')
+  assert.doesNotMatch(requests[0]!.messages[0]!.content, /Nota selecionada/)
+  assert.equal((await send('Agora sem seleção', signal)).ok, true)
+  assert.deepEqual(requests[1]!.messages.slice(1), [{ role: 'user', content: 'Agora sem seleção' }])
+  assert.equal(ordinaryRecalls, 1)
+  valid = false
+  assert.deepEqual(await use(selection), { ok: false, code: 'memory-note-unavailable' })
+  assert.equal(requests.length, 2)
+  assert.equal(uses, 2)
+})
+
+test('revalidates the route and expiry for each request containing an explicit note', async (t) => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now })
+  for (const changeBefore of ['first request', 'follow-up', 'route check after reading'] as const) {
+    t.mock.timers.setTime(now)
+    let removed = false
+    let reads = 0
+    let recalls = 0
+    let requests = 0
+    const send = createStageChat({
+      async fetch(_url, request) {
+        requests++
+        assert.match(String(request?.body), /Nota da fixture/)
+        return Response.json({ choices: [{ message: {
+          content: null, tool_calls: [{ id: 'clock', type: 'function', function: { name: 'lia_local_time', arguments: '{}' } }],
+        } }] })
+      },
+      async recallSelectedMemory() {
+        if (++recalls === 1 && changeBefore === 'route check after reading')
+          removed = true
+        return { ok: true, value: { text: 'Nota da fixture', expiresAt: now + 1 } }
+      },
+      async readProduct() {
+        return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
+      },
+      async readTransports() {
+        reads++
+        if ((reads === 2 && changeBefore === 'first request') || (reads === 4 && changeBefore === 'follow-up'))
+          t.mock.timers.setTime(now + 1)
+        const records = removed ? [] : [{ ...record, baseUrl: 'http://127.0.0.1:1234/v1' }]
+        return { schemaVersion: 1, revision: 1, records, tombstones: [], migration: { version: 1, imported: [] } }
+      },
+    })
+    const signal = new AbortController().signal
+    const intent = changeBefore === 'follow-up' ? { capability: 'local-clock', mode: 'request' } : false
+    const result = await send('Hora?', signal, undefined, intent, async () => true, memorySelection)
+    assert.deepEqual(result, { ok: false, code: removed ? 'configuration' : 'memory-note-unavailable' })
+    assert.equal(requests, changeBefore === 'follow-up' ? 1 : 0)
   }
 })

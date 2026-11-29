@@ -48,7 +48,7 @@ export function createStageVoice(
   }
 
   return {
-    async speak(text: string | undefined) {
+    async speak(text: string | undefined, localOnly = false) {
       if (pending || disposed || !text?.trim())
         return { ok: false, code: 'unavailable' } as const
       const job: VoiceJob = { cancelled: false, synthesizing: false, controller: new AbortController() }
@@ -73,6 +73,8 @@ export function createStageVoice(
             return job.cancelled ? { ok: false, code: 'cancelled' } as const : response
           }
           if (supportsStageSpeech(target.providerId)) {
+            if (localOnly)
+              return { ok: false, code: 'local-only' } as const
             const response = await remoteSpeech?.(target, text.slice(0, 8_000), job.controller.signal)
             if (job.cancelled)
               return { ok: false, code: 'cancelled' } as const

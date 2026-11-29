@@ -1,3 +1,9 @@
+export interface StageMemorySelection {
+  id: string
+  updatedAt: string
+  conversationId: string
+}
+
 export const stageChatSend = 'lia:stage:chat:send'
 export const stageChatCancel = 'lia:stage:chat:cancel'
 export const stageChatSpeak = 'lia:stage:chat:speak'
