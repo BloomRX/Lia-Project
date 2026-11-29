@@ -1,13 +1,30 @@
 ﻿$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 
+$diagnostics = if ($env:LIA_UIA_DIAGNOSTICS -eq '1') {
+  [ordered]@{
+    composerWindowSeen = $false
+    composerRootSeen = $false
+    composerFound = $false
+    sendFound = $false
+    invokeAtMs = $null
+    invokeReturned = $false
+    invokeReturnedAtMs = $null
+    replyFound = $false
+    replyFoundAtMs = $null
+  }
+}
+
 function Wait-StageElement([string]$Name, $ControlType, [int]$Seconds) {
+  $observeComposer = $null -ne $diagnostics -and $Name -eq 'Mensagem'
   $deadline = [datetime]::UtcNow.AddSeconds($Seconds)
   do {
     $stageProcess.Refresh()
     if ($stageProcess.HasExited) { throw 'O Stage encerrou antes de completar o ensaio.' }
     if ($stageProcess.MainWindowHandle -ne [IntPtr]::Zero) {
+      if ($observeComposer) { $diagnostics.composerWindowSeen = $true }
       $window = [System.Windows.Automation.AutomationElement]::FromHandle($stageProcess.MainWindowHandle)
+      if ($observeComposer -and $null -ne $window) { $diagnostics.composerRootSeen = $true }
       $conditions = @(
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Name)
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $ControlType)
@@ -21,10 +38,31 @@ function Wait-StageElement([string]$Name, $ControlType, [int]$Seconds) {
   throw "Controle do Stage indisponível: $Name"
 }
 
-$stageProcess = Get-Process -Id ([int]$env:LIA_UIA_STAGE_PID)
-$message = Wait-StageElement 'Mensagem' ([System.Windows.Automation.ControlType]::Edit) 8
-$value = $message.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-$value.SetValue($env:LIA_UIA_MESSAGE)
-$send = Wait-StageElement 'Enviar' ([System.Windows.Automation.ControlType]::Button) 4
-$send.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-$null = Wait-StageElement $env:LIA_UIA_REPLY ([System.Windows.Automation.ControlType]::Text) ([int]$env:LIA_UIA_REPLY_SECONDS)
+try {
+  $stageProcess = Get-Process -Id ([int]$env:LIA_UIA_STAGE_PID)
+  $message = Wait-StageElement 'Mensagem' ([System.Windows.Automation.ControlType]::Edit) 8
+  if ($null -ne $diagnostics) { $diagnostics.composerFound = $true }
+  $value = $message.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  $value.SetValue($env:LIA_UIA_MESSAGE)
+  $send = Wait-StageElement 'Enviar' ([System.Windows.Automation.ControlType]::Button) 4
+  if ($null -ne $diagnostics) {
+    $diagnostics.sendFound = $true
+    $diagnostics.invokeAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  }
+  $send.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  if ($null -ne $diagnostics) {
+    $diagnostics.invokeReturned = $true
+    $diagnostics.invokeReturnedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  }
+  $null = Wait-StageElement $env:LIA_UIA_REPLY ([System.Windows.Automation.ControlType]::Text) ([int]$env:LIA_UIA_REPLY_SECONDS)
+  if ($null -ne $diagnostics) {
+    $diagnostics.replyFound = $true
+    $diagnostics.replyFoundAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  }
+}
+finally {
+  if ($null -ne $diagnostics) {
+    try { $diagnostics | ConvertTo-Json -Compress }
+    catch { '{}' }
+  }
+}

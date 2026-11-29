@@ -2,6 +2,14 @@
 
 ## 0. Estado agora
 
+- **Diagnóstico do gate Windows do Stage.** A automação registra a descoberta do campo de mensagem, o envio e as contagens do HTTP sintético nos relatórios existentes. Três repetições no NSIS privado passaram com a coleta final. Uma falha anterior na descoberta do campo ficou registrada com zero requisições. [Evidências e limites](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#diagnóstico-das-falhas-da-automação-do-stage)
+
+- **Piscada automática no Stage.** O preset VRM `blink` aciona pulsos curtos quando o clipe deixa o morph livre. O Electron 43.4.1 no Windows confirmou piscada na Prévia e na Presença, composição com a fala simulada, preservação da trilha autoral e pausa quando a Presença fica oculta. O ensaio usou o Robô Pêndulo MIT. [Gate e medições](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#piscada-automática-do-preset-vrm)
+
+- **Troca de avatar com a Presença aberta.** O Stage atualiza o modelo da janela existente ao importar outro VRM. No Electron 43.4.1 no Windows, duas amostras VRM 0 alternaram nas duas direções e a cópia escolhida foi restaurada após reiniciar o perfil isolado. O Robô Pêndulo confirmou troca com a janela visível e durante a pausa em tela cheia, retomada e expressões. Veja [relatório e comandos](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#troca-com-a-presença-aberta).
+
+- **Animação humanoide no Stage.** Clipes glTF embutidos no VRM preservam as trilhas das juntas e combinam morphs do clipe com piscada, fala e reação. O gate versionado do instalador privado executa o Robô Pêndulo MIT no `LiaStage.exe` instalado. O Electron 43.4.1 confirmou cinco aberturas isoladas com o mesmo ASAR, pausa, retomada e remoção persistente. As amostras locais A e B também passaram na Prévia, troca na mesma janela da Presença e restauração da cópia salva. VRMA avulso e retargeting seguem sem validação. [Gate do Stage instalado](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#gate-do-stage-instalado)
+
 - **Memory V2.1-B.** O painel de Memória consulta Markdown local de uma pasta escolhida por projeto, em modo somente leitura. O conteúdo fica fora do chat. Veja [limites e gates](LIA-MEMORY-V2.1-B.md).
 
 - **Memory V2.1-A.** As notas podem ser globais, de projeto ou de conversa. O Main mantém os identificadores de contexto. Notas legadas permanecem globais. O [relatório de memória](LIA-MEMORY-V2.1-A.md) descreve a migração, os controles e os gates.
