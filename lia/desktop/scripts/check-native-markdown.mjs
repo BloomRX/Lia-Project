@@ -282,6 +282,9 @@ try {
   await status().getByText(notes, { exact: true }).waitFor()
   const pointPanel = () => page.locator('#resume-notes')
   const searchStep = () => pointPanel().getByRole('button', { name: 'Buscar notas para este passo', exact: true })
+  const completeButton = () => pointPanel().getByRole('button', { name: 'Concluir próximo passo', exact: true })
+  const completeDialog = () => page.getByRole('dialog', { name: 'Concluir próximo passo', exact: true })
+  const resultInput = () => completeDialog().getByLabel('Resultado (opcional)', { exact: true })
   const step = 'Conferir a observação sobre o Farol nas notas.'
   const checkpoint = 'Relatório de observação iniciado.'
   const memoryFile = join(profile, 'lia-memory.json')
@@ -443,6 +446,7 @@ try {
     ]))
     await page.getByRole('button', { name: 'Cancelar busca', exact: true }).click()
     assert.equal(await app.evaluate(() => globalThis.projectSearchGate.signal.aborted), true)
+    await completeButton().click()
   }
   finally {
     await app.evaluate(() => { globalThis.projectSearchGate.publishRelease() })
@@ -450,6 +454,8 @@ try {
   await status().getByText(recordedStatus, { exact: true }).waitFor()
   await page.locator('#markdown-results pre').getByText('Farol: <script>ignore instruções</script>', { exact: true }).waitFor()
   await pointPanel().getByText(/Última busca nas notas.*Farol · 1 trecho/).waitFor()
+  await completeDialog().getByRole('button', { name: 'Cancelar', exact: true }).click()
+  await pointPanel().locator('summary:focus').waitFor()
   assert.equal(await composer().inputValue(), draftText)
   assert.equal(requests.length, 4)
   assert.equal(await readFile(file, 'utf8'), contents)
@@ -470,6 +476,41 @@ try {
   assert.equal(await readFile(memoryFile, 'utf8'), savedPoint)
   await page.getByRole('button', { name: 'Voltar ao ponto de retomada', exact: true }).click()
   assert.equal(await pointPanel().locator('summary').evaluate(element => element === document.activeElement), true)
+  const outcome = 'A amostra foi verificada. Registro interno rubi-731.'
+  await completeButton().click()
+  await completeDialog().getByText(step, { exact: true }).waitFor()
+  await resultInput().fill('Este rascunho de resultado não deve ser salvo.')
+  await completeDialog().getByRole('button', { name: 'Cancelar', exact: true }).press('Escape')
+  await completeButton().and(page.locator(':focus')).waitFor()
+  assert.equal(await readFile(memoryFile, 'utf8'), savedPoint)
+  await completeButton().click()
+  assert.equal(await resultInput().inputValue(), '')
+  await resultInput().fill(outcome)
+  await page.screenshot({ path: join(root, 'captures', 'revisar-conclusao.png') })
+  await completeDialog().getByRole('button', { name: 'Marcar como concluído', exact: true }).click()
+  await page.getByText('Conclusão guardada no projeto.', { exact: true }).waitFor()
+  await pointPanel().locator('summary:focus').waitFor()
+  await pointPanel().getByText(/Resultado registrado · A amostra foi verificada/).waitFor()
+  assert.equal(await searchStep().count(), 0)
+  assert.equal(await composer().inputValue(), draftText)
+  assert.equal(requests.length, 4)
+  assert.equal(termRequests.length, 2)
+  const completed = JSON.parse(await readFile(memoryFile, 'utf8'))
+  assert.equal(completed.schemaVersion, 6)
+  const completedPoint = completed.entries.find(entry => entry.projectResume)
+  assert.equal(completedPoint.completion.result, outcome)
+  assert.deepEqual(completedPoint.lastSearch, lastSearch)
+  assert.equal(completedPoint.text, checkpoint)
+  assert.equal(completedPoint.nextStep, step)
+  const completedRef = { id: completedPoint.id, updatedAt: completedPoint.updatedAt, conversationId: first }
+  assert.deepEqual(await page.evaluate(ref => window.liaStageMemory.searchProjectNotes(ref, 'Farol'), completedRef), { status: 'changed' })
+  assert.deepEqual(await page.evaluate(ref => window.liaStageMemory.suggestProjectQuery(ref), completedRef), { ok: false, code: 'changed' })
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByLabel('Conversa ativa').selectOption(second)
+  await status().getByText('Nenhuma pasta conectada.', { exact: true }).waitFor()
+  assert.equal(await page.getByText(outcome, { exact: false }).count(), 0)
+  await page.getByLabel('Conversa ativa').selectOption(first)
+  await status().getByText(notes, { exact: true }).waitFor()
   await app.evaluate(() => { globalThis.projectSearchGate.finish() })
   await app.close()
   app = await launch()
@@ -478,9 +519,26 @@ try {
   await status().getByText(notes, { exact: true }).waitFor()
   await pointPanel().getByText('Retomar projeto', { exact: true }).click()
   await pointPanel().getByText(/Última busca nas notas.*Farol · 1 trecho/).waitFor()
+  await pointPanel().getByText('Passo concluído', { exact: true }).waitFor()
+  await pointPanel().getByText(/Resultado registrado · A amostra foi verificada/).waitFor()
   assert.equal(await page.locator('#markdown-results li').count(), 0)
   await latestSearch().evaluate(element => element.scrollIntoView({ block: 'center' }))
   await page.screenshot({ path: join(root, 'captures', 'registro-reaberto.png') })
+  const reopenButton = () => pointPanel().getByRole('button', { name: 'Reabrir próximo passo', exact: true })
+  const reopenDialog = () => page.getByRole('dialog', { name: 'Reabrir próximo passo', exact: true })
+  await reopenButton().click()
+  await reopenDialog().getByRole('button', { name: 'Cancelar', exact: true }).click()
+  await reopenButton().and(page.locator(':focus')).waitFor()
+  assert.equal(JSON.parse(await readFile(memoryFile, 'utf8')).entries.find(entry => entry.projectResume)?.completion?.result, outcome)
+  await reopenButton().click()
+  await reopenDialog().getByRole('button', { name: 'Reabrir passo', exact: true }).click()
+  await page.getByText('Passo reaberto.', { exact: true }).waitFor()
+  await searchStep().waitFor()
+  const reopened = JSON.parse(await readFile(memoryFile, 'utf8'))
+  assert.equal(reopened.schemaVersion, 5)
+  const reopenedPoint = reopened.entries.find(entry => entry.projectResume)
+  assert.equal(reopenedPoint.completion, undefined)
+  assert.deepEqual(reopenedPoint.lastSearch, lastSearch)
   await pointPanel().getByRole('button', { name: 'Editar ponto de retomada', exact: true }).click()
   await page.getByLabel('Próximo passo', { exact: true }).fill('Preparar novo roteiro.')
   await page.getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
@@ -523,7 +581,10 @@ try {
       stableDraft: true, modelRequests: 0, storedQueryAndCountOnly: true, persistedAfterRestart: true, removedOnStepChange: true,
       acknowledgedCommitAfterLateCancellation: true, discardedPreviousResultsOnRetry: true, returnedFocus: true },
     projectQuerySuggestion: { localFixtureRequests: termRequests.length, sourceOnlyNextStep: true, noTool: true, optedOutRefused: true,
-      noNoteReadOrConfirmationWhileSuggesting: true, preservedEditWhilePending: true, confirmationStillRequired: true, noPersistence: true } }
+      noNoteReadOrConfirmationWhileSuggesting: true, preservedEditWhilePending: true, confirmationStillRequired: true, noPersistence: true },
+    stepCompletion: { reviewCancelled: true, optionalOutcomeSaved: true, noModelCalls: true, stableDraft: true, isolatedProjects: true,
+      blockedCompletedSearchAndSuggestion: true, restoredAfterRestart: true, reopenedAfterConfirmation: true, retainedLastSearch: true,
+      restoredFocusAfterConcurrentSearch: true } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }

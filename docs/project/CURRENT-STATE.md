@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Conclusão do próximo passo.** A pessoa revisa e confirma a conclusão no Stage, com resultado opcional. O projeto mostra a decisão e a última busca após reiniciar. O Electron Windows confirmou cancelamento, isolamento e reabertura do passo. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#concluir-ou-reabrir-um-passo)
+
 - **Termo sugerido para as notas do próximo passo.** A pedido da pessoa, o Stage usa a IA local para preencher um termo editável a partir do passo guardado. A busca continua exigindo confirmação. O Electron Windows confirmou o opt-in, a preservação de edições e a separação entre sugestão e leitura. [Fluxo e gates](LIA-MEMORY-V2.1-B.md#sugerir-um-termo-de-busca)
 
 - **Busca supervisionada a partir do próximo passo.** O Stage pede confirmação nativa antes de consultar a pasta Markdown autorizada. O ponto de retomada guarda o termo, a data e a contagem da última busca. O Electron Windows confirmou leitura local, recusa antes da leitura, cancelamento na troca de projeto e recuperação do registro após reiniciar. [Fluxo e gates](LIA-MEMORY-V2.1-B.md#buscar-notas-para-o-próximo-passo)

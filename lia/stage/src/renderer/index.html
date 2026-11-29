@@ -20,15 +20,17 @@
       .message-context li + li { margin-block-start: .35rem; }
       .message-context button { padding: .2rem .45rem; font-size: inherit; }
       .message-context [role="status"]:not(:empty) { display: block; margin-block-start: .2rem; }
-      :is(#note-review, #project-suggestion) { box-sizing: border-box; inline-size: min(34rem, calc(100% - 2rem)); max-block-size: calc(100% - 2rem); overflow: auto; background: var(--lia-foundation-surface); color: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .65rem; padding: 1rem; }
-      :is(#note-review, #project-suggestion)::backdrop { background: rgb(0 0 0 / 65%); }
-      :is(#note-review-title, #project-suggestion-title) { margin: 0; }
+      :is(#note-review, #project-suggestion, #step-completion) { box-sizing: border-box; inline-size: min(34rem, calc(100% - 2rem)); max-block-size: calc(100% - 2rem); overflow: auto; background: var(--lia-foundation-surface); color: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .65rem; padding: 1rem; }
+      :is(#note-review, #project-suggestion, #step-completion)::backdrop { background: rgb(0 0 0 / 65%); }
+      :is(#note-review-title, #project-suggestion-title, #step-completion-title) { margin: 0; }
       #note-review-source { max-block-size: 8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-      :is(#note-review-actions, #project-suggestion-actions, #project-resume-buttons) { display: flex; flex-wrap: wrap; gap: .4rem; }
+      :is(#note-review-actions, #project-suggestion-actions, #project-resume-buttons, #step-completion-actions) { display: flex; flex-wrap: wrap; gap: .4rem; }
       #project-suggestion-text { box-sizing: border-box; width: 100%; }
       #project-suggestion-text:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
       @media (forced-colors: active) { #project-suggestion-text:focus { outline-color: Highlight; } }
       :is(#project-suggestion-source, #project-suggestion-previous, .project-next-step) { overflow-wrap: anywhere; white-space: pre-wrap; margin-block: .35rem 0; }
+      #step-completion-source { overflow-wrap: anywhere; white-space: pre-wrap; }
+      #step-completion-fields:not([hidden]) { display: grid; gap: .35rem; }
       #note-review-next-step-fields:not([hidden]) { display: grid; gap: .35rem; }
       form { display: grid; gap: .65rem; }
       textarea, button, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { font: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .6rem; }
@@ -358,6 +360,22 @@
           <button id="project-suggestion-cancel" type="button" autofocus data-translate>Fechar sugestão</button>
           <button id="project-suggestion-use" type="submit" disabled data-translate>Inserir no rascunho</button>
           <button id="project-suggestion-save" type="button" disabled data-translate>Guardar no projeto</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="step-completion" aria-labelledby="step-completion-title" aria-describedby="step-completion-help">
+      <form>
+        <h2 id="step-completion-title" data-translate>Concluir próximo passo</h2>
+        <p id="step-completion-source"></p>
+        <p id="step-completion-help"></p>
+        <div id="step-completion-fields" hidden>
+          <label for="step-completion-result" data-translate>Resultado (opcional)</label>
+          <textarea id="step-completion-result" rows="3" maxlength="500"></textarea>
+        </div>
+        <p id="step-completion-status" role="status"></p>
+        <div id="step-completion-actions">
+          <button id="step-completion-cancel" type="button" autofocus data-translate>Cancelar</button>
+          <button id="step-completion-save" type="submit" data-translate>Marcar como concluído</button>
         </div>
       </form>
     </dialog>

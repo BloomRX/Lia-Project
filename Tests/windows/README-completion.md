@@ -118,6 +118,11 @@ de termo. O servidor sintético confirma que o modelo recebe apenas o
 próximo passo. O roteiro confirma opt-out, edição durante a inferência
 e zero leituras de arquivo até a confirmação de busca.
 
+Consulte `stepCompletion` no mesmo relatório para conclusão e reabertura
+do próximo passo. O roteiro revisa, cancela, salva o resultado, sai do
+projeto, reinicia o Stage e reabre o passo após confirmação. A última
+busca fica disponível. A conclusão não aciona o provedor.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

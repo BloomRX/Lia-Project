@@ -157,7 +157,7 @@ async function main(): Promise<void> {
     const result = await memory.get(context)
     if (!result.ok || (requireMemoryEnabled && !result.value.enabled))
       return undefined
-    return result.value.entries.find(entry => entry.projectResume && entry.nextStep
+    return result.value.entries.find(entry => entry.projectResume && entry.nextStep && !entry.completion
       && entry.id === selection.id && entry.updatedAt === selection.updatedAt
       && (!entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > Date.now()))
   }
@@ -621,7 +621,8 @@ async function main(): Promise<void> {
         }
         else if (kind !== undefined)
           return { ok: false, code: 'invalid' }
-        if (request?.action === 'save-project-resume' || request?.action === 'remove')
+        if (request?.action === 'save-project-resume' || request?.action === 'remove'
+          || request?.action === 'complete-project-step' || request?.action === 'reopen-project-step')
           projectSearch?.abort()
         projectSuggestion?.controller.abort()
         return await memory.mutate(request, context, scope)

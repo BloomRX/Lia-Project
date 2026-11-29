@@ -47,7 +47,9 @@ export function formatMemoryContext(selected: readonly LiaMemoryEntry[]): LiaMem
   let result = header
   const references: LiaMemoryReference[] = []
   for (const entry of selected) {
-    const memory = entry.nextStep !== undefined ? { text: entry.text, nextStep: entry.nextStep } : entry.metadata
+    const memory = entry.nextStep !== undefined
+      ? { text: entry.text, nextStep: entry.nextStep, ...(entry.completion ? { stepStatus: 'completed' } : {}) }
+      : entry.metadata
       ? { text: entry.text, kind: entry.metadata.kind, classification: entry.metadata.classification,
           provenance: entry.metadata.provenance, updatedAt: entry.updatedAt }
       : entry.text

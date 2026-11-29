@@ -254,6 +254,64 @@ test('persists a reviewed next step with a project revision and recalls it only 
   assert.equal(cleared.value.entries[0]?.lastSearch, undefined)
 })
 
+test('completes and reopens a project step by revision without losing search or exposing the private outcome', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-completion-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  const first = { projectId: randomUUID(), conversationId: randomUUID() }
+  const second = { projectId: randomUUID(), conversationId: randomUUID() }
+  const checkpoint = { action: 'save-project-resume' as const, text: 'Medição em andamento.', nextStep: 'Conferir Cobre-88.' }
+  const planned = await store.mutate(checkpoint, first)
+  const another = await store.mutate(checkpoint, second)
+  assert.ok(planned.ok && another.ok)
+  const [step] = planned.value.entries
+  const [other] = another.value.entries
+  assert.ok(step && other)
+  const reference = { id: step.id, updatedAt: step.updatedAt }
+  const search = { at: new Date().toISOString(), query: 'Cobre-88', hits: 1, limited: false }
+  const signal = new AbortController().signal
+  assert.ok((await store.recordProjectSearch(reference, search, first, signal)).ok)
+  const completion = { action: 'complete-project-step' as const, ...reference, result: ' Referência privada AX-61. ' }
+  assert.deepEqual(await store.mutate(completion, second), { ok: false, code: 'missing' })
+  const forged = { ...completion, at: '2026-11-29' }
+  assert.deepEqual(await store.mutate(forged, first), { ok: false, code: 'invalid' })
+  assert.deepEqual(await store.mutate({ ...completion, result: 'x'.repeat(501) }, first), { ok: false, code: 'invalid' })
+  const sameProject = { ...first, conversationId: randomUUID() }
+  const reopenedStore = createLiaMemoryStore({ filePath })
+  const writes = await Promise.all([store.mutate(completion, first), reopenedStore.mutate(completion, sameProject)])
+  assert.equal(writes.filter(result => result.ok).length, 1)
+  assert.ok(writes.some(result => !result.ok && result.code === 'missing'))
+  const completed = await reopenedStore.get(sameProject)
+  assert.ok(completed.ok)
+  assert.equal(completed.value.schemaVersion, 6)
+  const [point] = completed.value.entries
+  assert.ok(point?.completion)
+  assert.equal(point.text, checkpoint.text)
+  assert.equal(point.nextStep, checkpoint.nextStep)
+  assert.deepEqual(point.lastSearch, search)
+  assert.equal(point.completion.result, completion.result.trim())
+  assert.notEqual(point.updatedAt, step.updatedAt)
+  assert.deepEqual(await store.recordProjectSearch(point, search, first, signal), { ok: false, code: 'missing' })
+  assert.ok((await store.recordProjectSearch(other, search, second, signal)).ok)
+  const preserved = await store.get(first)
+  assert.ok(preserved.ok)
+  assert.equal(preserved.value.schemaVersion, 6)
+  assert.deepEqual(preserved.value.entries, [point])
+  assert.ok((await store.mutate({ action: 'enable', enabled: true })).ok)
+  const selected = await store.recallSelected(point.id, point.updatedAt, sameProject)
+  assert.ok(selected.ok)
+  assert.match(selected.value.text, /"stepStatus":"completed"/)
+  assert.doesNotMatch(selected.value.text, /AX-61/)
+  assert.deepEqual(await store.recall('Cobre-88 AX-61', sameProject), { ok: true, value: '' })
+  assert.deepEqual(await store.mutate({ action: 'reopen-project-step', ...reference }, first), { ok: false, code: 'missing' })
+  const reopened = await store.mutate({ action: 'reopen-project-step', id: point.id, updatedAt: point.updatedAt }, first)
+  assert.ok(reopened.ok)
+  assert.equal(reopened.value.schemaVersion, 5)
+  assert.equal(reopened.value.entries[0]?.completion, undefined)
+  assert.deepEqual(reopened.value.entries[0]?.lastSearch, search)
+})
+
 test('isolates project and conversation notes and preserves legacy data in the export snapshot', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lia-memory-scopes-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

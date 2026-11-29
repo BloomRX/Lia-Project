@@ -256,7 +256,8 @@ mostra e inclui ambos os textos, como dados sem autoridade para executar
 ações, em uma mensagem explícita com a IA local.
 
 O mesmo arquivo de Memória usa o formato v4 para um próximo passo
-separado e v5 quando há [registro de busca](LIA-MEMORY-V2.1-B.md#buscar-notas-para-o-próximo-passo).
+separado, v5 quando há [registro de busca](LIA-MEMORY-V2.1-B.md#buscar-notas-para-o-próximo-passo)
+e v6 quando há [passo concluído](#concluir-ou-reabrir-um-passo).
 Os formatos v1 a v3 continuam legíveis. Versões que
 antecedem o v4 recusam esse arquivo. Para voltar ao formato v3, exporte
 ou copie os passos que quer guardar e esvazie o campo em todos os projetos
@@ -270,6 +271,36 @@ recusa de revisão antiga, foco, isolamento, envio único e remoção sem
 perder o ponto. Os dois ensaios locais usaram o build de desenvolvimento
 e perfis descartáveis. Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-guardar-proximo-passo`.
+
+## Concluir ou reabrir um passo
+
+Em **Retomar projeto**, **Concluir próximo passo** abre uma revisão com
+o passo selecionado. A pessoa pode preencher **Resultado (opcional)**.
+**Marcar como concluído** guarda a decisão, a data e o resultado, sem
+alterar o ponto, a última busca, o rascunho ou o histórico. O card exibe
+**Passo concluído** também depois de reabrir o Stage.
+
+O resumo e o texto do resultado permanecem locais ao projeto. Em uma
+mensagem com **Usar ponto no próximo envio**, a IA local recebe a
+indicação de que o passo foi concluído. O texto do resultado fica fora
+do contexto do modelo. A conclusão remove a busca dedicada desse passo.
+**Reabrir próximo passo** pede confirmação antes de remover a data e
+o resultado da conclusão. O passo e a última busca ficam guardados.
+Editar ou remover o texto do passo descarta a conclusão e a busca desse
+passo. Alterar somente o ponto preserva ambos.
+
+A Memória usa o formato v6 enquanto houver passos concluídos. As versões
+v1 a v5 continuam legíveis. Para voltar a uma versão anterior, exporte ou
+copie os resultados que quer guardar e reabra os passos concluídos na
+versão atual. A exportação e a limpeza de Memória incluem esses registros.
+
+O Electron real no Windows confirmou revisão, cancelamento por teclado,
+preservação do rascunho, isolamento entre projetos, ausência de chamadas
+ao modelo ao marcar a conclusão, reabertura do Stage e retorno ao estado
+pendente. Os arquivos e o servidor de chat eram fixtures locais.
+[Roteiro e verificação](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-concluir-passo`.
 
 ## Origem do contexto no chat
 
