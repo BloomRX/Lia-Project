@@ -24,7 +24,7 @@ export function selectRelevantMemories(state: LiaMemoryState, query: string, now
     return []
   const queryTerms = terms(query.slice(0, LIA_MEMORY_LIMITS.query))
   return state.entries
-    .filter(entry => memoryInContext(entry, context) && memoryIsCurrent(entry, now))
+    .filter(entry => !entry.projectResume && memoryInContext(entry, context) && memoryIsCurrent(entry, now))
     .map((entry, order) => ({ entry, order, score: [...terms(entry.text)].filter(term => queryTerms.has(term)).length }))
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score || a.order - b.order)

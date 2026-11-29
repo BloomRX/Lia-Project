@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Ponto de retomada por projeto.** Registre onde parou e o próximo passo no Stage. O ponto reaparece ao reabrir e pode ser revisado e selecionado para um envio local. O Qwen local recuperou o código do ponto após reabrir o Electron Windows. O gate sintético confirmou isolamento, edição e ausência do ponto em envios comuns. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#ponto-de-retomada-do-projeto)
+
 - **Trecho Markdown no próximo envio local.** A revisão mostra origem, linhas e texto antes de selecionar. A Lia confere a versão do arquivo antes do envio e mantém a troca apenas na sessão. O Electron Windows com serviço local sintético confirmou cancelamento, remoção, recuperação após HTTP 429 e ausência da troca no histórico e no turno seguinte. [Fluxo e evidências](LIA-MEMORY-V2.1-B.md#usar-um-trecho-em-uma-mensagem)
 
 - **Busca nas notas Markdown pelo chat.** Pedidos explícitos oferecem a busca na pasta autorizada do projeto ativo. Após confirmação, o painel de Memória mostra fonte, linhas e trecho. O Electron Windows confirmou preservação do rascunho, cancelamento na troca de conversa e zero requisições ao modelo durante a busca. [Fluxo e evidência](LIA-MEMORY-V2.1-B.md#busca-pelo-chat)
@@ -40,7 +42,7 @@
 
 - **Animação humanoide no Stage.** Clipes glTF embutidos no VRM preservam as trilhas das juntas e combinam morphs do clipe com piscada, fala e reação. O gate versionado do instalador privado executa o Robô Pêndulo MIT no `LiaStage.exe` instalado. O Electron 43.4.1 confirmou cinco aberturas isoladas com o mesmo ASAR, pausa, retomada e remoção persistente. As amostras locais A e B também passaram na Prévia, troca na mesma janela da Presença e restauração da cópia salva. VRMA avulso e retargeting seguem sem validação. [Gate do Stage instalado](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#gate-do-stage-instalado)
 
-- **Memory V2.1-B.** O painel de Memória consulta Markdown local de uma pasta escolhida por projeto, em modo somente leitura. O conteúdo fica fora do chat. Veja [limites e gates](LIA-MEMORY-V2.1-B.md).
+- **Memory V2.1-B.** O painel de Memória consulta Markdown local de uma pasta escolhida por projeto, em modo somente leitura. Usar um trecho no chat exige selecionar o resultado revisado para IA local. Veja [limites e gates](LIA-MEMORY-V2.1-B.md).
 
 - **Memory V2.1-A.** As notas podem ser globais, de projeto ou de conversa. O Main mantém os identificadores de contexto. Notas legadas permanecem globais. O [relatório de memória](LIA-MEMORY-V2.1-A.md) descreve a migração, os controles e os gates.
 

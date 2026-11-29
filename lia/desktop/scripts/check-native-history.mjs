@@ -560,6 +560,69 @@ try {
   assert.notEqual(scopedSnapshot.entries[1].scope.projectId, scopedSnapshot.entries[3].scope.projectId)
   await page.screenshot({ path: join(root, 'memory-scopes.png'), fullPage: true })
 
+  const checkpointText = 'Farol: a próxima observação começa pela amostra cobre-54.'
+  const checkpointEdited = 'Farol: a próxima observação começa pela amostra cobre-72.'
+  const sourceRequest = 'Organize o roteiro de observações do Farol.'
+  const resumePanel = () => page.locator('#resume-notes')
+  const resumeReview = () => page.locator('#note-review')
+  const useResume = () => resumePanel().getByRole('button', { name: /^Usar ponto no próximo envio/ })
+  if (!await page.getByLabel('Guardar histórico', { exact: true }).isVisible())
+    await openHistory(page)
+  await page.getByLabel('Guardar histórico', { exact: true }).check()
+  await page.getByText('Histórico ativado.', { exact: true }).waitFor()
+  await submit(page, sourceRequest, requests.length + 1)
+  const beforeResume = requests.length
+  await resumePanel().locator('summary').click()
+  const openCreate = () => resumePanel().getByRole('button', { name: 'Criar ponto de retomada', exact: true })
+  await openCreate().click()
+  await resumeReview().getByText('Ver último pedido salvo', { exact: true }).click()
+  await resumeReview().getByText(sourceRequest, { exact: true }).waitFor()
+  await resumeReview().getByLabel('Texto da nota').fill('Ponto que será descartado.')
+  await resumeReview().getByRole('button', { name: 'Cancelar', exact: true }).click()
+  assert.equal(await openCreate().evaluate(element => element === document.activeElement), true)
+  await openCreate().click()
+  await resumeReview().getByLabel('Texto da nota').fill(checkpointText)
+  await resumeReview().getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
+  await page.getByText('Ponto de retomada guardado.', { exact: true }).waitFor()
+  assert.equal(requests.length, beforeResume)
+  await app.close()
+  app = await launch()
+  page = await app.firstWindow()
+  page.setDefaultTimeout(10_000)
+  page.on('dialog', dialog => dialog.accept())
+  await resumePanel().getByText('Retomar projeto', { exact: true }).click()
+  await resumePanel().getByText(checkpointText, { exact: true }).waitFor()
+  assert.equal(requests.length, beforeResume)
+  const editing = () => resumePanel().getByRole('button', { name: 'Editar ponto de retomada', exact: true })
+  await editing().click()
+  assert.equal(await resumeReview().getByLabel('Texto da nota').inputValue(), checkpointText)
+  await resumeReview().getByLabel('Texto da nota').fill(checkpointEdited)
+  await resumeReview().getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
+  await resumePanel().getByText(checkpointEdited, { exact: true }).waitFor()
+  assert.equal(await resumePanel().getByText(checkpointText, { exact: true }).count(), 0)
+  await page.screenshot({ path: join(root, 'captures', 'ponto-retomada.png') })
+  await submit(page, 'Pergunta comum sobre o Farol.', requests.length + 1)
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72/)
+  await useResume().click()
+  assert.equal(await page.getByLabel('Mensagem', { exact: true }).evaluate(element => element === document.activeElement), true)
+  await submit(page, 'Diga qual é a próxima amostra que registrei.', requests.length + 1)
+  assert.match(requests.at(-1).messages.at(-1).content, /cobre-72/)
+  await submit(page, 'Pergunta seguinte sobre o Farol.', requests.length + 1)
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72/)
+  await openHistory(page)
+  selector = page.getByLabel('Conversa ativa')
+  const betaCheckpoint = await selector.locator('option').filter({ hasText: /^Beta ·/ }).getAttribute('value')
+  await selector.selectOption(betaCheckpoint)
+  await page.waitForFunction(id => document.querySelector('#conversation').value === id, betaCheckpoint)
+  await resumePanel().getByText(/Notas para retomar/u).waitFor()
+  assert.equal(await resumePanel().getByText(checkpointEdited, { exact: true }).count(), 0)
+  await selector.selectOption(firstAlfa)
+  await page.waitForFunction(id => document.querySelector('#conversation').value === id, firstAlfa)
+  await page.getByLabel('Guardar histórico', { exact: true }).uncheck()
+  await page.getByText('Conversa limpa.', { exact: true }).waitFor()
+  const projectCheckpoint = { review: true, cancelled: true, restart: true, edited: true, noAutomaticRecall: true,
+    selectedForOneMessage: true, composerFocused: true, isolatedProjects: true, savedHistoryUsedAsReference: true }
+
   const savedDraft = 'Rascunho privado da conversa Alfa.\nRever a lista de observações.'
   const composer = () => page.getByLabel('Mensagem', { exact: true })
   const draftButton = name => page.getByRole('button', { name, exact: true })
@@ -682,6 +745,7 @@ try {
   report.identityStableWithImportedPersona = true
   report.singleMessageRemoved = { dialogResponse: 'injected', remainingReplyVisible: true }
   report.scopedMemory = { explicitScope: true, projectIsolation: true, conversationIsolation: true, globalsRecalled: true, restart: true, scopedExport: true }
+  report.projectCheckpoint = projectCheckpoint
   report.memoryLifecycle = { reopened: true, lexicalRecall: true, expiredExcluded: true, edited: true, exported: true, deletionExcluded: true, dialogResponse: 'injected' }
   report.memoryClear = { dialogResponse: 'injected', cancelPreservedNote: true, clearPreservedConversation: true, focusRestored: true }
   report.hubCatalog = { source: withPublishedHub ? 'published Hub index' : 'synthetic index', listed: listedHubCapabilities, filtered: true, inspected: true }

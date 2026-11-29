@@ -27,11 +27,15 @@ const selectionSummary = document.querySelector('#chat-memory-summary')
 const removeSelection = document.querySelector('#chat-memory-remove')
 const review = document.querySelector('#note-review')
 const reviewForm = review.querySelector('form')
+const reviewTitle = document.querySelector('#note-review-title')
+const reviewHelp = document.querySelector('#note-review-help')
 const reviewNote = document.querySelector('#note-review-text')
 const reviewLimit = document.querySelector('#note-review-limit')
 const reviewOriginal = document.querySelector('#note-review-original')
+const reviewOriginalLabel = reviewOriginal.querySelector('summary')
 const reviewSource = document.querySelector('#note-review-source')
 const reviewScope = document.querySelector('#note-review-scope')
+const reviewScopeControls = document.querySelector('#note-review-scope-controls')
 const reviewStatus = document.querySelector('#note-review-status')
 const reviewSave = document.querySelector('#note-review-save')
 const reviewCancel = document.querySelector('#note-review-cancel')
@@ -39,26 +43,61 @@ const chatStatus = document.querySelector('#status')
 const resume = document.querySelector('#resume-notes')
 const resumeControls = document.querySelector('#resume-notes-controls')
 const resumeNotes = document.querySelector('#resume-notes-list')
+const pointList = document.querySelector('#project-resume-entry')
 const resumeHeading = document.querySelector('#resume-notes-heading')
+const editProjectResume = document.querySelector('#project-resume-edit')
 const reviewMemoryUse = document.querySelector('#resume-notes-enable')
 let noteReview
 
-export function reviewNoteFromMessage(text, opener) {
+function openNoteReview({ opener, source, text, projectResume = false, revision }) {
   if (review.open || !conversationId)
     return
-  noteReview = { conversationId, opener }
-  const fits = text.length <= reviewNote.maxLength
-  reviewNote.value = fits ? text : ''
-  reviewOriginal.hidden = fits
+  noteReview = { conversationId, opener, projectResume, revision }
+  reviewTitle.textContent = t(projectResume ? 'Ponto de retomada do projeto' : 'Criar nota da conversa')
+  reviewHelp.textContent = t(projectResume
+    ? 'Registre onde parou e o próximo passo. O ponto fica neste perfil e você escolhe quando usá-lo no chat.'
+    : 'Revise o texto e escolha onde a nota pode ser usada. Ela fica neste perfil.')
+  reviewSave.textContent = t(projectResume ? 'Guardar ponto de retomada' : 'Salvar nota')
+  reviewNote.value = text
+  reviewOriginal.hidden = !source
+  reviewOriginalLabel.textContent = t(projectResume ? 'Ver último pedido salvo' : 'Ver mensagem de origem')
   reviewOriginal.open = false
-  reviewSource.textContent = fits ? '' : text
-  reviewLimit.hidden = fits
+  reviewSource.textContent = source ?? ''
+  reviewLimit.hidden = projectResume || !source
+  reviewScopeControls.hidden = projectResume
   reviewScope.querySelector('[value="project"]').disabled = project.disabled
   reviewScope.value = 'conversation'
   reviewStatus.textContent = ''
   review.showModal()
 }
 
+export function reviewNoteFromMessage(text, opener) {
+  const fits = text.length <= reviewNote.maxLength
+  openNoteReview({ opener, source: fits ? undefined : text, text: fits ? text : '' })
+}
+
+async function reviewProjectResume(opener) {
+  if (review.open || !current || project.disabled || editProjectResume.disabled)
+    return
+  editProjectResume.disabled = true
+  const observed = contextRevision
+  try {
+    const history = await window.liaStageChat.history().catch(() => undefined)
+    if (observed !== contextRevision)
+      return
+    const point = current?.entries.find(entry => entry.projectResume)
+    const origin = history?.activeId === conversationId && history.enabled
+      ? history.turns.findLast(turn => turn.user && turn.assistant)?.user
+      : undefined
+    const revision = point ? { id: point.id, updatedAt: point.updatedAt } : undefined
+    openNoteReview({ opener, projectResume: true, revision, text: point?.text ?? '', source: origin })
+  }
+  finally {
+    editProjectResume.disabled = false
+  }
+}
+
+editProjectResume.addEventListener('click', () => void reviewProjectResume(editProjectResume))
 reviewCancel.addEventListener('click', () => review.close())
 review.addEventListener('cancel', (event) => {
   if (reviewSave.disabled)
@@ -83,7 +122,7 @@ reviewForm.addEventListener('submit', async (event) => {
     return
   const text = reviewNote.value.trim()
   if (!text || text.length > reviewNote.maxLength) {
-    reviewStatus.textContent = t('Escreva uma nota para salvar.')
+    reviewStatus.textContent = t(noteReview.projectResume ? 'Escreva o ponto de retomada.' : 'Escreva uma nota para salvar.')
     reviewNote.focus()
     return
   }
@@ -92,23 +131,25 @@ reviewForm.addEventListener('submit', async (event) => {
     reviewStatus.textContent = t('A conversa mudou. Reabra a nota na conversa desejada.')
     return
   }
-  const kind = reviewScope.value
+  const { projectResume, revision } = noteReview
+  const request = projectResume ? { action: 'save-project-resume', text, revision } : { action: 'save', text }
+  const kind = projectResume ? undefined : reviewScope.value
   reviewSave.disabled = true
   reviewCancel.disabled = true
   reviewScope.disabled = true
   reviewNote.readOnly = true
   reviewStatus.textContent = t('Aguarde…')
-  const saved = await run(() => memory.mutate({ action: 'save', text }, kind, expected))
+  const saved = await run(() => memory.mutate(request, kind, expected))
   reviewSave.disabled = false
   reviewCancel.disabled = false
   reviewScope.disabled = false
   reviewNote.readOnly = false
   if (saved) {
     review.close()
-    chatStatus.textContent = t('Nota salva.')
+    chatStatus.textContent = t(projectResume ? 'Ponto de retomada guardado.' : 'Nota salva.')
   }
   else {
-    reviewStatus.textContent = t('Não foi possível salvar a nota. Tente novamente.')
+    reviewStatus.textContent = t(projectResume ? 'Não foi possível guardar o ponto. Reabra a revisão e tente novamente.' : 'Não foi possível salvar a nota. Tente novamente.')
     reviewNote.focus()
   }
 })
@@ -181,24 +222,32 @@ function useEntry(entry) {
 }
 
 function renderResume(state) {
+  const point = state.entries.find(entry => entry.projectResume)
   const eligible = state.entries.filter(entry =>
     (entry.scope?.kind === 'conversation' || entry.scope?.kind === 'project') && !expired(entry))
-  resume.hidden = eligible.length === 0
-  resumeHeading.textContent = t('Notas para retomar') + (state.enabled && eligible.length ? ' · ' + eligible.length : '')
-  reviewMemoryUse.hidden = state.enabled
+  resume.hidden = project.disabled && eligible.length === 0
+  resumeHeading.textContent = point ? t('Retomar projeto')
+    : t('Notas para retomar') + (state.enabled && eligible.length ? ' · ' + eligible.length : '')
+  editProjectResume.hidden = project.disabled
+  editProjectResume.textContent = t(point ? 'Editar ponto de retomada' : 'Criar ponto de retomada')
+  reviewMemoryUse.hidden = state.enabled || eligible.length === 0
   resumeNotes.replaceChildren()
-  if (!state.enabled || !resume.open)
+  pointList.replaceChildren()
+  pointList.hidden = !point || expired(point)
+  if (!resume.open)
     return
-  eligible.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-  for (const entry of eligible) {
+  const visible = state.enabled ? eligible : eligible.filter(entry => entry.projectResume)
+  visible.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  for (const entry of visible) {
     const item = document.createElement('li')
     const text = document.createElement('p')
     text.textContent = entry.text
     const label = document.createElement('small')
-    label.textContent = scopeLabel(entry)
+    label.textContent = entry.projectResume ? t('Ponto de retomada do projeto') : scopeLabel(entry)
     const use = document.createElement('button')
     use.type = 'button'
-    use.textContent = t('Usar esta nota')
+    use.textContent = t(entry.projectResume ? 'Usar ponto no próximo envio' : 'Usar esta nota')
+    use.disabled = !state.enabled
     use.setAttribute('aria-label', use.textContent + ' — ' + entry.text.slice(0, 60))
     use.addEventListener('click', () => {
       if (useEntry(entry)) {
@@ -213,7 +262,8 @@ function renderResume(state) {
       }
     })
     item.append(text, label, use)
-    resumeNotes.append(item)
+    const list = entry.projectResume ? pointList : resumeNotes
+    list.append(item)
   }
 }
 
@@ -244,7 +294,7 @@ function render(state) {
     const text = document.createElement('span')
     text.textContent = entry.text
     const label = document.createElement('small')
-    label.textContent = scopeLabel(entry)
+    label.textContent = entry.projectResume ? t('Ponto de retomada do projeto') : scopeLabel(entry)
     const use = document.createElement('button')
     use.type = 'button'
     use.textContent = t('Usar no próximo envio')
@@ -255,8 +305,12 @@ function render(state) {
     })
     const edit = document.createElement('button')
     edit.type = 'button'
-    edit.textContent = t('Editar nota')
+    edit.textContent = t(entry.projectResume ? 'Editar ponto de retomada' : 'Editar nota')
     edit.addEventListener('click', () => {
+      if (entry.projectResume) {
+        void reviewProjectResume(edit)
+        return
+      }
       editingId = entry.id
       note.value = entry.text
       scope.value = entry.scope?.kind ?? 'global'
@@ -269,12 +323,14 @@ function render(state) {
     })
     const remove = document.createElement('button')
     remove.type = 'button'
-    remove.textContent = t('Remover')
+    remove.textContent = t(entry.projectResume ? 'Remover ponto de retomada' : 'Remover')
     remove.addEventListener('click', async () => {
-      if (window.confirm(t('Remover esta nota?'))) {
-        await run(() => memory.mutate({ action: 'remove', id: entry.id }, undefined, conversationId), t('Nota removida.'))
-        note.focus()
-      }
+      if (!window.confirm(t(entry.projectResume ? 'Remover o ponto de retomada deste projeto?' : 'Remover esta nota?')))
+        return
+      await run(() => memory.mutate({
+        action: 'remove', id: entry.id, ...(entry.projectResume ? { updatedAt: entry.updatedAt } : {}),
+      }, undefined, conversationId), t(entry.projectResume ? 'Ponto de retomada removido.' : 'Nota removida.'))
+      note.focus()
     })
     row.append(text, ' · ', label, ' ', use, ' ', edit, ' ', remove)
     entries.append(row)
@@ -373,6 +429,8 @@ export function setMemoryContext(detail) {
   resume.hidden = true
   resume.open = false
   resumeNotes.replaceChildren()
+  pointList.replaceChildren()
+  pointList.hidden = true
   showSelection(undefined)
   setMarkdownContext(detail)
   project.disabled = !detail.hasProject

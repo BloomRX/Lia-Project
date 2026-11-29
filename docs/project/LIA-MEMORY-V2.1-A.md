@@ -187,6 +187,36 @@ envio usam os contratos de Memória existentes.
   typecheck e checagem do diff. O teste específico do atalho não mede
   qualidade de texto gerado por um modelo real.
 
+## Ponto de retomada do projeto
+
+Em uma conversa de projeto, **Notas para retomar → Criar ponto de retomada**
+abre um editor para registrar onde parou e qual é o próximo passo. Se a conversa
+tem uma troca guardada, **Ver último pedido salvo** mostra o pedido como
+referência para a revisão. O editor só guarda o texto escrito pela pessoa.
+
+**Retomar projeto** reaparece junto ao compositor em qualquer conversa do
+mesmo projeto, inclusive após reiniciar. A pessoa pode ler o ponto com o uso
+da memória desativado. Com a preferência ligada, **Usar ponto no próximo
+envio** seleciona o texto revisado para uma única mensagem à IA local.
+O texto fica fora da busca automática. As notas comuns continuam seguindo
+as preferências e os escopos já existentes.
+
+O Main usa o armazenamento local de Memória, com um ponto por projeto.
+Editar ou remover exige a revisão atual. A exportação e a limpeza gerais
+incluem esses registros. Perfis v1 e v2 continuam legíveis. Ao guardar
+um ponto, o arquivo passa a v3 para que versões antigas não o tratem como
+nota comum. Antes de voltar a uma versão anterior, exporte ou copie o ponto
+e remova os pontos restantes na versão atual para retornar ao formato v2.
+
+[Gate Windows](../../Tests/windows/README-completion.md#ponto-de-retomada-do-projeto).
+
+No Electron 43.4.1 em Windows, o Qwen 3.5 9B em llama.cpp recuperou
+em 15,5 s um código que só existia no ponto escolhido depois de fechar
+e reabrir o Stage. O ensaio usou um perfil descartável, com histórico
+desligado. O gate independente com HTTP sintético verificou cancelamento,
+edição, isolamento e ausência do ponto em envios comuns. Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-ponto-retomada`.
+
 ## Retomada por voz
 
 PASS Windows 11 x64 no Stage de desenvolvimento em `a767020b` com

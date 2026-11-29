@@ -46,10 +46,13 @@
       .proposal-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block-start: .45rem; }
       #resume-notes { min-inline-size: 0; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
       #resume-notes-controls { min-inline-size: 0; margin: 0; border: 0; padding: 0; }
-      #resume-notes-list { display: grid; gap: .55rem; list-style: none; max-block-size: 12rem; overflow: auto; margin: .55rem 0 0; padding: 0 .3rem .3rem; }
-      #resume-notes-list li { overflow-wrap: anywhere; padding: .4rem; background: var(--lia-foundation-surface); border-radius: .4rem; }
-      #resume-notes-list small { display: block; color: var(--lia-foundation-muted); margin-block: .2rem .35rem; }
+      #resume-notes-list, #project-resume-entry { list-style: none; margin: .55rem 0 0; padding: 0 .3rem .3rem; }
+      #resume-notes-list { display: grid; gap: .55rem; max-block-size: 12rem; overflow: auto; }
+      #project-resume-entry:not([hidden]) ~ #resume-notes-list { max-block-size: 14rem; }
+      #resume-notes li { overflow-wrap: anywhere; padding: .4rem; background: var(--lia-foundation-surface); border-radius: .4rem; }
+      #resume-notes small { display: block; color: var(--lia-foundation-muted); margin-block: .2rem .35rem; }
       #resume-notes-enable { margin-block-start: .4rem; }
+      #project-resume-edit { margin-block-start: .4rem; }
       #memory-controls { min-inline-size: 0; }
       #markdown-notes { display: grid; gap: .45rem; margin-block-start: .65rem; }
       #markdown-source-actions, #markdown-search-controls { display: flex; flex-wrap: wrap; gap: .4rem; }
@@ -75,6 +78,8 @@
         <details id="resume-notes" hidden>
           <summary id="resume-notes-heading" data-translate>Notas para retomar</summary>
           <fieldset id="resume-notes-controls" disabled>
+            <ul id="project-resume-entry" aria-labelledby="resume-notes-heading" hidden></ul>
+            <button id="project-resume-edit" type="button" hidden data-translate>Criar ponto de retomada</button>
             <ul id="resume-notes-list" aria-labelledby="resume-notes-heading"></ul>
             <button id="resume-notes-enable" type="button" hidden data-translate>Revisar uso da memória</button>
           </fieldset>
@@ -272,7 +277,7 @@
         <p id="memory-status" role="status"></p>
         <section id="markdown-notes" aria-labelledby="markdown-heading">
           <h3 id="markdown-heading" tabindex="-1" data-translate>Notas Markdown externas</h3>
-          <p data-translate>Somente leitura. Os trechos aparecem aqui e ficam fora do chat.</p>
+          <p data-translate>Somente leitura. Para usar um trecho no chat, revise e selecione o resultado.</p>
           <div id="markdown-source-actions">
             <button id="markdown-connect" type="button" disabled data-translate>Escolher pasta de notas Markdown</button>
             <button id="markdown-disconnect" type="button" disabled data-translate>Desconectar pasta de notas</button>
@@ -298,12 +303,14 @@
         <label for="note-review-text" data-translate>Texto da nota</label>
         <textarea id="note-review-text" rows="4" maxlength="500" required autofocus></textarea>
         <p id="note-review-limit" hidden data-translate>A mensagem tem mais de 500 caracteres. Escreva um resumo ou copie um trecho.</p>
-        <label for="note-review-scope" data-translate>Escopo da nota</label>
-        <select id="note-review-scope">
-          <option value="conversation" data-translate>Conversa atual</option>
-          <option value="project" data-translate>Projeto atual</option>
-          <option value="global" data-translate>Global</option>
-        </select>
+        <div id="note-review-scope-controls">
+          <label for="note-review-scope" data-translate>Escopo da nota</label>
+          <select id="note-review-scope">
+            <option value="conversation" data-translate>Conversa atual</option>
+            <option value="project" data-translate>Projeto atual</option>
+            <option value="global" data-translate>Global</option>
+          </select>
+        </div>
         <p id="note-review-status" role="status"></p>
         <div id="note-review-actions">
           <button id="note-review-cancel" type="button" data-translate>Cancelar</button>

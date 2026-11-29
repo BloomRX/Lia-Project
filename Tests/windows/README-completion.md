@@ -41,6 +41,14 @@ o horário do sistema. O servidor sintético verifica o envio sem
 consulta e o fluxo manual com a ferramenta. Consulte
 `clockSuggestion` e `clockConfirmation` no relatório.
 
+### Ponto de retomada do projeto
+
+`node lia/desktop/scripts/check-native-history.mjs` usa o Electron Windows
+e HTTP local sintético. Procure `projectCheckpoint` no relatório. O roteiro
+abre a revisão com referência ao último pedido guardado, cancela, salva,
+reinicia o mesmo perfil e edita. Ele verifica foco no compositor, uso
+explícito em um envio e ausência do ponto em outras requisições e projetos.
+
 ### Busca Markdown pelo chat
 
 `node lia/desktop/scripts/check-native-markdown.mjs` testa o seletor de

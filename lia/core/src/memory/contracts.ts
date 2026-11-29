@@ -20,11 +20,12 @@ export type LiaMemoryScope
     | { kind: 'project', projectId: string }
     | { kind: 'conversation', conversationId: string, projectId?: string }
 export type LiaMemoryContext = { projectId?: string, conversationId?: string }
-export interface LiaMemoryEntry { id: string, text: string, updatedAt: string, metadata?: LiaMemoryMetadata, scope?: LiaMemoryScope }
-export interface LiaMemoryState { schemaVersion: 1 | 2, enabled: boolean, entries: LiaMemoryEntry[] }
+export interface LiaMemoryEntry { id: string, text: string, updatedAt: string, metadata?: LiaMemoryMetadata, scope?: LiaMemoryScope, projectResume?: true }
+export interface LiaMemoryState { schemaVersion: 1 | 2 | 3, enabled: boolean, entries: LiaMemoryEntry[] }
 export type LiaMemoryResult<T = LiaMemoryState> = { ok: true, value: T } | { ok: false, code: 'invalid' | 'unavailable' | 'limit' | 'missing' }
 export type LiaMemoryMutation
   = | { action: 'enable', enabled: boolean }
     | { action: 'save', id?: string, text: string, metadata?: LiaMemoryMetadataInput }
-    | { action: 'remove', id: string }
+    | { action: 'save-project-resume', text: string, revision?: { id: string, updatedAt: string } }
+    | { action: 'remove', id: string, updatedAt?: string }
     | { action: 'clear', confirmed: true }
