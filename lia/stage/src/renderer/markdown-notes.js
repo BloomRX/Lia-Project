@@ -10,6 +10,9 @@ const panel = document.querySelector('#memory-panel')
 const heading = document.querySelector('#markdown-heading')
 const projectHint = document.querySelector('#markdown-project-search')
 const cancelProject = document.querySelector('#markdown-cancel-project-search')
+const suggestionPanel = document.querySelector('#markdown-query-suggestion')
+const suggestQuery = document.querySelector('#markdown-suggest-query')
+const suggestionStatus = document.querySelector('#markdown-query-suggestion-status')
 let generation = 0
 let hasProject = false
 let conversationId
@@ -19,19 +22,31 @@ let busy = false
 
 function controls(pending) {
   busy = pending
+  const suggesting = Boolean(projectSearch?.suggestion)
   connect.disabled = !hasProject || busy
   disconnect.disabled = !source || busy
   query.disabled = !source || busy
-  search.disabled = !source || busy
+  search.disabled = !source || busy || suggesting
+  suggestQuery.disabled = !source || busy || suggesting
   cancelProject.textContent = t(projectSearch?.pending ? 'Cancelar busca' : 'Voltar ao ponto de retomada')
   for (const button of results.querySelectorAll('button'))
-    button.disabled = busy
+    button.disabled = busy || suggesting
+}
+
+function cancelQuerySuggestion() {
+  if (!projectSearch?.suggestion)
+    return
+  projectSearch.suggestion = undefined
+  void window.liaStageMemory.cancelProjectQuery().catch(() => {})
 }
 
 function setProjectSearch(value) {
+  cancelQuerySuggestion()
   projectSearch = value
-  projectHint.hidden = cancelProject.hidden = !value
+  projectHint.hidden = cancelProject.hidden = suggestionPanel.hidden = !value
+  suggestionStatus.textContent = ''
   search.textContent = t(value ? 'Revisar busca' : 'Buscar notas')
+  controls(busy)
 }
 
 async function reviewHit(hit) {
@@ -83,6 +98,8 @@ function showHits(hits) {
 
 async function run(action, expectedConversation) {
   const observed = ++generation
+  cancelQuerySuggestion()
+  suggestionStatus.textContent = ''
   controls(true)
   results.replaceChildren()
   status.textContent = t('Aguarde…')
@@ -160,6 +177,50 @@ export function openProjectStepSearch(selection, opener, refresh) {
   else
     query.focus()
 }
+
+suggestQuery.addEventListener('click', async (event) => {
+  const current = projectSearch
+  if (!event.isTrusted || !current || suggestQuery.disabled)
+    return
+  const request = {}
+  current.suggestion = request
+  controls(false)
+  query.focus()
+  suggestionStatus.textContent = t('Sugerindo um termo…')
+  try {
+    const result = await window.liaStageMemory.suggestProjectQuery(current.selection)
+    if (projectSearch !== current || current.suggestion !== request)
+      return
+    if (result.ok) {
+      query.value = result.text
+      suggestionStatus.textContent = t('Revise o termo sugerido antes da busca.')
+    }
+    else {
+      const message = {
+        'local-only': 'Escolha uma conexão de IA local no Launcher ou digite um termo.',
+        changed: 'Confira se o próximo passo ainda vale e se o uso de notas está ativo.',
+        busy: 'Aguarde a operação da Lia ou digite um termo.',
+      }[result.code]
+      suggestionStatus.textContent = t(message ?? 'Digite um termo para continuar.')
+    }
+  }
+  catch {
+    if (projectSearch === current && current.suggestion === request)
+      suggestionStatus.textContent = t('Digite um termo para continuar.')
+  }
+  finally {
+    if (projectSearch === current && current.suggestion === request) {
+      current.suggestion = undefined
+      controls(busy)
+    }
+  }
+})
+
+query.addEventListener('input', () => {
+  cancelQuerySuggestion()
+  suggestionStatus.textContent = ''
+  controls(busy)
+})
 
 async function searchForProjectStep() {
   const current = projectSearch

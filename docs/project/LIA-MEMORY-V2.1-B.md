@@ -86,6 +86,34 @@ a gravação, persistência após reabrir, rascunho preservado e zero
 requisições ao modelo para essa ação. Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-busca-supervisionada`.
 
+### Sugerir um termo de busca
+
+Em **Buscar notas para este passo**, **Sugerir termo com IA local** preenche
+o campo com um nome, palavra ou código que já conste no próximo passo
+guardado. A pessoa pode ajustar o texto ou digitar o próprio termo. Digitar
+enquanto a resposta está pendente cancela a sugestão e preserva a edição.
+**Revisar busca** abre a confirmação com a pasta e o termo que estão em uso.
+
+A sugestão exige **Usar minhas notas** e uma conexão de IA local
+configurada no Launcher. O Main envia apenas o texto do próximo passo e
+valida a revisão da memória e a rota local antes do pedido e na volta.
+As notas Markdown, o histórico e o rascunho ficam fora do pedido. A
+sugestão só preenche o campo em sessão. A busca manual permanece
+disponível quando a IA está indisponível ou a preferência está desligada.
+
+O gate com HTTP local sintético no Electron Windows confirmou o
+opt-out, o texto exato enviado, a ausência de leitura da pasta ou
+gravação durante a sugestão e a preservação de uma edição feita
+enquanto o servidor segurava a resposta.
+
+No Electron Windows 43.4.1, o Qwen 3.5 9B local sugeriu em 2,86 s
+o código exato do próximo passo. A busca, autorizada depois no diálogo
+Win32, encontrou a nota e registrou a consulta. O seletor de pasta
+usou uma fixture. [Roteiro de
+verificação](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-sugere-termo-de-busca`.
+
 ## Usar um trecho em uma mensagem
 
 No resultado, **Revisar trecho** abre uma confirmação do Main com caminho

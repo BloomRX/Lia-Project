@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Termo sugerido para as notas do próximo passo.** A pedido da pessoa, o Stage usa a IA local para preencher um termo editável a partir do passo guardado. A busca continua exigindo confirmação. O Electron Windows confirmou o opt-in, a preservação de edições e a separação entre sugestão e leitura. [Fluxo e gates](LIA-MEMORY-V2.1-B.md#sugerir-um-termo-de-busca)
+
 - **Busca supervisionada a partir do próximo passo.** O Stage pede confirmação nativa antes de consultar a pasta Markdown autorizada. O ponto de retomada guarda o termo, a data e a contagem da última busca. O Electron Windows confirmou leitura local, recusa antes da leitura, cancelamento na troca de projeto e recuperação do registro após reiniciar. [Fluxo e gates](LIA-MEMORY-V2.1-B.md#buscar-notas-para-o-próximo-passo)
 
 - **Próximo passo guardado por projeto.** A pessoa pode revisar uma sugestão e guardá-la no ponto de retomada. Ao reabrir, vê onde parou e o próximo passo separados. O Electron Windows confirmou a escrita revisada, a recusa de uma revisão antiga e a recuperação do passo pelo Qwen local após seleção explícita. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#guardar-o-próximo-passo)

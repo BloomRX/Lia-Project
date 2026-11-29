@@ -1,5 +1,6 @@
 import type { LiaRuntimeService } from '../../../core/src/runtime/index.ts'
-import type { LiaMemoryMutation, LiaMemoryScope } from '../../../core/src/memory/contracts.ts'
+import type { LiaMemoryContext, LiaMemoryMutation, LiaMemoryScope } from '../../../core/src/memory/contracts.ts'
+import type { StageMemorySelection } from '../shared/chat-ipc.ts'
 
 import { mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -25,7 +26,7 @@ import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat } from '../shared/chat-ipc.ts'
-import { stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest } from '../shared/chat-ipc.ts'
+import { stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
@@ -150,6 +151,16 @@ async function main(): Promise<void> {
     markdown.clearTurn()
   }
   const persona = createStagePersona(join(app.getPath('userData'), 'personality'))
+  async function readProjectPoint(selection: StageMemorySelection, context: LiaMemoryContext, requireMemoryEnabled = false) {
+    if (!context.projectId || selection.conversationId !== context.conversationId)
+      return undefined
+    const result = await memory.get(context)
+    if (!result.ok || (requireMemoryEnabled && !result.value.enabled))
+      return undefined
+    return result.value.entries.find(entry => entry.projectResume && entry.nextStep
+      && entry.id === selection.id && entry.updatedAt === selection.updatedAt
+      && (!entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > Date.now()))
+  }
   const send = createStageChat({
     storage: history,
     async recallMemory(query) {
@@ -161,6 +172,10 @@ async function main(): Promise<void> {
       if (!context || context.conversationId !== selection.conversationId)
         return { ok: false, code: 'missing' }
       return memory.recallSelected(selection.id, selection.updatedAt, context)
+    },
+    async readProjectSearchStep(selection) {
+      const context = await history.memoryContext()
+      return (await readProjectPoint(selection, context, true))?.nextStep
     },
     async prepareMarkdown(selection) {
       const context = await history.memoryContext().catch(() => undefined)
@@ -179,7 +194,7 @@ async function main(): Promise<void> {
   })
   let runtimeService: LiaRuntimeService | undefined
   let active: AbortController | undefined
-  let projectSuggestion: AbortController | undefined
+  let projectSuggestion: { kind: 'step' | 'query', controller: AbortController } | undefined
   let imageCopy: AbortController | undefined
   const imageFiles = createStageImageCopy()
   let recording: AbortController | undefined
@@ -217,7 +232,7 @@ async function main(): Promise<void> {
   const cancelOperations = () => {
     releaseMicrophone()
     cancel()
-    projectSuggestion?.abort()
+    projectSuggestion?.controller.abort()
     recording?.abort()
     clearMarkdownContext()
     imageCopy?.abort()
@@ -477,7 +492,8 @@ async function main(): Promise<void> {
     const selection = readMemorySelection(input)
     if (extra.length || !selection || !validMarkdownQuery(rawQuery) || /\p{Cc}/u.test(rawQuery))
       return { status: 'invalid' }
-    if (projectSearch || markdownSearch || markdownReview || active || updatingHistory || confirmingMemoryClear)
+    const suggestingQuery = projectSuggestion?.kind === 'query' && !projectSuggestion.controller.signal.aborted
+    if (projectSearch || suggestingQuery || markdownSearch || markdownReview || active || updatingHistory || confirmingMemoryClear)
       return { status: 'busy' }
     const controller = new AbortController()
     projectSearch = controller
@@ -494,13 +510,7 @@ async function main(): Promise<void> {
           && latest.projectId === projectId && latest.conversationId === conversationId
       }
       const stillActive = async () => await stillCurrent() && !controller.signal.aborted
-      const readPoint = async () => {
-        const result = await memory.get(context)
-        return result.ok && result.value.entries.find(entry => entry.projectResume && entry.nextStep
-          && entry.id === selection.id && entry.updatedAt === selection.updatedAt
-          && (!entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > Date.now()))
-      }
-      const point = await readPoint()
+      const point = await readProjectPoint(selection, context)
       if (!point || !await stillActive())
         return { status: 'changed' }
       let changed = false
@@ -518,7 +528,7 @@ async function main(): Promise<void> {
         })
         if (response !== 1 || !await stillActive())
           return false
-        changed = !await readPoint()
+        changed = !await readProjectPoint(selection, context)
         return !changed && await stillActive()
       })
       if (changed)
@@ -613,7 +623,7 @@ async function main(): Promise<void> {
           return { ok: false, code: 'invalid' }
         if (request?.action === 'save-project-resume' || request?.action === 'remove')
           projectSearch?.abort()
-        projectSuggestion?.abort()
+        projectSuggestion?.controller.abort()
         return await memory.mutate(request, context, scope)
       }
       catch { return { ok: false, code: 'unavailable' } }
@@ -633,7 +643,7 @@ async function main(): Promise<void> {
       })
       if (response !== 1 || !authorized(event))
         return { ok: false, code: 'cancelled' }
-      projectSuggestion?.abort()
+      projectSuggestion?.controller.abort()
       projectSearch?.abort()
       return active ? { ok: false, code: 'unavailable' } : await memory.mutate({ action: 'clear', confirmed: true })
     }
@@ -773,7 +783,7 @@ async function main(): Promise<void> {
     updatingHistory = true
     try {
       clearMarkdownContext()
-      projectSuggestion?.abort()
+      projectSuggestion?.controller.abort()
       const state = await history.changeConversation(action, typeof id === 'string' ? id : undefined)
       if (state) {
         updateAnswer()
@@ -878,22 +888,29 @@ async function main(): Promise<void> {
     if (authorized(event))
       cancel()
   })
-  ipcMain.handle(stageProjectSuggest, async (event, selection: unknown, ...extra: unknown[]) => {
-    if (closingStage || !authorized(event) || extra.length)
+  async function runProjectSuggestion(event: Electron.IpcMainInvokeEvent, kind: 'step' | 'query', args: unknown[]) {
+    if (closingStage || !authorized(event) || args.length !== 1)
       return { ok: false, code: 'invalid' }
-    if (projectSuggestion || active || updatingHistory || confirmingMemoryClear || voiceBlockedForRecording())
+    if (projectSuggestion || active || updatingHistory || confirmingMemoryClear || voiceBlockedForRecording() || (kind === 'query' && projectSearch))
       return { ok: false, code: 'busy' }
     const controller = new AbortController()
-    projectSuggestion = controller
+    projectSuggestion = { kind, controller }
     try {
-      const result = await send.suggestProjectStep(selection, controller.signal)
+      const suggest = kind === 'step' ? send.suggestProjectStep : send.suggestProjectQuery
+      const result = await suggest(args[0], controller.signal)
       return controller.signal.aborted || !authorized(event) ? { ok: false, code: 'cancelled' } : result
     }
     finally { projectSuggestion = undefined }
-  })
+  }
+  ipcMain.handle(stageProjectSuggest, (event, ...args: unknown[]) => runProjectSuggestion(event, 'step', args))
+  ipcMain.handle(stageProjectSuggestQuery, (event, ...args: unknown[]) => runProjectSuggestion(event, 'query', args))
   ipcMain.handle(stageProjectCancelSuggestion, (event, ...extra: unknown[]) => {
-    if (authorized(event) && !extra.length)
-      projectSuggestion?.abort()
+    if (authorized(event) && !extra.length && projectSuggestion?.kind === 'step')
+      projectSuggestion.controller.abort()
+  })
+  ipcMain.handle(stageProjectCancelQuery, (event, ...extra: unknown[]) => {
+    if (authorized(event) && !extra.length && projectSuggestion?.kind === 'query')
+      projectSuggestion.controller.abort()
   })
   ipcMain.handle(stageChatDismissClock, (event, id: unknown) => {
     if (authorized(event) && typeof id === 'string' && id.length === 36)
