@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
 import { _electron } from 'playwright'
 
@@ -196,6 +197,23 @@ function assertArms(sample) {
 
 async function run() {
   assert.equal(process.platform, 'win32', 'Este gate usa o Electron para Windows.')
+  const { values } = parseArgs({
+    options: {
+      'installed-stage': { type: 'string' },
+      'preset-blink-only': { type: 'boolean' },
+    },
+  })
+  const installedExecutable = values['installed-stage']
+  let installed
+  if (installedExecutable !== undefined) {
+    assert.ok(isAbsolute(installedExecutable), 'Informe o caminho absoluto do LiaStage.exe instalado.')
+    const executable = await realpath(installedExecutable)
+    assert.equal(basename(executable).toLowerCase(), 'liastage.exe', 'Informe o LiaStage.exe instalado.')
+    assert.ok((await stat(executable)).isFile(), 'O executável do Stage precisa ser um arquivo.')
+    const archive = await realpath(join(dirname(executable), 'resources', 'app.asar'))
+    const appAsarSha256 = createHash('sha256').update(await readFile(archive)).digest('hex')
+    installed = { executable, archive, appAsarSha256, verifiedLaunches: 0 }
+  }
   const root = await mkdtemp(join(process.env.RUNNER_TEMP ?? tmpdir(), 'lia-native-avatar-rig-'))
   console.log(`Evidências em ${root}`)
   const original = await readFile(fixture)
@@ -212,18 +230,46 @@ async function run() {
   const { bytes: armClipWithBlinkBytes } = createArmClip(original, false)
   await writeFile(armClipWithBlink, armClipWithBlinkBytes)
   await writeFile(join(root, 'lia-product.json'), JSON.stringify({ preferences: { language: 'pt-BR' } }))
-  const report = { fixtureSha256, expectedAnglesRadians: { ...arms, alternateRightArm }, blinkWeight, rendererErrors: [], exits: [] }
+  const profile = join(root, 'profile')
+  const report = { fixtureSha256, expectedAnglesRadians: { ...arms, alternateRightArm }, blinkWeight, installed, rendererErrors: [], exits: [] }
   let app
 
   async function open(traceMorph = 1, capturePeak = false) {
+    const env = { ...process.env, LIA_USER_DATA: root, LIA_STAGE_PROFILE_DIR: profile }
+    if (installed) {
+      // O gate usa um perfil isolado e o Main do próprio pacote.
+      for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'LIA_MANAGED', 'LIA_RUNTIME_STATE_DIR'])
+        delete env[key]
+    }
     app = await _electron.launch({
-      executablePath: join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
-      args: [join(stage, 'out', 'main', 'index.js')],
-      env: { ...process.env, LIA_USER_DATA: root, LIA_STAGE_PROFILE_DIR: join(root, 'profile') },
+      executablePath: installed?.executable ?? join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
+      args: installed ? [] : [join(stage, 'out', 'main', 'index.js')],
+      cwd: installed ? root : undefined,
+      env,
     })
     const chat = await app.firstWindow()
     chat.setDefaultTimeout(10_000)
     chat.on('pageerror', error => report.rendererErrors.push(error.message))
+    const { appPath, execPath, userData, ...runtime } = await app.evaluate(({ app }) => ({
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      platform: process.platform,
+      arch: process.arch,
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      execPath: process.execPath,
+      userData: app.getPath('userData'),
+    }))
+    report.runtime = runtime
+    assert.equal(runtime.isPackaged, Boolean(installed), 'O modo do Electron difere do solicitado.')
+    assert.equal(await realpath(userData), await realpath(profile), 'O Stage abriu fora do perfil de teste.')
+    if (installed) {
+      assert.equal(await realpath(execPath), installed.executable, 'O executável em uso difere do Stage instalado.')
+      const loadedArchive = await realpath(appPath)
+      assert.equal(loadedArchive, installed.archive, 'O Main abriu um ASAR diferente do instalado.')
+      assert.equal(createHash('sha256').update(await readFile(loadedArchive)).digest('hex'), installed.appAsarSha256)
+      installed.verifiedLaunches++
+    }
     const options = { ...measurement, traceMorph, capturePeak }
     await chat.evaluate(observeSkin, options)
     await app.context().addInitScript(observeSkin, options)
@@ -388,7 +434,7 @@ async function run() {
   }
 
   try {
-    if (process.argv.includes('--preset-blink-only')) {
+    if (values['preset-blink-only']) {
       await checkPresetBlink()
       await checkClipWithPresetBlink()
       report.result = 'PASS'
@@ -503,7 +549,6 @@ async function run() {
     assert.equal(await withoutAvatar.locator('#avatar-canvas').isVisible(), false)
     report.removalPersisted = true
     assert.deepEqual(report.rendererErrors, [])
-    report.runtime = await app.evaluate(() => ({ electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, arch: process.arch }))
     await closeStage(withoutAvatar)
     await checkPresetBlink()
     await checkClipWithPresetBlink()

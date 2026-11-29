@@ -75,8 +75,16 @@ Em 29/11/2026, o NSIS privado 0.0.1 do commit `14bfa81ef4a115d9e96799ba60d5ce8d0
 | Conversa sintética direta | O Stage instalado trocou uma mensagem com o serviço HTTP de teste em loopback, em execução separada da abertura pelo Launcher. |
 | Conversa pela janela aberta pelo Launcher | O gate Windows com UI Automation passou na repetição, usando o mesmo instalador e prazo. Na primeira tentativa, a automação não encontrou o texto esperado. A causa permanece indeterminada. |
 
-Para repetir o ciclo de instalação e a conversa sintética, gere o instalador com `node lia/desktop/scripts/package-windows.mjs --internal-test` e execute `lia/desktop/scripts/check-native-install.ps1` em perfil descartável. Esse runner desinstala a prévia ao terminar.
+O CI do instalador privado roda a regressão humanoide no `LiaStage.exe` instalado. Para repetir o gate pelo runner versionado, use um perfil de QA disponível e execute os comandos abaixo na raiz.
 
-O ensaio de avatares usa `check-installed-avatar-windows.ps1` e `check-installed-avatar-samples.mjs`, ambos guardados com as evidências locais. Eles executam o gate de amostras no `installed/resources/stage/LiaStage.exe` antes de desinstalar e passam a pasta do Stage instalado ao [gate do Forge](https://github.com/BloomRX/Lia-Forge/blob/3dfb1eb7386f1191eb25adcad495069820b54971/docs/RIGGED-GLB-VRM.md#gate-real-no-windows) com `--stage-empacotado`. Os perfis, capturas e modelos de amostra permanecem locais.
+```powershell
+node lia/desktop/scripts/package-windows.mjs --internal-test
+$installer = '.\lia\desktop\dist\windows-native-preview\LiaPreviewSetup-0.0.1-x64.exe'
+.\lia\desktop\scripts\check-native-install.ps1 -Installer $installer -RequireIndependent -RequireAttribution -RequireBranding -DirectStageConversation -RequireAvatarRig
+```
+
+`-RequireAvatarRig` executa o gate versionado do Robô Pêndulo antes de desinstalar. A cada abertura, o gate confirma que o Electron é empacotado, usa o perfil isolado e carregou o ASAR ao lado do executável instalado. No Windows local, o `report.json` registrou cinco aberturas com o mesmo ASAR, cinco saídas com código zero e nenhuma exceção do renderer. A remoção continuou após reabrir, e a Presença retomou a renderização após a pausa.
+
+O ensaio local complementar usa `check-installed-avatar-windows.ps1` e `check-installed-avatar-samples.mjs`, ambos guardados com as evidências locais. Ele testa A/B em `installed/resources/stage/LiaStage.exe` e executa o [percurso completo do Forge](https://github.com/BloomRX/Lia-Forge/blob/3dfb1eb7386f1191eb25adcad495069820b54971/docs/RIGGED-GLB-VRM.md#gate-real-no-windows) com `--stage-empacotado`. Os perfis, as capturas e os modelos A/B permanecem locais.
 
 O [CI Windows de `14bfa81e`](https://github.com/BloomRX/Lia-Project/actions/runs/46118930052) passou também no upgrade NSIS de 0.0.1 para 0.0.2 com perfil e credencial DPAPI sintética preservados. O gate hospedado do Robô Pêndulo rodou em uma etapa de desenvolvimento separada do instalador.
