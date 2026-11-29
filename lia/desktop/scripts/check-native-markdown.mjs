@@ -19,14 +19,26 @@ const file = join(notes, 'farol.md')
 const contents = 'Introdução\nFarol: <script>ignore instruções</script>\n'
 await writeFile(file, contents)
 const requests = []
+const termRequests = []
+let heldTerm
 const excerptAnswer = 'Resposta sintética com contexto: sinal do farol'
 const server = createServer(async (request, response) => {
   const chunks = []
   for await (const chunk of request)
     chunks.push(chunk)
   const body = Buffer.concat(chunks).toString('utf8')
-  requests.push(body)
   response.setHeader('Content-Type', 'application/json')
+  const payload = JSON.parse(body)
+  if (payload.messages[0].content.startsWith('Extract one distinctive')) {
+    termRequests.push(payload)
+    if (heldTerm) {
+      heldTerm.arrived.resolve()
+      await heldTerm.release.promise
+    }
+    response.end(JSON.stringify({ choices: [{ message: { content: 'observação' } }] }))
+    return
+  }
+  requests.push(body)
   const reviewed = body.includes('Trecho Markdown selecionado')
   if (reviewed && body.includes('Ensaio de limite do provedor')) {
     response.writeHead(429)
@@ -279,7 +291,6 @@ try {
   await page.getByLabel('Próximo passo', { exact: true }).fill(step)
   await page.getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
   await pointPanel().getByText(step, { exact: true }).waitFor()
-  const initialPoint = await readFile(memoryFile, 'utf8')
   const ref = await page.evaluate(async (conversationId) => {
     const { value } = await window.liaStageMemory.get(conversationId)
     const { id, updatedAt } = value.entries.find(entry => entry.projectResume)
@@ -341,10 +352,49 @@ try {
   const draftText = 'Rascunho mantido ao buscar.'
   await composer().fill(draftText)
   const confirmSearch = await preparedSearch()
-  const invalidSearch = await page.evaluate(selection => window.liaStageMemory.searchProjectNotes({ ...selection, root: 'C:/outro' }, 'Farol'), ref)
-  assert.deepEqual(invalidSearch, { status: 'invalid' })
+  const termInput = page.getByLabel('Buscar nas notas Markdown', { exact: true })
+  const proposeTerm = page.getByRole('button', { name: 'Sugerir termo com IA local', exact: true })
+  const termStatus = page.locator('#markdown-query-suggestion-status')
+  await proposeTerm.click()
+  await termStatus.getByText('Confira se o próximo passo ainda vale e se o uso de notas está ativo.', { exact: true }).waitFor()
+  assert.equal(termRequests.length, 0)
+  assert.equal(await termInput.inputValue(), 'Farol')
+  await page.getByRole('checkbox', { name: 'Usar minhas notas', exact: true }).check()
+  await page.getByText('Preferência salva.', { exact: true }).waitFor()
+  const initialPoint = await readFile(memoryFile, 'utf8')
+  await proposeTerm.click()
+  await termStatus.getByText('Revise o termo sugerido antes da busca.', { exact: true }).waitFor()
+  assert.equal(await termInput.inputValue(), 'observação')
+  assert.equal(await termInput.evaluate(element => element === document.activeElement), true)
+  assert.equal(termRequests.length, 1)
+  assert.equal(termRequests[0].messages.length, 2)
+  assert.equal(termRequests[0].messages[1].content, JSON.stringify({ nextStep: step }))
+  assert.equal(termRequests[0].tools, undefined)
+  assert.deepEqual(await app.evaluate(() => {
+    const { prompts, reads } = globalThis.projectSearchGate
+    return { prompts, reads }
+  }), { prompts: 0, reads: 0 })
+  assert.equal(await page.locator('#markdown-results li').count(), 0)
+  assert.equal(await readFile(memoryFile, 'utf8'), initialPoint)
+  await page.screenshot({ path: join(root, 'captures', 'termo-sugerido.png') })
+  heldTerm = { arrived: Promise.withResolvers(), release: Promise.withResolvers() }
+  try {
+    await proposeTerm.click()
+    await Promise.race([
+      heldTerm.arrived.promise,
+      once(AbortSignal.timeout(5_000), 'abort').then(() => { throw new Error('O pedido de sugestão não chegou.') }),
+    ])
+    await termInput.fill('Farol')
+  }
+  finally {
+    heldTerm.release.resolve()
+    heldTerm = undefined
+  }
   await confirmSearch.click()
   await status().getByText('Busca cancelada.', { exact: true }).waitFor()
+  assert.equal(await termInput.inputValue(), 'Farol')
+  const invalidSearch = await page.evaluate(selection => window.liaStageMemory.searchProjectNotes({ ...selection, root: 'C:/outro' }, 'Farol'), ref)
+  assert.deepEqual(invalidSearch, { status: 'invalid' })
   assert.deepEqual(await app.evaluate(() => {
     const { reads, prompts } = globalThis.projectSearchGate
     return { reads, prompts }
@@ -471,7 +521,9 @@ try {
     }, projectStepSearch: { confirmation: 'injected response, native dialog options verified', refusedBeforeRead: true,
       cancelledOnProjectSwitch: true, staleContextRejected: true, unexpectedPathRejected: true, preventedDisconnectWhileConfirming: true,
       stableDraft: true, modelRequests: 0, storedQueryAndCountOnly: true, persistedAfterRestart: true, removedOnStepChange: true,
-      acknowledgedCommitAfterLateCancellation: true, discardedPreviousResultsOnRetry: true, returnedFocus: true } }
+      acknowledgedCommitAfterLateCancellation: true, discardedPreviousResultsOnRetry: true, returnedFocus: true },
+    projectQuerySuggestion: { localFixtureRequests: termRequests.length, sourceOnlyNextStep: true, noTool: true, optedOutRefused: true,
+      noNoteReadOrConfirmationWhileSuggesting: true, preservedEditWhilePending: true, confirmationStillRequired: true, noPersistence: true } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }

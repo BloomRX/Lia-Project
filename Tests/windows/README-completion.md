@@ -113,6 +113,11 @@ cancelamento na troca de projeto, reconhecimento de uma escrita já em
 curso, nenhuma chamada ao modelo e recuperação do registro após reiniciar.
 As notas de teste são lidas no filesystem do Windows.
 
+Consulte `projectQuerySuggestion` no mesmo relatório para a sugestão
+de termo. O servidor sintético confirma que o modelo recebe apenas o
+próximo passo. O roteiro confirma opt-out, edição durante a inferência
+e zero leituras de arquivo até a confirmação de busca.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

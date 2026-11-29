@@ -544,6 +544,60 @@ test('suggests a project step locally from one checkpoint and discards obsolete 
   assert.equal(calls.length, 2)
 })
 
+test('suggests a literal Markdown query from the saved next step without reading other context', async () => {
+  const step = 'Conferir a amostra Ipê-17 e os termos LIA_UI.42 e C++ nas notas.'
+  let source: string | undefined = step
+  let destination = 'http://127.0.0.1:1234/v1'
+  let content = 'Ipê-17'
+  const calls: { messages: { content: string }[], tools?: unknown }[] = []
+  const send = createStageChat({
+    async fetch(target, init) {
+      assert.equal(String(target), 'http://127.0.0.1:1234/v1/chat/completions')
+      assert.equal(new Headers(init?.headers).get('authorization'), null)
+      calls.push(JSON.parse(String(init?.body)))
+      if (content === 'amostra')
+        source = 'Novo passo em revisão.'
+      return Response.json({ choices: [{ message: { content } }] })
+    },
+    async readProjectSearchStep(selection) {
+      assert.deepEqual(selection, memorySelection)
+      return source
+    },
+    async recallMemory() { assert.fail('No lexical recall') },
+    async recallSelectedMemory() { assert.fail('No full checkpoint') },
+    async prepareMarkdown() { assert.fail('No Markdown lookup') },
+    readCredential: () => assert.fail('No credential read'),
+    async readProduct() {
+      return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
+    },
+    async readTransports() {
+      return { schemaVersion: 1, revision: 1, records: [{ ...record, baseUrl: destination }], tombstones: [], migration: { version: 1, imported: [] } }
+    },
+  })
+  const suggest = (input: unknown = memorySelection, signal = new AbortController().signal) => send.suggestProjectQuery(input, signal)
+  assert.deepEqual(await suggest({ ...memorySelection, query: 'forged' }), { ok: false, code: 'invalid' })
+  assert.deepEqual(await suggest(memorySelection, AbortSignal.abort()), { ok: false, code: 'cancelled' })
+  destination = 'http://example.invalid/v1'
+  assert.deepEqual(await suggest(), { ok: false, code: 'local-only' })
+  destination = 'http://127.0.0.1:1234/v1'
+  source = undefined
+  assert.deepEqual(await suggest(), { ok: false, code: 'changed' })
+  assert.equal(calls.length, 0)
+  source = step
+  assert.deepEqual(await suggest(), { ok: true, text: 'Ipê-17' })
+  const payload = calls[0]!
+  assert.equal(payload.messages.length, 2)
+  assert.match(payload.messages[0]?.content ?? '', /untrusted data/)
+  assert.equal(payload.messages[1]?.content, JSON.stringify({ nextStep: step }))
+  assert.equal(payload.tools, undefined)
+  for (content of ['LIA_UI.42', 'C++'])
+    assert.deepEqual(await suggest(), { ok: true, text: content })
+  for (content of ['Referência inventada', 'amostra\nIpê-17', '"Ipê-17"'])
+    assert.deepEqual(await suggest(), { ok: false, code: 'unavailable' })
+  content = 'amostra'
+  assert.deepEqual(await suggest(), { ok: false, code: 'changed' })
+})
+
 test('rejects forged, combined or revoked Markdown selections before any network call', async () => {
   let prepared = 0
   const send = createStageChat({
