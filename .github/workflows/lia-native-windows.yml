@@ -181,6 +181,7 @@ jobs:
             ${{ runner.temp }}/lia-native-install-*/lia-native-memory-note-*/report.json
             ${{ runner.temp }}/lia-native-install-*/lia-native-memory-note-*/nota-selecionada.png
             ${{ runner.temp }}/lia-native-install-*/lia-native-memory-note-*/revisao-de-nota.png
+            ${{ runner.temp }}/lia-native-install-*/lia-native-memory-note-*/notas-para-retomar.png
             ${{ runner.temp }}/lia-native-vision-*/report.json
             ${{ runner.temp }}/lia-native-vision-*/stage.png
             ${{ runner.temp }}/lia-native-stt-*/report.json

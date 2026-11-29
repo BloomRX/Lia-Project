@@ -12,6 +12,7 @@ const status = document.querySelector('#memory-status')
 const scope = document.querySelector('#memory-scope')
 const project = scope.querySelector('[value="project"]')
 let conversationId
+let contextRevision = 0
 const kind = document.querySelector('#memory-kind')
 const classification = document.querySelector('#memory-classification')
 const expires = document.querySelector('#memory-expires')
@@ -35,6 +36,11 @@ const reviewStatus = document.querySelector('#note-review-status')
 const reviewSave = document.querySelector('#note-review-save')
 const reviewCancel = document.querySelector('#note-review-cancel')
 const chatStatus = document.querySelector('#status')
+const resume = document.querySelector('#resume-notes')
+const resumeControls = document.querySelector('#resume-notes-controls')
+const resumeNotes = document.querySelector('#resume-notes-list')
+const resumeHeading = document.querySelector('#resume-notes-heading')
+const reviewMemoryUse = document.querySelector('#resume-notes-enable')
 let noteReview
 
 export function reviewNoteFromMessage(text, opener) {
@@ -138,30 +144,94 @@ function resetEditor() {
   cancelEdit.hidden = true
 }
 
+function scopeLabel(entry) {
+  return t(entry.scope?.kind === 'project' ? 'Projeto atual' : entry.scope?.kind === 'conversation' ? 'Conversa atual' : 'Global')
+}
+
+function expired(entry) {
+  return Boolean(entry.metadata?.expiresAt && Date.parse(entry.metadata.expiresAt) <= Date.now())
+}
+
+function useEntry(entry) {
+  if (!current?.enabled || expired(entry))
+    return false
+  showSelection({ text: entry.text, reference: { id: entry.id, updatedAt: entry.updatedAt, conversationId } })
+  message.focus()
+  return true
+}
+
+function renderResume(state) {
+  const eligible = state.entries.filter(entry =>
+    (entry.scope?.kind === 'conversation' || entry.scope?.kind === 'project') && !expired(entry))
+  resume.hidden = eligible.length === 0
+  resumeHeading.textContent = t('Notas para retomar') + (state.enabled && eligible.length ? ' · ' + eligible.length : '')
+  reviewMemoryUse.hidden = state.enabled
+  resumeNotes.replaceChildren()
+  if (!state.enabled || !resume.open)
+    return
+  eligible.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  for (const entry of eligible) {
+    const item = document.createElement('li')
+    const text = document.createElement('p')
+    text.textContent = entry.text
+    const label = document.createElement('small')
+    label.textContent = scopeLabel(entry)
+    const use = document.createElement('button')
+    use.type = 'button'
+    use.textContent = t('Usar esta nota')
+    use.setAttribute('aria-label', use.textContent + ' — ' + entry.text.slice(0, 60))
+    use.addEventListener('click', () => {
+      if (useEntry(entry)) {
+        resume.open = false
+      }
+      else {
+        renderResume(state)
+        if (resume.hidden)
+          message.focus()
+        else
+          resumeHeading.focus()
+      }
+    })
+    item.append(text, label, use)
+    resumeNotes.append(item)
+  }
+}
+
+resume.addEventListener('toggle', () => {
+  if (current)
+    renderResume(current)
+})
+
+reviewMemoryUse.addEventListener('click', () => {
+  document.querySelector('#memory-panel').open = true
+  enabled.focus()
+})
+
 function render(state) {
   current = state
   enabled.checked = state.enabled
   if (selection && (!state.enabled || !state.entries.some(entry =>
-    entry.id === selection.reference.id && entry.updatedAt === selection.reference.updatedAt)))
+    entry.id === selection.reference.id && entry.updatedAt === selection.reference.updatedAt && !expired(entry))))
     showSelection(undefined)
   clear.disabled = state.entries.length === 0
   exportNotes.disabled = clear.disabled
   if (editingId && !state.entries.some(entry => entry.id === editingId))
     resetEditor()
+  renderResume(state)
   entries.replaceChildren()
   for (const entry of state.entries) {
     const row = document.createElement('li')
     const text = document.createElement('span')
     text.textContent = entry.text
     const label = document.createElement('small')
-    label.textContent = t(entry.scope?.kind === 'project' ? 'Projeto atual' : entry.scope?.kind === 'conversation' ? 'Conversa atual' : 'Global')
+    label.textContent = scopeLabel(entry)
     const use = document.createElement('button')
     use.type = 'button'
     use.textContent = t('Usar no próximo envio')
-    use.disabled = !state.enabled || Boolean(entry.metadata?.expiresAt && Date.parse(entry.metadata.expiresAt) <= Date.now())
+    use.disabled = !state.enabled || expired(entry)
     use.addEventListener('click', () => {
-      showSelection({ text: entry.text, reference: { id: entry.id, updatedAt: entry.updatedAt, conversationId } })
-      message.focus()
+      if (!useEntry(entry))
+        use.disabled = true
     })
     const edit = document.createElement('button')
     edit.type = 'button'
@@ -192,12 +262,13 @@ function render(state) {
 }
 
 async function run(operation, success = '') {
-  const context = conversationId
+  const revision = contextRevision
   controls.disabled = true
+  resumeControls.disabled = true
   status.textContent = t('Aguarde…')
   try {
     const result = await operation()
-    if (context !== conversationId)
+    if (revision !== contextRevision)
       return false
     if (result.code === 'cancelled') {
       status.textContent = ''
@@ -210,14 +281,18 @@ async function run(operation, success = '') {
     return true
   }
   catch {
+    if (revision !== contextRevision)
+      return false
     if (current)
       enabled.checked = current.enabled
     status.textContent = t('Não foi possível acessar ou alterar a memória. Tente novamente após o envio da mensagem.')
     return false
   }
   finally {
-    if (context === conversationId)
+    if (revision === contextRevision) {
       controls.disabled = false
+      resumeControls.disabled = false
+    }
   }
 }
 
@@ -274,11 +349,15 @@ export function setMemoryContext(detail) {
   if (detail.conversationId === conversationId)
     return
   conversationId = detail.conversationId
+  contextRevision++
+  resume.hidden = true
+  resume.open = false
+  resumeNotes.replaceChildren()
   showSelection(undefined)
   setMarkdownContext(detail.hasProject)
   project.disabled = !detail.hasProject
   current = undefined
   entries.replaceChildren()
   resetEditor()
-  void run(() => memory.get())
+  void run(() => memory.get(detail.conversationId))
 }

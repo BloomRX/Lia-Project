@@ -328,12 +328,30 @@ async function verifySyntheticMemoryResume() {
   await openPanel(page, 'Memória', '#memory-controls')
   await page.getByText(reviewedNote, { exact: true }).waitFor()
   assert.equal(await page.getByText('Lia: ' + longAnswer, { exact: true }).count(), 0)
-  await page.getByLabel('Usar minhas notas', { exact: true }).check()
+  const quick = page.locator('#resume-notes')
+  const quickHeading = page.locator('#resume-notes-heading')
+  await quickHeading.press('Enter')
+  assert.equal(await quick.locator('li').count(), 0)
+  await quick.getByRole('button', { name: 'Revisar uso da memória' }).click()
+  const optIn = page.getByLabel('Usar minhas notas', { exact: true })
+  assert.equal(await optIn.isChecked(), false)
+  assert.equal(await optIn.evaluate(element => document.activeElement === element), true)
+  await optIn.check()
   await page.getByText('Preferência salva.', { exact: true }).waitFor()
   await openPanel(page, 'Histórico da conversa', '#conversation')
   await page.getByLabel('Guardar histórico', { exact: true }).check()
   await page.getByText('Histórico ativado.', { exact: true }).waitFor()
-  await selectNote(page, reviewedNote)
+  await quick.getByText(reviewedNote, { exact: true }).waitFor()
+  assert.equal(await quick.getByText('Projeto atual', { exact: true }).count(), 1)
+  assert.equal(await page.locator('#chat-memory').isHidden(), true)
+  await quick.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: join(root, 'notas-para-retomar.png') })
+  await quick.getByRole('button', { name: /^Usar esta nota/ }).press('Enter')
+  await page.getByText('Nota para o próximo envio com IA local · ' + reviewedNote, { exact: true }).waitFor()
+  assert.equal(await quick.evaluate(element => element.open), false)
+  assert.equal(await page.locator('#message').evaluate(element => document.activeElement === element), true)
+  assert.equal(requests.length, 3)
+  report.checks.quickNotesRequireOptInAndExplicitSelection = true
   await submit(page, 'Podemos seguir?', 4)
   assert.equal(requests.length, 4)
   const resumed = requests[3].messages.at(-1)
@@ -346,6 +364,69 @@ async function verifySyntheticMemoryResume() {
   await page.getByText(note, { exact: true }).waitFor()
   assert.equal(await page.getByText(reviewedNote, { exact: true }).count(), 0)
   report.checks.reviewedNoteResumesAfterRestartAndStaysInProject = true
+
+  phase = 'notas da conversa reaberta'
+  const farol = await page.locator('#conversation option').filter({ hasText: /^Projeto Farol/ }).getAttribute('value')
+  const wrongContext = await page.evaluate(id => window.liaStageMemory.get(id), farol)
+  assert.deepEqual(wrongContext, { ok: false, code: 'unavailable' })
+  await page.locator('#conversation').selectOption(farol)
+  await page.waitForFunction(id => document.querySelector('#conversation').value === id, farol)
+  await page.getByText('Lia: ' + reply(4), { exact: true }).waitFor()
+  await quickHeading.press('Enter')
+  await quick.getByText(reviewedNote, { exact: true }).waitFor()
+  assert.equal(await quick.getByText(note, { exact: true }).count(), 0)
+  assert.equal(await page.locator('#chat-memory').isHidden(), true)
+  assert.equal(requests.length, 4)
+  report.checks.quickNotesFollowReopenedConversation = true
+
+  phase = 'leitura atrasada após troca de projeto'
+  await app.evaluate((_electron, memoryFile) => {
+    const fs = process.getBuiltinModule('node:fs/promises')
+    const { syncBuiltinESMExports } = process.getBuiltinModule('node:module')
+    const readFile = fs.readFile
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const restore = () => {
+      fs.readFile = readFile
+      syncBuiltinESMExports()
+    }
+    fs.readFile = async (path, ...args) => {
+      if (path === memoryFile) {
+        restore()
+        started.resolve()
+        await release.promise
+      }
+      return readFile(path, ...args)
+    }
+    syncBuiltinESMExports()
+    globalThis.qaMemoryRead = {
+      wait: async () => {
+        let timer
+        try {
+          await Promise.race([started.promise, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Leitura de memória não observada.')), 5_000)
+          })])
+        }
+        finally { clearTimeout(timer) }
+      },
+      finish: () => {
+        restore()
+        release.resolve()
+      },
+    }
+  }, join(root, 'profile', 'lia-memory.json'))
+  const pending = page.evaluate(id => window.liaStageMemory.get(id), farol)
+  try {
+    await app.evaluate(() => globalThis.qaMemoryRead.wait())
+    await page.locator('#conversation').selectOption(antenna)
+    await page.waitForFunction(id => document.querySelector('#conversation').value === id, antenna)
+  }
+  finally {
+    await app.evaluate(() => globalThis.qaMemoryRead.finish())
+  }
+  assert.deepEqual(await pending, { ok: false, code: 'unavailable' })
+  assert.equal(requests.length, 4)
+  report.checks.lateNotesRefusedAfterConversationSwitch = true
 }
 
 try {

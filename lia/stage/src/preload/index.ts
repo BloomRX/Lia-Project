@@ -74,7 +74,7 @@ contextBridge.exposeInMainWorld('liaStageImage', {
 })
 
 contextBridge.exposeInMainWorld('liaStageMemory', {
-  get: () => ipcRenderer.invoke(stageMemoryGet),
+  get: (conversationId?: string) => ipcRenderer.invoke(stageMemoryGet, conversationId),
   markdown: (action: 'status' | 'search' | 'connect' | 'disconnect', query?: string) =>
     ipcRenderer.invoke(stageMarkdown, action, query),
   exportNotes: () => ipcRenderer.invoke(stageMemoryExport),

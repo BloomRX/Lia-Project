@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Notas para retomar junto à mensagem.** O Stage mostra um atalho para notas válidas da conversa ou do projeto atual e devolve o foco ao compositor ao escolher uma. Com a memória desativada, o atalho leva à preferência sem mudar a autorização. O Electron Windows confirmou reabertura, envio explícito e descarte de uma leitura atrasada após a troca. [Fluxo e gate](LIA-MEMORY-V2.1-A.md#notas-para-retomar-junto-à-mensagem)
+
 - **Memória com modelo local no Stage instalado.** O NSIS privado de `b4edac04` confirmou gravação do texto revisado, reabertura e resposta com o código guardado pelo Qwen 3.5 9B em llama.cpp. O ensaio restaurou o Robô Pêndulo e recusou a mesma nota em outro projeto. O CI exercita o mesmo executável instalado com HTTP sintético. [Perfil de teste, medições e limites](LIA-MEMORY-V2.1-A.md#retomada-no-stage-instalado)
 
 - **Criar nota da conversa.** A ação em cada mensagem do Stage abre uma revisão editável com escopo inicial da conversa. Salvar usa o mesmo armazenamento local de Memória. O Electron Windows confirmou cancelamento, gravação apenas do texto revisado e retomada após reiniciar, com isolamento entre projetos. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#criar-uma-nota-da-conversa)
