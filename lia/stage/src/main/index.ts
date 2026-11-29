@@ -137,6 +137,12 @@ async function main(): Promise<void> {
       const context = await history.memoryContext().catch(() => ({}))
       return memory.recall(query, context)
     },
+    async recallSelectedMemory(selection) {
+      const context = await history.memoryContext().catch(() => undefined)
+      if (!context || context.conversationId !== selection.conversationId)
+        return { ok: false, code: 'missing' }
+      return memory.recallSelected(selection.id, selection.updatedAt, context)
+    },
     readCredential: providerId => vault.getSecret(providerId, 'apiKey'),
     readPersona: async id => (await persona.read(id))?.prompt,
     readProduct,
@@ -153,8 +159,8 @@ async function main(): Promise<void> {
   const imageFiles = createStageImageCopy()
   let recording: AbortController | undefined
   let updatingHistory = false
-  let lastAnswer: string | undefined
-  const updateAnswer = (answer?: string) => {
+  let lastAnswer: { text: string, localVoiceOnly?: true } | undefined
+  const updateAnswer = (answer?: typeof lastAnswer) => {
     void voice.cancel().catch(() => {})
     lastAnswer = answer
   }
@@ -594,7 +600,7 @@ async function main(): Promise<void> {
     }
   })
 
-  ipcMain.handle(stageChatSend, async (event, input: unknown, image?: unknown, allowClock?: unknown) => {
+  ipcMain.handle(stageChatSend, async (event, input: unknown, image?: unknown, allowClock?: unknown, selectedNote?: unknown) => {
     if (!authorized(event))
       return { ok: false, code: 'invalid' }
     if (active || imageCopy || updatingHistory)
@@ -616,9 +622,9 @@ async function main(): Promise<void> {
           signal: controller.signal,
         })
         return response === 1 && !controller.signal.aborted && Boolean(authorized(event))
-      })
+      }, selectedNote)
       if (result.ok)
-        updateAnswer(result.text)
+        updateAnswer(result)
       return result
     }
     catch {
@@ -632,7 +638,9 @@ async function main(): Promise<void> {
     if (authorized(event))
       cancel()
   })
-  ipcMain.handle(stageChatSpeak, event => authorized(event) ? voice.speak(lastAnswer) : { ok: false, code: 'unavailable' })
+  ipcMain.handle(stageChatSpeak, event => authorized(event)
+    ? voice.speak(lastAnswer?.text, lastAnswer?.localVoiceOnly)
+    : { ok: false, code: 'unavailable' })
   ipcMain.handle(stageChatStopSpeech, async (event) => {
     if (authorized(event))
       await voice.cancel().catch(() => {})

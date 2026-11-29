@@ -4,12 +4,17 @@ import { randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
-import { buildMemoryContext, memoryInContext } from './context.ts'
+import { buildMemoryContext, formatMemoryContext, memoryInContext, memoryIsCurrent } from './context.ts'
 import { LIA_MEMORY_CLASSIFICATIONS, LIA_MEMORY_KINDS, LIA_MEMORY_LIMITS } from './contracts.ts'
 
 const empty = (): LiaMemoryState => ({ schemaVersion: 1, enabled: false, entries: [] })
 const fail = (code: 'invalid' | 'unavailable' | 'limit' | 'missing'): LiaMemoryResult<never> => ({ ok: false, code })
 const queues = new Map<string, Promise<unknown>>()
+
+export interface LiaSelectedMemory {
+  text: string
+  expiresAt?: number
+}
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
@@ -179,7 +184,9 @@ export function createLiaMemoryStore(params: { filePath: string }) {
           }
           if (existing) {
             existing.text = request.text.trim()
-            existing.updatedAt = now
+            // Preserve distinct revisions even when two edits share a clock tick.
+            const revision = new Date(Math.max(Date.parse(now), Date.parse(existing.updatedAt) + 1))
+            existing.updatedAt = Number.isFinite(revision.getTime()) ? revision.toISOString() : now
             if (metadata)
               existing.metadata = metadata
           }
@@ -205,6 +212,20 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         }
         await write(state)
         return { ok: true, value: { ...state, entries: state.entries.filter(entry => memoryInContext(entry, context)) } }
+      }
+      catch { return fail('unavailable') }
+    }),
+    recallSelected: (id: unknown, updatedAt: unknown, context: LiaMemoryContext) => serial(async (): Promise<LiaMemoryResult<LiaSelectedMemory>> => {
+      if (!validId(id) || typeof updatedAt !== 'string' || updatedAt.length > 40 || !Number.isFinite(Date.parse(updatedAt)))
+        return fail('invalid')
+      try {
+        const state = await read()
+        const entry = state.enabled ? state.entries.find(note => note.id === id && note.updatedAt === updatedAt
+          && memoryInContext(note, context) && memoryIsCurrent(note, Date.now())) : undefined
+        if (!entry)
+          return fail('missing')
+        const expiresAt = entry.metadata?.expiresAt
+        return { ok: true, value: { text: formatMemoryContext([entry]), ...(expiresAt ? { expiresAt: Date.parse(expiresAt) } : {}) } }
       }
       catch { return fail('unavailable') }
     }),

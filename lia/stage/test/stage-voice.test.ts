@@ -156,3 +156,26 @@ test('uses AllTalk only for the explicitly selected local voice file', async () 
   assert.deepEqual(await voice.speak('Olá'), { ok: true, audio })
   assert.equal(calls, 1)
 })
+
+test('keeps explicit memory replies local even when remote speech is selected', async () => {
+  let providerId = 'openai-audio-speech'
+  let remote = 0
+  let local = 0
+  const engine = engineFixture(async () => {
+    local++
+    return { audio, engine: 'kokoro' }
+  }, async () => {})
+  const voice = createStageVoice(engine, async () => ({
+    status: 'ok', filePath: '', value: { voice: { tts: { preferred: { providerId } } } },
+  }), async () => {
+    remote++
+    return { ok: true, audio }
+  })
+  assert.deepEqual(await voice.speak('Resposta com nota', true), { ok: false, code: 'local-only' })
+  assert.equal(remote, 0)
+  assert.deepEqual(await voice.speak('Resposta normal'), { ok: true, audio })
+  assert.equal(remote, 1)
+  providerId = 'kokoro'
+  assert.deepEqual(await voice.speak('Resposta com nota', true), { ok: true, audio })
+  assert.equal(local, 1)
+})

@@ -2,7 +2,7 @@ import { maxStageImageBytes } from '../shared/chat-image.ts'
 
 import { createExpressionState } from './expression-state.ts'
 import { t } from './locale.js'
-import { setMemoryContext } from './memory.js'
+import { clearSelectedMemory, selectedMemory, setMemoryContext } from './memory.js'
 
 const form = document.querySelector('form')
 const message = document.querySelector('#message')
@@ -191,6 +191,8 @@ const errors = {
   invalid: t('Digite uma mensagem válida.'),
   'image-invalid': t('Escolha uma imagem PNG ou JPEG de até 3 MB.'),
   'image-unavailable': t('A conexão selecionada não tem uma rota de visão disponível.'),
+  'memory-note-unavailable': t('A nota escolhida mudou ou está indisponível. Escolha-a novamente em Memória.'),
+  'memory-note-local-only': t('Use uma IA local para enviar a nota ou retire-a da mensagem.'),
   'persona-unavailable': t('Este cartão não está disponível para esta conexão. Use IA local ou selecione a personalidade padrão.'),
   'capability-suggested': t('Plano sugerido. Marque a consulta e envie a mensagem. Se confirmar, a Lia poderá consultar o relógio deste computador e usar o resultado na resposta.'),
   'tool-unavailable': t('A consulta de data e hora está disponível em mensagens de texto com IA local compatível.'),
@@ -529,6 +531,7 @@ form.addEventListener('submit', async (event) => {
   cancelRequested = false
   const suggestion = event.submitter === suggestClock
   const clockAllowed = allowClock.checked
+  const note = selectedMemory()
   allowClock.checked = false
   allowClock.disabled = true
   suggestClock.disabled = true
@@ -546,11 +549,14 @@ form.addEventListener('submit', async (event) => {
       return
     }
     const intent = suggestion ? { capability: 'local-clock', mode: 'suggest' } : clockAllowed
-    const result = await window.liaStageChat.send(text, bytes, intent)
+    const result = await window.liaStageChat.send(text, bytes, intent, note)
     if (!result.ok) {
       status.textContent = errors[result.code] ?? errors.unavailable
+      if (result.code === 'memory-note-unavailable')
+        clearSelectedMemory(note)
       return
     }
+    clearSelectedMemory(note)
     replied = true
     expression.setConversation('responded')
     appendMessage(t('Você'), text)
@@ -607,7 +613,8 @@ speak.addEventListener('click', async () => {
       speakStop.disabled = true
       voiceStatus.textContent = result.code === 'disabled'
         ? t('A saída de voz está desativada.')
-        : result.code === 'cancelled' ? t('Áudio interrompido.') : t('A voz selecionada está indisponível.')
+        : result.code === 'local-only' ? t('Para ouvir uma resposta que usa uma nota, selecione uma voz local.')
+          : result.code === 'cancelled' ? t('Áudio interrompido.') : t('A voz selecionada está indisponível.')
       return
     }
     audioUrl = URL.createObjectURL(new Blob([result.audio], { type: 'audio/wav' }))

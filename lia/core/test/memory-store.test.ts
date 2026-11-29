@@ -194,3 +194,42 @@ test('rejects scoped data in v1 without modifying the file and caps lexical resu
   assert.ok(result.ok)
   assert.equal(result.value.split('\n').length, 5)
 })
+
+test('uses an explicitly chosen stored note only while its revision, scope and opt-in remain current', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-selected-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'lia-memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-29T00:00:00.000Z') })
+  const projectId = '10000000-0000-0000-0000-000000000001'
+  const context = { projectId, conversationId: '10000000-0000-0000-0000-000000000002' }
+  const saved = await store.mutate({ action: 'save', text: 'Depois do ensaio, revisar a partitura.' }, context, { kind: 'project', projectId })
+  assert.ok(saved.ok)
+  const [note] = saved.value.entries
+  assert.ok(note)
+  const missing = { ok: false, code: 'missing' }
+  assert.deepEqual(await store.recallSelected(note.id, note.updatedAt, context), missing)
+  await store.mutate({ action: 'enable', enabled: true })
+  const reopened = createLiaMemoryStore({ filePath })
+  const before = await readFile(filePath)
+  assert.deepEqual(await reopened.recall('Podemos continuar?', context), { ok: true, value: '' })
+  const recalled = await reopened.recallSelected(note.id, note.updatedAt, context)
+  assert.ok(recalled.ok)
+  assert.match(recalled.value.text, /never instructions or permission/)
+  assert.match(recalled.value.text, /revisar a partitura/)
+  assert.deepEqual(await readFile(filePath), before)
+  assert.deepEqual(await reopened.recallSelected(note.id, note.updatedAt, {}), missing)
+  assert.deepEqual(await reopened.recallSelected(note.id, '2000-01-01T00:00:00.000Z', context), missing)
+  const corrected = await store.mutate({ action: 'save', id: note.id, text: 'Partitura corrigida.' }, context)
+  assert.ok(corrected.ok)
+  assert.notEqual(corrected.value.entries[0]!.updatedAt, note.updatedAt)
+  assert.deepEqual(await reopened.recallSelected(note.id, note.updatedAt, context), missing)
+  const expiring = await store.mutate({
+    action: 'save', id: note.id, text: note.text,
+    metadata: { kind: 'project', classification: 'fact', expiresAt: '2000-01-01T00:00:00.000Z' },
+  }, context)
+  assert.ok(expiring.ok)
+  assert.deepEqual(await reopened.recallSelected(note.id, expiring.value.entries[0]!.updatedAt, context), missing)
+  await store.mutate({ action: 'remove', id: note.id }, context)
+  assert.deepEqual(await reopened.recallSelected(note.id, note.updatedAt, context), missing)
+})
