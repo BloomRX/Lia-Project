@@ -106,3 +106,28 @@ Validação do incremento:
 - O gate usa um perfil descartável e um servidor HTTP local sintético.
   A qualidade da resposta de um modelo real, a síntese de áudio desse
   turno e a nova ação no Stage instalado ficam fora desse ensaio.
+
+## Criar uma nota da conversa
+
+**Criar nota** em uma mensagem sua ou da Lia abre uma revisão separada.
+A nota começa no escopo **Conversa atual**. Também é possível escolher
+**Projeto atual**, quando houver um projeto, ou **Global**. Se a mensagem
+passar de 500 caracteres, o campo começa vazio e a íntegra pode ser aberta
+no diálogo para copiar apenas o trecho desejado.
+
+**Salvar nota** grava o texto final no armazenamento local de Memória
+pelo fluxo autorizado existente. O Main verifica a conversa ativa e
+resolve o escopo selecionado. Cancelar ou pressionar Esc descarta a
+revisão e devolve o foco à ação que abriu o diálogo. A nota pode ser
+criada com histórico e recuperação desligados. Salvar não altera essas
+preferências. O rascunho de mensagem e o editor de Memória ficam separados.
+
+- PASS Electron Windows 43.4.1. O gate
+  `node lia/desktop/scripts/check-native-memory-note.mjs` confirmou
+  abertura pelo teclado, foco, cancelamento, revisão de mensagem longa,
+  persistência com histórico e recuperação desligados e retomada com
+  somente o texto revisado em outro envio após reiniciar. A nota de projeto
+  ficou indisponível ao mudar de projeto. O serviço HTTP foi sintético,
+  com quatro saídas de aplicativo em zero e nenhum erro no Renderer.
+- PASS automatizado. Oito testes de memória e quatro de histórico.
+  Lint, typecheck, build do Stage e checagem do diff passaram.

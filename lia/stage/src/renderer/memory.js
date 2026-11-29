@@ -24,6 +24,88 @@ const message = document.querySelector('#message')
 const selectedNote = document.querySelector('#chat-memory')
 const selectionSummary = document.querySelector('#chat-memory-summary')
 const removeSelection = document.querySelector('#chat-memory-remove')
+const review = document.querySelector('#note-review')
+const reviewForm = review.querySelector('form')
+const reviewNote = document.querySelector('#note-review-text')
+const reviewLimit = document.querySelector('#note-review-limit')
+const reviewOriginal = document.querySelector('#note-review-original')
+const reviewSource = document.querySelector('#note-review-source')
+const reviewScope = document.querySelector('#note-review-scope')
+const reviewStatus = document.querySelector('#note-review-status')
+const reviewSave = document.querySelector('#note-review-save')
+const reviewCancel = document.querySelector('#note-review-cancel')
+const chatStatus = document.querySelector('#status')
+let noteReview
+
+export function reviewNoteFromMessage(text, opener) {
+  if (review.open || !conversationId)
+    return
+  noteReview = { conversationId, opener }
+  const fits = text.length <= reviewNote.maxLength
+  reviewNote.value = fits ? text : ''
+  reviewOriginal.hidden = fits
+  reviewOriginal.open = false
+  reviewSource.textContent = fits ? '' : text
+  reviewLimit.hidden = fits
+  reviewScope.querySelector('[value="project"]').disabled = project.disabled
+  reviewScope.value = 'conversation'
+  reviewStatus.textContent = ''
+  review.showModal()
+}
+
+reviewCancel.addEventListener('click', () => review.close())
+review.addEventListener('cancel', (event) => {
+  if (reviewSave.disabled)
+    event.preventDefault()
+})
+review.addEventListener('close', () => {
+  if (review.open)
+    return
+  const opener = noteReview?.opener
+  noteReview = undefined
+  reviewNote.value = ''
+  reviewSource.textContent = ''
+  if (opener?.isConnected && !opener.disabled)
+    opener.focus()
+  else
+    message.focus()
+})
+
+reviewForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  if (!noteReview || reviewSave.disabled)
+    return
+  const text = reviewNote.value.trim()
+  if (!text || text.length > reviewNote.maxLength) {
+    reviewStatus.textContent = t('Escreva uma nota para salvar.')
+    reviewNote.focus()
+    return
+  }
+  const expected = noteReview.conversationId
+  if (conversationId !== expected) {
+    reviewStatus.textContent = t('A conversa mudou. Reabra a nota na conversa desejada.')
+    return
+  }
+  const kind = reviewScope.value
+  reviewSave.disabled = true
+  reviewCancel.disabled = true
+  reviewScope.disabled = true
+  reviewNote.readOnly = true
+  reviewStatus.textContent = t('Aguarde…')
+  const saved = await run(() => memory.mutate({ action: 'save', text }, kind, expected))
+  reviewSave.disabled = false
+  reviewCancel.disabled = false
+  reviewScope.disabled = false
+  reviewNote.readOnly = false
+  if (saved) {
+    review.close()
+    chatStatus.textContent = t('Nota salva.')
+  }
+  else {
+    reviewStatus.textContent = t('Não foi possível salvar a nota. Tente novamente.')
+    reviewNote.focus()
+  }
+})
 
 function showSelection(value) {
   selection = value

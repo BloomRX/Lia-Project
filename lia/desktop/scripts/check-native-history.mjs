@@ -477,7 +477,7 @@ try {
     await page.waitForFunction(label => document.querySelector('#conversation').selectedOptions[0]?.textContent.startsWith(label), name)
   }
   const scopedNote = async (scope, text) => {
-    await page.getByLabel('Escopo da nota').selectOption(scope)
+    await page.locator('#memory-controls').getByLabel('Escopo da nota', { exact: true }).selectOption(scope)
     await saveFixtureNote(text)
   }
   await createProject('Alfa')
