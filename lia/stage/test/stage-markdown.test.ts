@@ -6,7 +6,16 @@ import { join, sep } from 'node:path'
 import { test } from 'node:test'
 
 import { markdownLimits, searchMarkdown, selectMarkdownRoot } from '../../core/src/memory/markdown.ts'
-import { createStageMarkdown } from '../src/main/stage-markdown.ts'
+import { createStageMarkdown, readMarkdownCommand } from '../src/main/stage-markdown.ts'
+
+test('recognizes explicit local search requests and preserves the search term', () => {
+  assert.equal(readMarkdownCommand('Lia, pesquise nas notas do projeto por Revisão 06'), 'Revisão 06')
+  assert.equal(readMarkdownCommand('Buscar nas minhas notas Markdown: ação'), 'ação')
+  assert.equal(readMarkdownCommand('Search my project notes for Lighthouse'), 'Lighthouse')
+  assert.equal(readMarkdownCommand('Buscar nas notas do projeto'), '')
+  for (const text of ['Explique “buscar nas notas: farol”', 'Conte sobre as minhas notas.', 'Search the web for lighthouse', null])
+    assert.equal(readMarkdownCommand(text), undefined)
+})
 
 test('isolates grants across projects, persists selection and reconciles sources without writing them', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'lia-markdown-'))
@@ -47,6 +56,16 @@ test('isolates grants across projects, persists selection and reconciles sources
   assert.equal(result.hits[0]?.lineStart, 2)
   assert.equal(result.hits[0]?.sha256, createHash('sha256').update(text).digest('hex'))
   assert.equal(await readFile(note, 'utf8'), text)
+  const controller = new AbortController()
+  const interrupted = reopened.search(a, 'ignore', controller.signal)
+  controller.abort()
+  assert.deepEqual(await interrupted, { status: 'cancelled' })
+  const duringRead = new AbortController()
+  const selected = await selectMarkdownRoot(source)
+  assert.ok(selected)
+  const pending = searchMarkdown(selected, 'ignore', duringRead.signal)
+  duringRead.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
   const beta = await reopened.search(b, 'ignore')
   assert.ok(beta.status === 'ready' && beta.hits[0]?.path === 'externo.md')
   await writeFile(note, 'Corrigido')
@@ -56,8 +75,11 @@ test('isolates grants across projects, persists selection and reconciles sources
   const deleted = await reopened.search(a, 'Corrigido')
   assert.ok(deleted.status === 'ready' && !deleted.hits.length)
   await rename(source, join(temp, 'removed'))
+  assert.equal(await reopened.propose(a, 'farol'), 'connected')
+  assert.equal(await reopened.propose(a, 'x'.repeat(markdownLimits.query + 1)), 'invalid')
   assert.deepEqual(await reopened.search(a, 'ignore'), { status: 'unavailable' })
   await reopened.disconnect(a)
+  assert.equal(await reopened.propose(a, 'farol'), 'disconnected')
   assert.deepEqual(await createStageMarkdown(config).search(a, 'ignore'), { status: 'disconnected' })
 })
 

@@ -45,8 +45,10 @@ export async function selectMarkdownRoot(path: string): Promise<MarkdownRoot | u
   catch { return undefined }
 }
 
-export async function searchMarkdown(root: MarkdownRoot, query: string) {
+export async function searchMarkdown(root: MarkdownRoot, query: string, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const current = await selectMarkdownRoot(root.path)
+  signal?.throwIfAborted()
   if (current?.identity !== root.identity)
     return undefined
   const needle = terms(query.trim())
@@ -58,16 +60,19 @@ export async function searchMarkdown(root: MarkdownRoot, query: string) {
   let limited = false
 
   async function walk(directory: string, depth: number) {
+    signal?.throwIfAborted()
     if (depth > markdownLimits.depth) { limited = true; return }
     if (!(await lstat(directory)).isDirectory() || !await canonical(directory))
       return
+    signal?.throwIfAborted()
     for await (const entry of await opendir(directory)) {
+      signal?.throwIfAborted()
       if (++visited > markdownLimits.entries || bytes >= markdownLimits.totalBytes) { limited = true; return }
       if (internal(entry.name) || entry.name.includes(':') || entry.isSymbolicLink())
         continue
       const path = join(directory, entry.name)
       if (entry.isDirectory()) {
-        await walk(path, depth + 1).catch(() => {})
+        await walk(path, depth + 1).catch(() => { signal?.throwIfAborted() })
         continue
       }
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md'))
@@ -78,6 +83,7 @@ export async function searchMarkdown(root: MarkdownRoot, query: string) {
           continue
         const size = Number(stat.size)
         if (size > markdownLimits.fileBytes || bytes + size + 1 > markdownLimits.totalBytes) { limited = true; continue }
+        signal?.throwIfAborted()
         const file = await open(path, 'r')
         let buffer: Buffer
         try {
@@ -88,17 +94,20 @@ export async function searchMarkdown(root: MarkdownRoot, query: string) {
           bytes += size + 1
           let read = 0
           while (read < data.length) {
+            signal?.throwIfAborted()
             const result = await file.read(data, read, data.length - read, read)
             if (!result.bytesRead)
               break
             read += result.bytesRead
           }
+          signal?.throwIfAborted()
           const latest = await lstat(path, { bigint: true })
           if (read !== size || latest.mtimeNs !== stat.mtimeNs || latest.ctimeNs !== stat.ctimeNs || identityOf(latest) !== identityOf(stat) || latest.nlink !== 1n || !await canonical(path))
             continue
           buffer = data.subarray(0, size)
         }
         finally { await file.close() }
+        signal?.throwIfAborted()
         const lines = new TextDecoder('utf-8', { fatal: true }).decode(buffer).split(/\r?\n/)
         const line = lines.findIndex(value => terms(value).includes(needle))
         if (line < 0)
@@ -108,13 +117,16 @@ export async function searchMarkdown(root: MarkdownRoot, query: string) {
           size, modifiedAt: new Date(Number(stat.mtimeMs)).toISOString(), lineStart: line + 1, lineEnd: line + 1,
           excerpt: lines[line]!.slice(0, markdownLimits.excerpt) })
       }
-      catch { /* Unreadable or concurrently replaced files do not go into the index. */ }
+      catch { signal?.throwIfAborted() }
     }
   }
   try {
     await walk(root.path, 0)
-    if ((await selectMarkdownRoot(root.path))?.identity === root.identity)
+    signal?.throwIfAborted()
+    const latest = await selectMarkdownRoot(root.path)
+    signal?.throwIfAborted()
+    if (latest?.identity === root.identity)
       return { hits, limited }
   }
-  catch { /* The selected folder may have disappeared. */ }
+  catch { signal?.throwIfAborted() }
 }

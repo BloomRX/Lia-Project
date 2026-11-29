@@ -26,6 +26,34 @@ não inclui trechos no chat e não altera o armazenamento da memória interna.
 A V2.1-A permanece responsável pelos escopos da memória interna. Não há
 escrita de notas, embeddings, sincronização ou integração com serviços.
 
+## Busca pelo chat
+
+O Stage reconhece pedidos explícitos como `Buscar nas notas do projeto: farol`
+e `Search my project notes for lighthouse`. Ao enviar, a Lia oferece a busca
+na conversa de projeto ativa. A proposta lê a configuração da pasta e
+preserva o rascunho. **Buscar nas notas do projeto** autoriza a leitura e
+leva ao painel de Memória. Sem pasta, **Abrir notas do projeto** leva ao
+painel com o termo preenchido para que a pessoa possa escolher a fonte.
+
+Os resultados usam a mesma busca manual e exibem caminho relativo,
+linhas, trecho e SHA-256. A proposta e a leitura ficam fora do histórico
+e das requisições ao modelo. A pasta precisa ter sido autorizada no Main.
+O Main verifica a conversa antes de pesquisar e cancela a varredura se
+ela mudar, se a janela navegar ou se encerrar. O cancelamento é cooperativo
+entre operações do filesystem. A troca de conversa segue enquanto a
+operação de leitura já iniciada é liberada.
+
+PASS no Electron Windows com arquivos sintéticos em disco e resultado
+injetado do seletor de pasta. O roteiro confirmou ação explícita, foco,
+cancelamento, edição, pt-BR e en-US, resultados literais e recusa de uma
+conversa obsoleta. Durante o ensaio de troca de projeto, a leitura de
+metadados de uma nota ficou retida. A versão inicial ainda abriu a nota
+depois da troca. A versão final cancelou a busca antes dessa abertura.
+O servidor sintético recebeu apenas uma pergunta comum, sem trecho ou
+metadados da busca.
+
+Confira o [gate Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+
 ## Gates
 
 - Node. Dois testes focados, incluindo 4.200 notas, caminho relativo,

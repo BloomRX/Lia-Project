@@ -5,6 +5,27 @@ import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 
 import { markdownLimits, searchMarkdown, selectMarkdownRoot } from '../../../core/src/memory/markdown.ts'
 
+const searchCommands = [
+  /^(?:lia,\s*)?(?:busque|buscar|pesquise|pesquisar|procure|procurar)\s+nas\s+(?:(?:minhas|suas)\s+)?notas(?:\s+markdown)?(?:\s+do projeto)?(?:\s*:\s*|\s+por\b\s*|$)(.*)$/isu,
+  /^(?:lia,\s*)?search\s+(?:my |the )?(?:project )?(?:markdown )?notes(?:\s*:\s*|\s+for\b\s*|$)(.*)$/isu,
+]
+
+export function readMarkdownCommand(input: unknown): string | undefined {
+  if (typeof input !== 'string' || input.length > 8_000)
+    return undefined
+  const text = input.trim()
+  for (const pattern of searchCommands) {
+    const match = pattern.exec(text)
+    if (match)
+      return match[1]?.trim() ?? ''
+  }
+  return undefined
+}
+
+function validMarkdownQuery(query: unknown): query is string {
+  return typeof query === 'string' && query.length <= markdownLimits.query && Boolean(query.trim())
+}
+
 export function createStageMarkdown(file: string) {
   let busy = false
   async function read(): Promise<Record<string, MarkdownRoot>> {
@@ -53,13 +74,21 @@ export function createStageMarkdown(file: string) {
     finally { busy = false }
   }
 
+  async function status(project: string) {
+    try {
+      const root = (await read())[project]
+      return root ? { status: 'connected' as const, path: root.path } : { status: 'disconnected' as const }
+    }
+    catch { return { status: 'unavailable' as const } }
+  }
+
   return {
-    async status(project: string) {
-      try {
-        const root = (await read())[project]
-        return root ? { status: 'connected' as const, path: root.path } : { status: 'disconnected' as const }
-      }
-      catch { return { status: 'unavailable' as const } }
+    status,
+    async propose(project: string, query: string) {
+      if (!validMarkdownQuery(query))
+        return 'invalid' as const
+      const source = await status(project)
+      return source.status
     },
     connect: (project: string, choose: () => Promise<string | undefined>) => exclusive(async () => {
       const path = await choose()
@@ -75,16 +104,17 @@ export function createStageMarkdown(file: string) {
       await update(project)
       return { status: 'disconnected' } as const
     }),
-    async search(project: string, query: unknown) {
-      if (typeof query !== 'string' || !query.trim() || query.length > markdownLimits.query)
+    async search(project: string, query: unknown, signal?: AbortSignal) {
+      if (!validMarkdownQuery(query))
         return { status: 'invalid' } as const
-      return exclusive(async () => {
+      const response = await exclusive(async () => {
         const root = (await read())[project]
         if (!root)
           return { status: 'disconnected' } as const
-        const result = await searchMarkdown(root, query)
-        return result ? { status: 'ready', ...result } as const : { status: 'unavailable' } as const
+        const result = await searchMarkdown(root, query, signal)
+        return result ? { status: 'ready', path: root.path, ...result } as const : { status: 'unavailable' } as const
       })
+      return signal?.aborted ? { status: 'cancelled' as const } : response
     },
   }
 }

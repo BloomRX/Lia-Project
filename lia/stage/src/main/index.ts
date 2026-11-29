@@ -34,7 +34,7 @@ import { createStageHubRequestStore } from './stage-hub-request.ts'
 import { createStageHubSkill } from './stage-hub-skill.ts'
 import { createStageChat } from './stage-chat.ts'
 import { createStageImageCopy } from './stage-image-copy.ts'
-import { createStageMarkdown } from './stage-markdown.ts'
+import { createStageMarkdown, readMarkdownCommand } from './stage-markdown.ts'
 import { createStageHistory, isStageDraftText } from './stage-history.ts'
 import { createStageHost } from './stage-host.ts'
 import { createStagePersona, defaultTraits, readPackagedAvatar } from './stage-persona.ts'
@@ -132,6 +132,9 @@ async function main(): Promise<void> {
   if (!memoryImport.ok)
     console.warn('Lia: não foi possível migrar as notas do perfil anterior.')
   const history = createStageHistory(join(app.getPath('userData'), 'lia-chat-history.json'))
+  const markdown = createStageMarkdown(join(app.getPath('userData'), 'lia-markdown-sources.json'))
+  let markdownSearch: AbortController | undefined
+  let markdownContextRevision = 0
   const persona = createStagePersona(join(app.getPath('userData'), 'personality'))
   const send = createStageChat({
     storage: history,
@@ -195,6 +198,8 @@ async function main(): Promise<void> {
     releaseMicrophone()
     cancel()
     recording?.abort()
+    markdownContextRevision++
+    markdownSearch?.abort()
     imageCopy?.abort()
     readingHubContext?.abort()
     const hubCancellation = hubSkill.cancel().catch(() => undefined)
@@ -358,24 +363,36 @@ async function main(): Promise<void> {
     finally { imageCopy = undefined }
   })
 
-  const markdown = createStageMarkdown(join(app.getPath('userData'), 'lia-markdown-sources.json'))
-  ipcMain.handle(stageMarkdown, async (event, action: unknown, query: unknown) => {
-    if (!authorized(event))
+  ipcMain.handle(stageMarkdown, async (event, action: unknown, query: unknown, expectedConversation: unknown) => {
+    if (closingStage || !authorized(event))
       return { status: 'unavailable' }
     const owner = window
+    const revision = markdownContextRevision
     const context = await history.memoryContext().catch(() => undefined)
     if (!owner || !context?.projectId)
       return { status: 'no-project' }
+    if (expectedConversation !== undefined
+      && (action !== 'search' || expectedConversation !== context.conversationId))
+      return { status: 'cancelled' }
     const project = context.projectId
-    const stillActive = async () => authorized(event)
-      && (await history.memoryContext().catch(() => undefined))?.conversationId === context.conversationId
+    const stillActive = async () => {
+      const current = await history.memoryContext().catch(() => undefined)
+      return !closingStage && revision === markdownContextRevision && authorized(event)
+        && current?.conversationId === context.conversationId && current?.projectId === project
+    }
     if (!await stillActive())
       return { status: 'cancelled' }
     let result
     if (action === 'status')
       result = await markdown.status(project)
-    else if (action === 'search')
-      result = await markdown.search(project, query)
+    else if (action === 'search') {
+      if (markdownSearch || updatingHistory)
+        return { status: 'busy' }
+      const controller = new AbortController()
+      markdownSearch = controller
+      try { result = await markdown.search(project, query, controller.signal) }
+      finally { markdownSearch = undefined }
+    }
     else if (action === 'disconnect')
       result = await markdown.disconnect(project)
     else if (action === 'connect') {
@@ -603,6 +620,8 @@ async function main(): Promise<void> {
       return undefined
     updatingHistory = true
     try {
+      markdownContextRevision++
+      markdownSearch?.abort()
       const state = await history.changeConversation(action, typeof id === 'string' ? id : undefined)
       if (state) {
         updateAnswer()
@@ -662,6 +681,21 @@ async function main(): Promise<void> {
     const controller = new AbortController()
     active = controller
     try {
+      const query = readMarkdownCommand(input)
+      if (query !== undefined) {
+        send.clearProposal()
+        if (image !== undefined)
+          return { ok: false, code: 'markdown-text-only' }
+        const context = await history.memoryContext()
+        if (!context.projectId)
+          return { ok: false, code: 'markdown-no-project' }
+        const source = await markdown.propose(context.projectId, query)
+        if (controller.signal.aborted || closingStage || !authorized(event))
+          return { ok: false, code: 'cancelled' }
+        if (source === 'connected' || source === 'disconnected')
+          return { ok: false, code: 'markdown-suggested', query, conversationId: context.conversationId, connected: source === 'connected' }
+        return { ok: false, code: source === 'unavailable' ? 'markdown-unavailable' : 'markdown-invalid' }
+      }
       const owner = window
       const intent = allowClock === true ? { capability: 'local-clock', mode: 'request' } : allowClock
       const result = await send(input, controller.signal, image, intent, async () => {

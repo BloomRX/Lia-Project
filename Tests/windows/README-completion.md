@@ -41,6 +41,15 @@ o horário do sistema. O servidor sintético verifica o envio sem
 consulta e o fluxo manual com a ferramenta. Consulte
 `clockSuggestion` e `clockConfirmation` no relatório.
 
+### Busca Markdown pelo chat
+
+`node lia/desktop/scripts/check-native-markdown.mjs` testa o seletor de
+pasta com resposta injetada, leitura real de arquivos de teste,
+proveniência, isolamento e cancelamento. O fluxo pelo chat exige uma
+escolha antes da leitura. O servidor local sintético verifica que a busca
+fica fora do modelo. O CI salva o relatório e as capturas da proposta e
+dos resultados.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

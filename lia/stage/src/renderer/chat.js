@@ -2,6 +2,7 @@ import { maxStageImageBytes } from '../shared/chat-image.ts'
 
 import { createExpressionState } from './expression-state.ts'
 import { t } from './locale.js'
+import { openMarkdownSearch } from './markdown-notes.js'
 import { clearSelectedMemory, reviewNoteFromMessage, selectedMemory, setMemoryContext } from './memory.js'
 
 const form = document.querySelector('form')
@@ -16,6 +17,10 @@ const suggestClock = document.querySelector('#suggest-clock')
 const clockProposalPanel = document.querySelector('#clock-proposal')
 const clockConsult = document.querySelector('#clock-consult')
 const clockWithout = document.querySelector('#clock-without')
+const markdownProposalPanel = document.querySelector('#markdown-proposal')
+const markdownProposalText = document.querySelector('#markdown-proposal-text')
+const markdownReview = document.querySelector('#markdown-review')
+const markdownCancel = document.querySelector('#markdown-cancel')
 const send = document.querySelector('button[type="submit"]')
 const cancel = document.querySelector('#cancel')
 const messages = document.querySelector('#messages')
@@ -79,6 +84,7 @@ let hasDraft = false
 let savedDraftText
 let draftBusy = false
 let clockProposal
+let markdownProposal
 
 async function loadVoiceAutoPlay() {
   try {
@@ -115,6 +121,7 @@ void loadVoiceAutoPlay()
 function clearAttachment() {
   attachment = undefined
   discardClockProposal()
+  clearMarkdownProposal()
   imageFile.value = ''
   imageRemove.hidden = true
   imageCopy.hidden = true
@@ -228,6 +235,10 @@ const errors = {
   'memory-note-local-only': t('Use uma IA local para enviar a nota ou retire-a da mensagem.'),
   'persona-unavailable': t('Este cartão não está disponível para esta conexão. Use IA local ou selecione a personalidade padrão.'),
   'proposal-unavailable': t('A sugestão ficou desatualizada. Envie a mensagem novamente.'),
+  'markdown-text-only': t('Remova a imagem para buscar nas notas do projeto.'),
+  'markdown-no-project': t('Abra uma conversa de projeto para usar notas Markdown.'),
+  'markdown-invalid': t('Informe um termo de busca com até 200 caracteres.'),
+  'markdown-unavailable': t('Pasta de notas indisponível.'),
   'tool-unavailable': t('A consulta de data e hora está disponível em mensagens de texto com IA local compatível.'),
   'rate-limit': t('A conexão de IA atingiu seu limite de uso. Aguarde e tente novamente.'),
   timeout: t('A IA demorou para responder. Tente novamente.'),
@@ -316,6 +327,25 @@ function discardClockProposal() {
     void window.liaStageChat.dismissClock(id).catch(() => {})
 }
 
+function clearMarkdownProposal() {
+  markdownProposal = undefined
+  markdownProposalPanel.hidden = true
+  markdownProposalText.textContent = ''
+}
+
+markdownCancel.addEventListener('click', () => {
+  clearMarkdownProposal()
+  message.focus()
+})
+markdownReview.addEventListener('click', () => {
+  const proposal = markdownProposal
+  clearMarkdownProposal()
+  if (!proposal || proposal.text !== message.value.trim() || !openMarkdownSearch(proposal)) {
+    status.textContent = errors['proposal-unavailable']
+    message.focus()
+  }
+})
+
 async function changeDraft(action) {
   const button = action === 'save' ? draftSave : action === 'restore' ? draftRestore : draftDelete
   if (button.disabled || !recordCancel.disabled || send.disabled || historyEnabled.disabled)
@@ -339,6 +369,7 @@ async function changeDraft(action) {
       savedDraftText = restored
       message.value = restored
       discardClockProposal()
+      clearMarkdownProposal()
       message.focus()
       draftStatus.textContent = t('Rascunho retomado. Revise antes de enviar.')
     }
@@ -365,6 +396,7 @@ async function changeDraft(action) {
 
 message.addEventListener('input', () => {
   discardClockProposal()
+  clearMarkdownProposal()
   updateDraftActions()
 })
 document.querySelector('#chat-memory').addEventListener('lia:memory-selection-changed', discardClockProposal)
@@ -386,6 +418,7 @@ function showConversation(state) {
   if (state.activeId !== activeConversation) {
     draftStatus.textContent = ''
     discardClockProposal()
+    clearMarkdownProposal()
   }
   if (state.activeId !== activeConversation || !state.hasDraft)
     savedDraftText = undefined
@@ -670,6 +703,7 @@ form.addEventListener('submit', async (event) => {
     : event.submitter === suggestClock ? { capability: 'local-clock', mode: 'suggest' }
       : allowClock.checked
   clearClockProposal()
+  clearMarkdownProposal()
 
   send.disabled = true
   updateClearAction()
@@ -693,6 +727,21 @@ form.addEventListener('submit', async (event) => {
     }
     const result = await window.liaStageChat.send(text, bytes, intent, note)
     if (!result.ok) {
+      if (result.code === 'markdown-suggested') {
+        if (cancelRequested || message.value.trim() !== text || activeConversation !== result.conversationId || attachment) {
+          status.textContent = cancelRequested ? errors.cancelled : errors['proposal-unavailable']
+        }
+        else {
+          markdownProposal = { ...result, text }
+          markdownProposalText.textContent = result.connected
+            ? t('Buscar este termo nas notas do projeto?') + ' ' + result.query
+            : t('Conecte uma pasta de notas para buscar neste projeto.')
+          markdownReview.textContent = t(result.connected ? 'Buscar nas notas do projeto' : 'Abrir notas do projeto')
+          markdownProposalPanel.hidden = false
+          status.textContent = ''
+        }
+        return
+      }
       if (result.code === 'capability-suggested') {
         if (cancelRequested || message.value.trim() !== text || selectedMemory() !== note || attachment) {
           void window.liaStageChat.dismissClock(result.proposalId).catch(() => {})
@@ -748,7 +797,9 @@ form.addEventListener('submit', async (event) => {
     suggestClock.disabled = false
     imagePick.disabled = false
     imageRemove.disabled = false
-    if (clockProposal)
+    if (markdownProposal)
+      markdownReview.focus()
+    else if (clockProposal)
       clockWithout.focus()
     else
       message.focus()

@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Busca nas notas Markdown pelo chat.** Pedidos explícitos oferecem a busca na pasta autorizada do projeto ativo. Após confirmação, o painel de Memória mostra fonte, linhas e trecho. O Electron Windows confirmou preservação do rascunho, cancelamento na troca de conversa e zero requisições ao modelo durante a busca. [Fluxo e evidência](LIA-MEMORY-V2.1-B.md#busca-pelo-chat)
+
 - **Relógio sugerido no chat.** Perguntas diretas sobre a data ou a hora oferecem consulta e envio comum. A consulta exige confirmação nativa e mostra a leitura do sistema para perguntas sem nota selecionada. O Electron Windows confirmou os dois caminhos, recusa, foco e revogação do plano após edição. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#sugestão-contextual-do-relógio)
 
 - **Rascunho local por conversa.** O Stage permite guardar e retomar o texto do compositor após reiniciar. A ação funciona com o histórico desativado e exige confirmação para substituir ou apagar a cópia. O Electron Windows confirmou retomada, isolamento, foco e ausência de envio automático em português e inglês. [Fluxo e limites](LIA-MEMORY-V2.1-A.md#guardar-e-retomar-um-rascunho)
