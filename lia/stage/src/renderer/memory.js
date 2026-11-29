@@ -115,12 +115,29 @@ reviewForm.addEventListener('submit', async (event) => {
 
 function showSelection(value) {
   const changed = selection !== value
+  if (changed && selection?.reference.kind === 'markdown')
+    void window.liaStageMemory.markdown('dismiss', selection.reference.id, selection.reference.conversationId).catch(() => {})
   selection = value
   selectedNote.hidden = !selection
-  selectionSummary.textContent = selection ? t('Nota para o próximo envio com IA local') + ' · ' + selection.text : ''
+  const external = selection?.reference.kind === 'markdown'
+  selectionSummary.textContent = selection
+    ? t(external ? 'Trecho para o próximo envio com IA local' : 'Nota para o próximo envio com IA local') + ' · ' + selection.text
+    : ''
+  removeSelection.textContent = t(external ? 'Retirar trecho do envio' : 'Retirar nota do envio')
   if (changed)
     selectedNote.dispatchEvent(new Event('lia:memory-selection-changed'))
 }
+
+document.querySelector('#markdown-results').addEventListener('lia:markdown-selected', ({ detail: { reference, hit } }) => {
+  if (reference.conversationId !== conversationId)
+    return
+  showSelection({ reference, text: `${hit.path} · ${t('Linhas')} ${hit.lineStart}–${hit.lineEnd} · ${hit.excerpt}` })
+  message.focus()
+})
+document.querySelector('#markdown-results').addEventListener('lia:markdown-source-changed', () => {
+  if (selection?.reference.kind === 'markdown')
+    showSelection(undefined)
+})
 
 export function selectedMemory() {
   return selection?.reference
@@ -213,7 +230,7 @@ reviewMemoryUse.addEventListener('click', () => {
 function render(state) {
   current = state
   enabled.checked = state.enabled
-  if (selection && (!state.enabled || !state.entries.some(entry =>
+  if (selection && selection.reference.kind !== 'markdown' && (!state.enabled || !state.entries.some(entry =>
     entry.id === selection.reference.id && entry.updatedAt === selection.reference.updatedAt && !expired(entry))))
     showSelection(undefined)
   clear.disabled = state.entries.length === 0

@@ -233,6 +233,8 @@ const errors = {
   'image-unavailable': t('A conexão selecionada não tem uma rota de visão disponível.'),
   'memory-note-unavailable': t('A nota escolhida mudou ou está indisponível. Escolha-a novamente em Memória.'),
   'memory-note-local-only': t('Use uma IA local para enviar a nota ou retire-a da mensagem.'),
+  'markdown-note-unavailable': t('O trecho mudou ou está indisponível. Busque e revise novamente.'),
+  'markdown-note-text-only': t('Envie o trecho com uma mensagem de texto ou retire-o do envio.'),
   'persona-unavailable': t('Este cartão não está disponível para esta conexão. Use IA local ou selecione a personalidade padrão.'),
   'proposal-unavailable': t('A sugestão ficou desatualizada. Envie a mensagem novamente.'),
   'markdown-text-only': t('Remova a imagem para buscar nas notas do projeto.'),
@@ -755,8 +757,12 @@ form.addEventListener('submit', async (event) => {
         return
       }
       status.textContent = errors[result.code] ?? errors.unavailable
-      if (result.code === 'memory-note-unavailable')
+      if (result.code === 'memory-note-unavailable' || result.code === 'markdown-note-unavailable')
         clearSelectedMemory(note)
+      else if (note?.kind === 'markdown' && ['cancelled', 'timeout', 'unavailable', 'rate-limit'].includes(result.code)) {
+        clearSelectedMemory(note)
+        status.textContent += ' ' + t('Para incluir o trecho, revise-o novamente.')
+      }
       return
     }
     clearSelectedMemory(note)
@@ -766,7 +772,7 @@ form.addEventListener('submit', async (event) => {
     expression.setConversation('responded')
     appendMessage(t('Você'), text)
     appendMessage('Lia', result.text)
-    unsavedMessages ||= !historyEnabled.checked || Boolean(attachment) || Boolean(result.historyUnavailable)
+    unsavedMessages ||= !historyEnabled.checked || Boolean(attachment) || Boolean(result.historyUnavailable) || Boolean(result.sessionOnly)
     if (!unsavedMessages) {
       const snapshot = await window.liaStageChat.history().catch(() => undefined)
       const latest = snapshot?.turns.at(-1)
@@ -779,12 +785,17 @@ form.addEventListener('submit', async (event) => {
     voiceStatus.textContent = ''
     message.value = ''
     clearAttachment()
-    status.textContent = result.historyUnavailable ? t('Resposta recebida. Não foi possível salvar o histórico.') : ''
+    status.textContent = result.historyUnavailable ? t('Resposta recebida. Não foi possível salvar o histórico.')
+      : result.sessionOnly ? t('Esta troca fica apenas nesta sessão.') : ''
     if (voiceAutoPlay.checked)
       speak.click()
   }
   catch {
     status.textContent = errors.unavailable
+    if (note?.kind === 'markdown') {
+      clearSelectedMemory(note)
+      status.textContent += ' ' + t('Para incluir o trecho, revise-o novamente.')
+    }
   }
   finally {
     if (!replied)

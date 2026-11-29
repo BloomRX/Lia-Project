@@ -21,8 +21,8 @@ com múltiplos hard links ficam fora da busca. A abertura e a leitura
 verificam identidade, metadados e caminho canônico. O mecanismo não é
 uma sandbox contra outro processo local alterando simultaneamente o filesystem.
 
-O painel exibe texto literal. O caminho de Markdown não chama o provedor,
-não inclui trechos no chat e não altera o armazenamento da memória interna.
+O painel exibe texto literal. A busca e a exibição dos resultados ficam
+fora das requisições ao provedor e do armazenamento da memória interna.
 A V2.1-A permanece responsável pelos escopos da memória interna. Não há
 escrita de notas, embeddings, sincronização ou integração com serviços.
 
@@ -53,6 +53,43 @@ O servidor sintético recebeu apenas uma pergunta comum, sem trecho ou
 metadados da busca.
 
 Confira o [gate Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+
+## Usar um trecho em uma mensagem
+
+No resultado, **Revisar trecho** abre uma confirmação do Main com caminho
+relativo, linhas e o texto literal. Cancelar é a opção padrão. **Usar
+trecho** inclui uma seleção removível no compositor e devolve o foco ao
+campo de mensagem. O envio exige uma mensagem de texto separada.
+
+O Main mantém uma única autorização temporária vinculada à conversa, ao
+projeto e à pasta. O Renderer envia apenas o identificador. Antes de
+despachar, o Main confere o destino local e relê somente o arquivo escolhido,
+validando o SHA-256. A mudança de conteúdo preserva o rascunho e exige
+nova revisão. Trocar de conversa, desconectar a pasta ou retirar a seleção
+invalida a autorização. Uma tentativa que chegou ao provedor gasta a
+autorização, inclusive se o provedor recusar a requisição.
+
+O envio aceita somente o provedor de chat configurado em loopback. O
+trecho segue como citação delimitada com origem e linhas, sem ferramentas
+ou imagem. A resposta fica visível na sessão, fora do histórico em disco
+e do contexto de mensagens posteriores. A leitura em voz alta fica
+restrita ao caminho local. A Lia não grava alterações no arquivo original.
+
+O gate passou no Electron Windows com arquivos reais de teste, servidor
+HTTP local sintético e respostas de diálogo injetadas após verificar
+as opções nativas. Confirmou cancelamento, remoção, rejeição de arquivo
+alterado, nova revisão após HTTP 429, proveniência no payload e ausência
+da troca no histórico e na requisição seguinte. A regressão de
+histórico também passou. Typecheck, build do Stage, lint do Desktop
+e 104 testes do Stage passaram no Windows.
+
+Em um ensaio separado, o Stage compilado abriu no Electron 43.4.1
+e enviou a confirmação a um Qwen 3.5 9B local em llama.cpp, sem
+servidor sintético. O modelo devolveu em 15,4 s o código aleatório
+presente somente na nota de teste. A nota original ficou intacta e a
+troca ficou fora do histórico. O ensaio usou respostas injetadas para
+os seletores nativos e um perfil descartável. As duas execuções estão
+em `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-trecho-markdown-local`.
 
 ## Gates
 

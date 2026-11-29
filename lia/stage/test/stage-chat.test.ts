@@ -11,6 +11,7 @@ import { bindCredential } from '../../core/src/credentials/destination.ts'
 import { createStageChat } from '../src/main/stage-chat.ts'
 
 const memorySelection = { id: '10000000-0000-0000-0000-000000000001', updatedAt: '2026-11-29T09:00:00.000Z', conversationId: 'initial' }
+const markdownSelection = { kind: 'markdown' as const, id: '20000000-0000-0000-0000-000000000002', conversationId: 'initial' }
 
 const record: TransportRecord = {
   id: 'local-chat',
@@ -326,6 +327,9 @@ test('uses a bound chat credential only for the configured HTTPS origin', async 
     async recallSelectedMemory() {
       assert.fail('Remote chat must never open the selected note')
     },
+    async prepareMarkdown() {
+      assert.fail('Remote chat must never prepare a Markdown excerpt')
+    },
     async readProduct() {
       return { filePath: '', status: 'ok', value: { brain: { mode: 'automatic' }, provider: { chat: { preferred: { providerId: 'groq', modelId: 'test-model' } } } } }
     },
@@ -336,6 +340,8 @@ test('uses a bound chat credential only for the configured HTTPS origin', async 
   assert.deepEqual(await send('Hora?', new AbortController().signal, undefined, { capability: 'local-clock', mode: 'request' }),
     { ok: false, code: 'tool-unavailable' })
   assert.deepEqual(await send('oi', new AbortController().signal, undefined, false, undefined, memorySelection),
+    { ok: false, code: 'memory-note-local-only' })
+  assert.deepEqual(await send('oi', new AbortController().signal, undefined, false, undefined, markdownSelection),
     { ok: false, code: 'memory-note-local-only' })
   assert.equal(calls, 0)
   const submit = () => send('Que horas são?', new AbortController().signal)
@@ -473,6 +479,38 @@ test('sends the selected note for one local turn and never silently falls back',
   assert.deepEqual(await use(selection), { ok: false, code: 'memory-note-unavailable' })
   assert.equal(requests.length, 2)
   assert.equal(uses, 2)
+})
+
+test('rejects forged, combined or revoked Markdown selections before any network call', async () => {
+  let prepared = 0
+  const send = createStageChat({
+    async fetch() { assert.fail('No request should be dispatched') },
+    async recallMemory() { assert.fail('No ordinary turn should be prepared') },
+    async prepareMarkdown(selection) {
+      assert.deepEqual(selection, markdownSelection)
+      prepared++
+      return { text: 'Trecho da fonte', consume: async () => false }
+    },
+    async readProduct() {
+      return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
+    },
+    async readTransports() {
+      const local = { ...record, baseUrl: 'http://127.0.0.1:1234/v1' }
+      return { schemaVersion: 1, revision: 1, records: [local], tombstones: [], migration: { version: 1, imported: [] } }
+    },
+  })
+  const signal = new AbortController().signal
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  assert.deepEqual(await send('oi', signal, undefined, false, undefined, { ...markdownSelection, path: 'invented.md' }),
+    { ok: false, code: 'invalid' })
+  assert.deepEqual(await send('oi', signal, png, false, undefined, markdownSelection),
+    { ok: false, code: 'markdown-note-text-only' })
+  assert.deepEqual(await send('oi', signal, undefined, { capability: 'local-clock', mode: 'request' }, undefined, markdownSelection),
+    { ok: false, code: 'markdown-note-text-only' })
+  assert.equal(prepared, 0)
+  assert.deepEqual(await send('oi', signal, undefined, false, undefined, markdownSelection),
+    { ok: false, code: 'markdown-note-unavailable' })
+  assert.equal(prepared, 1)
 })
 
 test('revalidates the route and expiry for each request containing an explicit note', async (t) => {

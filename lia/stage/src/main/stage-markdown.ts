@@ -1,9 +1,15 @@
-import type { MarkdownRoot } from '../../../core/src/memory/markdown.ts'
+import type { MarkdownHit, MarkdownRoot } from '../../../core/src/memory/markdown.ts'
+import type { StageMarkdownSelection } from '../shared/chat-ipc.ts'
 
 import { randomUUID } from 'node:crypto'
 import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 
-import { markdownLimits, searchMarkdown, selectMarkdownRoot } from '../../../core/src/memory/markdown.ts'
+import { markdownLimits, searchMarkdown, selectMarkdownRoot, verifyMarkdownHit } from '../../../core/src/memory/markdown.ts'
+
+export interface StageMarkdownTurn {
+  text: string
+  consume: (signal: AbortSignal, routeUnchanged: () => Promise<boolean>) => Promise<boolean>
+}
 
 const searchCommands = [
   /^(?:lia,\s*)?(?:busque|buscar|pesquise|pesquisar|procure|procurar)\s+nas\s+(?:(?:minhas|suas)\s+)?notas(?:\s+markdown)?(?:\s+do projeto)?(?:\s*:\s*|\s+por\b\s*|$)(.*)$/isu,
@@ -28,6 +34,14 @@ function validMarkdownQuery(query: unknown): query is string {
 
 export function createStageMarkdown(file: string) {
   let busy = false
+  type Result = MarkdownHit & { id: string }
+  let reviewable: { project: string, conversationId: string, root: MarkdownRoot, hits: Result[] } | undefined
+  let approved: { project: string, root: MarkdownRoot, reference: StageMarkdownSelection, hit: Result } | undefined
+
+  function clearTurn() {
+    reviewable = undefined
+    approved = undefined
+  }
   async function read(): Promise<Record<string, MarkdownRoot>> {
     const stat = await lstat(file).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT')
@@ -84,6 +98,7 @@ export function createStageMarkdown(file: string) {
 
   return {
     status,
+    clearTurn,
     async propose(project: string, query: string) {
       if (!validMarkdownQuery(query))
         return 'invalid' as const
@@ -97,24 +112,71 @@ export function createStageMarkdown(file: string) {
       const root = await selectMarkdownRoot(path)
       if (!root)
         return { status: 'unavailable' } as const
+      clearTurn()
       await update(project, root)
       return { status: 'connected', path: root.path } as const
     }),
     disconnect: (project: string) => exclusive(async () => {
+      clearTurn()
       await update(project)
       return { status: 'disconnected' } as const
     }),
-    async search(project: string, query: unknown, signal?: AbortSignal) {
+    async search(project: string, query: unknown, signal?: AbortSignal, conversationId?: string) {
       if (!validMarkdownQuery(query))
         return { status: 'invalid' } as const
       const response = await exclusive(async () => {
+        reviewable = undefined
         const root = (await read())[project]
         if (!root)
           return { status: 'disconnected' } as const
         const result = await searchMarkdown(root, query, signal)
-        return result ? { status: 'ready', path: root.path, ...result } as const : { status: 'unavailable' } as const
+        if (!result)
+          return { status: 'unavailable' } as const
+        const hits = result.hits.map(hit => ({ ...hit, id: randomUUID() }))
+        if (conversationId && !signal?.aborted)
+          reviewable = { project, conversationId, root, hits }
+        return { status: 'ready', path: root.path, limited: result.limited, hits } as const
       })
       return signal?.aborted ? { status: 'cancelled' as const } : response
+    },
+    async review(project: string, conversationId: string, id: string, confirm: (hit: MarkdownHit) => Promise<boolean>) {
+      const snapshot = reviewable
+      if (!snapshot || snapshot.project !== project || snapshot.conversationId !== conversationId)
+        return { status: 'unavailable' } as const
+      const hit = snapshot.hits.find(item => item.id === id)
+      if (!hit)
+        return { status: 'unavailable' } as const
+      if (!await confirm(hit) || reviewable !== snapshot)
+        return { status: 'cancelled' } as const
+      const reference: StageMarkdownSelection = { kind: 'markdown', id: randomUUID(), conversationId }
+      approved = { project, root: snapshot.root, hit, reference }
+      return { status: 'selected', reference, hit } as const
+    },
+    dismiss(id: string) {
+      if (approved?.reference.id === id)
+        approved = undefined
+    },
+    prepare(project: string, selection: StageMarkdownSelection): StageMarkdownTurn | undefined {
+      const current = approved
+      if (!current || current.project !== project || current.reference.id !== selection.id
+        || current.reference.conversationId !== selection.conversationId)
+        return undefined
+      const { hit } = current
+      return {
+        text: JSON.stringify({ arquivo: hit.path, linhas: [hit.lineStart, hit.lineEnd], trecho: hit.excerpt }),
+        async consume(signal, routeUnchanged) {
+          if (approved !== current)
+            return false
+          const root = (await read().catch(() => ({} as Record<string, MarkdownRoot>)))[project]
+          if (root?.path !== current.root.path || root.identity !== current.root.identity
+            || !await routeUnchanged() || approved !== current || !await verifyMarkdownHit(root, hit, signal)
+            || approved !== current)
+            return false
+          signal.throwIfAborted()
+          approved = undefined
+          return true
+        },
+      }
     },
   }
 }
