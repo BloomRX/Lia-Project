@@ -109,9 +109,23 @@ O gate configura um perfil descartável. O Chromium usa sua entrada
 virtual e a saída silenciada. O teste para a captura, verifica o
 rascunho do STT e registra a correção quando necessária. Depois confirma
 a resposta do modelo com a nota escolhida, o WAV não silencioso gerado
-pelo Kokoro, o avanço da reprodução e a parada. O relatório diferencia
+pelo Kokoro e o avanço da reprodução. Uma nova gravação deve remover o
+áudio antes de abrir o microfone. Ao cancelar, o rascunho permanece, as
+trilhas terminam e a fala anterior não volta. O relatório diferencia
 esse cenário do HTTP sintético do CI. Somente dados de teste passam pelos
 serviços locais.
+
+Para repetir a sequência no Stage do NSIS privado, use as mesmas portas
+e o WAV no gate de instalação limpa.
+
+```powershell
+.\lia\desktop\scripts\check-native-install.ps1 -Installer '<instalador>' -RequireIndependent -RequireAttribution -RequireBranding -DirectStageConversation -RequireMemoryResume -LocalModelPort 19381 -LocalModel '<alias>' -SttPort 19382 -VoiceInput '<arquivo WAV>'
+```
+
+`installedVoiceMemoryHandoff` no relatório NSIS indica o resultado do
+cenário solicitado. O relatório do Stage registra o estado do player ao
+abrir o microfone e o hash do ASAR conferido em cada abertura. O ensaio
+usa a entrada virtual e saída silenciada também no executável instalado.
 
 ### Tempo até o início da fala local
 

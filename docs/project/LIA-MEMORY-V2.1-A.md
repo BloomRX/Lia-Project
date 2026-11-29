@@ -292,9 +292,54 @@ ajustado no ensaio para verificar separadamente expiração da reserva e
 proteção de captura já autorizada. A janela saiu com código zero,
 sem erros de Renderer. Chat e STT foram HTTP sintético em loopback.
 Microfone físico, áudio audível e esse fluxo no Stage instalado ficaram
-fora deste ensaio.
+fora deste ensaio. O [gate instalado](#continuidade-por-voz-no-stage-instalado)
+cobre a gravação durante a leitura de uma resposta com memória.
 
 Passaram 96 testes do Stage, lint, typecheck, build e checagem do diff.
 Comando e pré-requisitos no [roteiro Windows](../../Tests/windows/README-completion.md#tempo-até-o-início-da-fala-local).
 Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-gravacao-interrompe-fala/`.
+
+## Continuidade por voz no Stage instalado
+
+PASS no Windows 11 com o NSIS privado 0.0.1 da `main` em `eb6ac3d1`
+e Electron 43.4.1. O Stage abriu duas vezes no perfil descartável e
+conferiu o executável e o SHA-256 do ASAR em ambas. Foram restaurados
+histórico e Robô Pêndulo. A pessoa de teste selecionou a nota revisada
+do projeto e capturou a pergunta em pt-BR com o microfone virtual.
+Whisper.cpp 1.8.4 com `ggml-tiny` transcreveu em CPU. O roteiro revisou
+o rascunho e o Qwen3.5-9B-Q4_K_M em llama.cpp 12424 recuperou o código
+da nota.
+
+Kokoro CPU com Dora gerou um WAV mono de 11,14 s, decodificável e com
+amostras não silenciosas. A reprodução avançou com a saída silenciada.
+Ao gravar sobre a fala ativa, o player chegou à abertura do microfone
+pausado, oculto e sem fonte antes do término natural. O cancelamento
+encerrou a trilha, preservou o rascunho e manteve o áudio anterior
+parado. Após enviar o rascunho, a conversa recebeu uma nova resposta
+do Qwen. Em outro projeto, o Main recusou a nota.
+
+| Etapa | Tempo observado |
+| --- | ---: |
+| Parar a gravação até o rascunho do Whisper | 1,33 s |
+| Enviar com a nota até a resposta do Qwen | 8,35 s |
+| Pedir a leitura até a reprodução do Kokoro | 16,09 s |
+
+Na primeira tentativa, o roteiro tentou mudar de projeto com rascunho
+pendente e a confirmação de descarte bloqueou a troca. O roteiro final
+envia o rascunho antes de mudar de projeto. A aplicação permaneceu a
+mesma nas duas tentativas.
+
+O Stage saiu duas vezes com código zero e nenhum erro de Renderer.
+O NSIS confirmou os avisos de licença, a identidade do executável e a
+desinstalação com remoção do ASAR. Os servidores de teste escutaram
+somente em loopback e foram encerrados. A RAM livre caiu de 6.748 para
+1.079 MiB ao carregar Qwen e Whisper. O ensaio usou um WAV sintético,
+microfone virtual e reprodução silenciada. Microfone físico, escuta
+humana, carga prolongada e avanço em duas partes com Kokoro no Stage
+instalado seguem pendentes.
+
+Seguir o [roteiro Windows](../../Tests/windows/README-completion.md#retomada-por-voz-com-serviços-locais).
+Instalador SHA-256 `D106CC53BF823EFF47694F796E4865F358FB4AACE68BC2B2A2E3FBB3868C0F13`.
+Relatórios, capturas, WAV e logs locais em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-continuidade-instalada/run-b6736805/`.
