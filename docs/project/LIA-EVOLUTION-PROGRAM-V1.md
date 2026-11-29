@@ -305,8 +305,27 @@ em um perfil descartável. A revisão visual verificou o estado de sucesso
 na janela estreita. Testes com processos reais verificaram a saída do
 filho e de seu descendente e a recuperação quando os pipes ficaram
 abertos após a saída do processo direto. Passaram 89 testes do Stage,
-typecheck, lint e build. A interação física com os seletores e o Stage
-instalado ficam fora desta evidência.
+typecheck, lint e build.
+
+A mesma árvore publicada em `68f6c4d5` foi empacotada como prévia privada
+NSIS 0.0.1 x64 no Windows. O ASAR instalado correspondeu byte a byte ao
+pacote preparado. A regressão no Stage instalado confirmou a leitura,
+o limite de bytes, a recusa da revisão revogada e o reinício com o trecho
+descartado. Essa bateria usou seletores e respostas de confirmação
+injetados.
+
+Em um ensaio separado, a automação de interface operou os dois seletores
+nativos e o diálogo de confirmação da janela instalada. O manifesto e o
+pacote eram sintéticos, o perfil era descartável e Cancelar tinha o foco
+inicial. A ação **Ler arquivo** exibiu `references/guia.md` com 31 bytes
+no limite exato. Uma segunda tentativa cancelada com `Esc` no seletor do
+manifesto ocultou o resultado e reabilitou o botão de leitura. Instalação,
+encerramento e desinstalação retornaram código zero. A sonda inicial
+enumerava apenas janelas de primeiro nível. A inspeção da árvore da janela
+Lia confirmou que os seletores eram diálogos vinculados a ela.
+
+SHA-256 do instalador `4a914bfc9340016fe4995aaf5d247668fc8b167aea968a757eea89c40ed83b88`.
+SHA-256 do ASAR do Stage `480cf6b7382549e5bd6de1195d9a2b15de567124a5dc0f2a10b48cbb2c663f7f`.
 
 ```powershell
 corepack pnpm@11.24.0 --dir lia/stage run build
