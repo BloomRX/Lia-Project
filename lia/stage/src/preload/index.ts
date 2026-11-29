@@ -10,7 +10,7 @@ import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHist
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceVisibility } from '../shared/chat-ipc.ts'
 import { stageExpressionChanged, stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
-import { stageChatStopSpeech, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
+import { stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 
 import { isExpressionPhase } from '../shared/expression-phase.ts'
 
@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('liaStageLanguage', {
 
 contextBridge.exposeInMainWorld('liaStageHub', {
   catalog: () => ipcRenderer.invoke(stageHubCatalogGet),
+  readSkillContext: (member: string, maxBytes: number) => ipcRenderer.invoke(stageHubContextRead, member, maxBytes),
+  cancelSkillContext: () => ipcRenderer.invoke(stageHubContextCancel),
   validateSkill: (text: string) => ipcRenderer.invoke(stageHubSkillRun, text),
   startSkill: () => ipcRenderer.invoke(stageHubSkillStart),
   resumeSkill: (text: string) => ipcRenderer.invoke(stageHubSkillResume, text),

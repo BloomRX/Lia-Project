@@ -4,7 +4,7 @@ import type { LiaMemoryMutation, LiaMemoryScope } from '../../../core/src/memory
 import { mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { resolveVoiceRuntimeHome } from '@lia/core/bootstrap/runtime-root'
@@ -24,9 +24,10 @@ import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHist
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceReadPackagedAvatar, stagePresenceReplace } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
-import { stageChatStopSpeech, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
+import { stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
 import { stageLocale, stageText } from '../shared/locale.ts'
+import { createStageHubContextReader, isStageHubContextMember, stageHubContextMaxBytes } from './stage-hub-context.ts'
 import { createStageHubRequestStore } from './stage-hub-request.ts'
 import { createStageHubSkill } from './stage-hub-skill.ts'
 import { createStageChat } from './stage-chat.ts'
@@ -61,6 +62,10 @@ async function main(): Promise<void> {
     return
   }
   const hubSkill = createStageHubSkill(createStageHubRequestStore(join(app.getPath('userData'), 'lia-stage-hub-request.json')))
+  const hubContext = createStageHubContextReader()
+  const hubRevocations = process.env.LIA_AGENTHUB_REVOCATIONS?.trim() || undefined
+  let readingHubContext: AbortController | undefined
+  let hubContextProcess: ReturnType<typeof hubContext.read> | undefined
   await app.whenReady()
   const paths = liaProductPaths()
   const repository = createTransportRepository(join(paths.userDataDir, 'lia-transports.json'))
@@ -160,10 +165,11 @@ async function main(): Promise<void> {
     cancel()
     recording?.abort()
     imageCopy?.abort()
+    readingHubContext?.abort()
     const hubCancellation = hubSkill.cancel().catch(() => undefined)
     presence.setExpression('idle')
     void voice.cancel().catch(() => {})
-    return hubCancellation
+    return Promise.allSettled([hubCancellation, hubContextProcess])
   }
   const authorized = (event: Electron.IpcMainInvokeEvent) =>
     window && !window.isDestroyed() && event.sender === window.webContents
@@ -204,6 +210,64 @@ async function main(): Promise<void> {
   ipcMain.handle(stageHubSkillStatus, event => hubActionAllowed(event) ? hubSkill.status() : undefined)
   ipcMain.handle(stageHubSkillCancel, event => hubActionAllowed(event) ? hubSkill.cancel() : undefined)
   ipcMain.handle(stageHubSkillAudit, event => hubActionAllowed(event) ? hubSkill.audit() : { ok: false, code: 'unavailable' })
+
+  ipcMain.handle(stageHubContextCancel, (event) => {
+    if (hubActionAllowed(event))
+      readingHubContext?.abort()
+  })
+  ipcMain.handle(stageHubContextRead, async (event, member: unknown, maxBytes: unknown) => {
+    const owner = window
+    if (!owner || !hubActionAllowed(event) || !hubContext.available || readingHubContext)
+      return { ok: false, code: 'unavailable' }
+    if (!isStageHubContextMember(member) || typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes)
+      || maxBytes < 1 || maxBytes > stageHubContextMaxBytes)
+      return { ok: false, code: 'invalid' }
+
+    const controller = new AbortController()
+    readingHubContext = controller
+    const allowed = () => !controller.signal.aborted && hubActionAllowed(event)
+    try {
+      const locale = await readLocale()
+      if (!allowed())
+        return { ok: false, code: 'cancelled' }
+      const pin = await dialog.showOpenDialog(owner, {
+        title: stageText(locale, 'Escolher manifesto local da Skill'),
+        properties: ['openFile'],
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      })
+      const lock = pin.filePaths[0]
+      if (!allowed() || pin.canceled || !lock)
+        return { ok: false, code: 'cancelled' }
+      const selected = await dialog.showOpenDialog(owner, {
+        title: stageText(locale, 'Escolher pacote local da Skill'),
+        properties: ['openFile'],
+        filters: [{ name: 'Lia Agent Hub', extensions: ['lia-capability'] }],
+      })
+      const packagePath = selected.filePaths[0]
+      if (!allowed() || selected.canceled || !packagePath)
+        return { ok: false, code: 'cancelled' }
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'question',
+        title: 'Lia Agent Hub',
+        message: stageText(locale, 'Ler este arquivo do pacote local?'),
+        detail: [basename(lock), basename(packagePath), member, String(maxBytes) + ' bytes'].join('\n'),
+        buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Ler arquivo')],
+        defaultId: 0, cancelId: 0, noLink: true, signal: controller.signal,
+      })
+      if (response !== 1 || !allowed())
+        return { ok: false, code: 'cancelled' }
+      hubContextProcess = hubContext.read({ lock, packagePath, member, maxBytes, revocations: hubRevocations }, controller.signal)
+      const result = await hubContextProcess
+      return allowed() ? result : { ok: false, code: 'cancelled' }
+    }
+    catch {
+      return { ok: false, code: allowed() ? 'unavailable' : 'cancelled' }
+    }
+    finally {
+      hubContextProcess = undefined
+      readingHubContext = undefined
+    }
+  })
 
   let readingHubCatalog: ReturnType<typeof readPublishedHubCatalog> | undefined
   const hubHome = process.env.LIA_AGENTHUB_HOME?.trim() || undefined

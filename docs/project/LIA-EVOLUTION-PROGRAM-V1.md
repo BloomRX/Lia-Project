@@ -275,3 +275,45 @@ Use caminhos absolutos. O gate preserva o `report.json` e as capturas em
 `RUNNER_TEMP` ou na pasta temporária do Windows. O teste de interrupção
 identifica o PID do Main do Stage pela instância aberta pelo gate. O processo
 reportado pelo Playwright no Windows pode ser o shell que iniciou o Electron.
+
+### Leitura local de Skills no Stage
+
+Inicie o Stage com `LIA_AGENTHUB_CLI` apontando para o caminho absoluto de
+uma CLI local do Agent Hub que ofereça `skill read-context --max-bytes`.
+Quando o operador mantém uma lista local de revogações, defina também
+`LIA_AGENTHUB_REVOCATIONS` com o caminho absoluto dessa lista JSON.
+
+No painel **Lia Agent Hub → Leitura local de Skill**, informe `SKILL.md` ou
+um caminho textual em `references/`. O limite de leitura começa em
+8.192 bytes e pode ser ajustado até 65.536 bytes. Escolha o manifesto JSON
+de fixação e o pacote `.lia-capability` nos seletores do Main. Confira os
+nomes, o membro e o limite no diálogo antes de autorizar a leitura.
+
+A CLI responde com um único membro e verifica sua integridade. A leitura
+usa argumentos específicos, sem credencial de execução ou grant. O Main
+confere a resposta UTF-8, o tamanho em bytes e o SHA-256. O painel apresenta
+o texto em um campo somente leitura. Fechar o painel limpa o resultado.
+A leitura fica fora da conversa, da memória e do histórico persistido.
+Pacotes que exigem informar dependências materializadas precisam ser
+abertos pela CLI do Hub.
+
+No Windows, o Electron 43.4.1 de desenvolvimento com a CLI empacotada
+validou a recusa no diálogo, a leitura dos 31 bytes sintéticos no limite
+exato, a recusa com 30 bytes, a revisão revogada e a ausência do trecho
+após reiniciar. Os seletores e as respostas do diálogo foram injetados
+em um perfil descartável. A revisão visual verificou o estado de sucesso
+na janela estreita. Testes com processos reais verificaram a saída do
+filho e de seu descendente e a recuperação quando os pipes ficaram
+abertos após a saída do processo direto. Passaram 89 testes do Stage,
+typecheck, lint e build. A interação física com os seletores e o Stage
+instalado ficam fora desta evidência.
+
+```powershell
+corepack pnpm@11.24.0 --dir lia/stage run build
+node lia/desktop/scripts/check-native-hub-context.mjs '<CLI.exe>' '<fixture>' '<pasta nova de evidências>'
+```
+
+Use caminhos absolutos. A fixture inclui `lock.json`, `bundle-path.txt`
+com o caminho do pacote correspondente e `source/references/guia.md`
+com o texto UTF-8 fixado. O gate escreve o relatório JSON e a captura na
+pasta escolhida.

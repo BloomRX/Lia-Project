@@ -1,10 +1,10 @@
-import { spawn } from 'node:child_process'
 import { isAbsolute } from 'node:path'
+
+import { invokeLocalHub } from './stage-hub-process.ts'
 
 const skillValidation = 'skill.validate'
 const contextMaxBytes = 65_536
 const envelopeMaxBytes = 524_288
-const callTimeoutMs = 40_000
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
 const identifierPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const taskIdPattern = /^[0-9a-f]{32}$/
@@ -142,50 +142,8 @@ function configuredOptions(): CliOptions {
   }
 }
 
-function childEnvironment() {
-  const allowed = new Set(['systemroot', 'windir', 'systemdrive', 'temp', 'tmp', 'path', 'pathext'])
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key.toLowerCase())))
-}
-
-function callCli(executable: string, home: string, input: Buffer): Promise<{ exitCode: number, output: Buffer } | undefined> {
-  return new Promise((resolve) => {
-    const child = spawn(executable, ['--home', home, 'execution', 'call'], {
-      shell: false, windowsHide: true, stdio: 'pipe', env: childEnvironment(),
-    })
-    const chunks: Buffer[] = []
-    let size = 0
-    let invalid = false
-    const stop = () => {
-      invalid = true
-      clearTimeout(timeout)
-      child.kill()
-      child.stdin.destroy()
-      child.stdout.destroy()
-      child.stderr.destroy()
-      resolve(undefined)
-    }
-    const timeout = setTimeout(stop, callTimeoutMs)
-    const receive = (chunk: Buffer, stdout: boolean) => {
-      if (invalid)
-        return
-      size += chunk.byteLength
-      if (size > envelopeMaxBytes) {
-        stop()
-        return
-      }
-      if (stdout)
-        chunks.push(chunk)
-    }
-    child.stdout.on('data', chunk => receive(chunk, true))
-    child.stderr.on('data', chunk => receive(chunk, false))
-    child.on('error', () => { invalid = true })
-    child.stdin.on('error', () => { invalid = true })
-    child.on('close', (exitCode) => {
-      clearTimeout(timeout)
-      resolve(invalid || exitCode === null ? undefined : { exitCode, output: Buffer.concat(chunks) })
-    })
-    child.stdin.end(input)
-  })
+function callCli(executable: string, home: string, input: Buffer) {
+  return invokeLocalHub(executable, ['--home', home, 'execution', 'call'], input)
 }
 
 /** Reads the operator-provisioned consumer credential exclusively in Main. */
