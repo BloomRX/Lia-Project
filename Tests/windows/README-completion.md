@@ -41,6 +41,16 @@ o horário do sistema. O servidor sintético verifica o envio sem
 consulta e o fluxo manual com a ferramenta. Consulte
 `clockSuggestion` e `clockConfirmation` no relatório.
 
+### Voltar à conversa pela Presença
+
+`node --experimental-strip-types lia/desktop/scripts/check-native-presence.mjs`
+verifica a ação com o Stage minimizado, o rascunho preservado, as janelas
+sem foco automático, a posição do botão e o encerramento. O roteiro usa
+clique do Chromium com posição de cursor injetada e inclui uma falha
+sintética ao carregar o botão. O ensaio Win32 adicional usa um perfil
+descartável, verifica a região nativa e clica somente na janela de teste.
+Consulte `returnToChat` no relatório do gate.
+
 ### Voz pelo teclado
 
 Execute `node lia/desktop/scripts/check-native-stt-consent.mjs --local`

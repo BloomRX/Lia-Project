@@ -28,6 +28,7 @@ export function createPresenceService(options: {
   save: (config: PresenceConfig) => Promise<void>
   isHostFullscreen?: () => boolean
   onVisibilityChange?: (visible: boolean) => void
+  isActionPoint?: (point: { x: number, y: number }) => boolean
   random?: () => number
 }) {
   const win = options.window
@@ -96,7 +97,8 @@ export function createPresenceService(options: {
     const cursor = options.screen.getCursorScreenPoint()
     const hover = cursor.x >= bounds.x && cursor.x < bounds.x + bounds.width && cursor.y >= bounds.y && cursor.y < bounds.y + bounds.height
     const fullscreenPaused = config.pauseOnFullscreen && fullscreen()
-    const nextVisible = !fullscreenPaused && !(config.hideOnHover && hover)
+    const actionHovered = hover && options.isActionPoint?.(cursor) === true
+    const nextVisible = !fullscreenPaused && !(config.hideOnHover && hover && !actionHovered)
     if (nextVisible !== visible) {
       visible = nextVisible
       win.setOpacity(visible ? original?.opacity ?? 1 : 0)

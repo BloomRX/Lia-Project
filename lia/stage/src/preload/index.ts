@@ -11,7 +11,7 @@ import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHist
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
-import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceVisibility } from '../shared/chat-ipc.ts'
+import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat, stagePresenceVisibility } from '../shared/chat-ipc.ts'
 import { stageExpressionChanged, stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 
@@ -39,9 +39,15 @@ contextBridge.exposeInMainWorld('liaStagePresence', {
   replace: (bytes: Uint8Array) => isPresenceAvatarBytes(bytes) ? ipcRenderer.invoke(stagePresenceReplace, bytes) : Promise.resolve('failed'),
   readPackagedAvatar: (bytes: Uint8Array) => ipcRenderer.invoke(stagePresenceReadPackagedAvatar, bytes),
   close: () => ipcRenderer.invoke(stagePresenceClose),
+  onClosed: (listener: () => void) => {
+    const receive = () => listener()
+    ipcRenderer.on(stagePresenceClosed, receive)
+    return () => ipcRenderer.removeListener(stagePresenceClosed, receive)
+  },
   command: (action: string | { monitor: number | null | 'all' }) => ipcRenderer.invoke(stagePresenceCommand, action),
   displays: () => ipcRenderer.invoke(stagePresenceDisplays),
   read: () => ipcRenderer.invoke(stagePresenceRead),
+  returnToChat: () => ipcRenderer.invoke(stagePresenceReturnToChat),
   expression: () => ipcRenderer.invoke(stageExpressionGet),
   onExpression: (listener: (phase: ExpressionPhase) => void) => {
     const receive = (_event: unknown, phase: unknown) => {

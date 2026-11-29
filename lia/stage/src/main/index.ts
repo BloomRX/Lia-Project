@@ -24,7 +24,7 @@ import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHist
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
-import { stagePresenceReadPackagedAvatar, stagePresenceReplace } from '../shared/chat-ipc.ts'
+import { stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
@@ -101,6 +101,10 @@ async function main(): Promise<void> {
   })
   const presence = createStagePresence({
     isHostFullscreen: () => Boolean(window && !window.isDestroyed() && window.isFullScreen()),
+    onClosed() {
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed())
+        window.webContents.send(stagePresenceClosed)
+    },
     async loadConfig() {
       const config = await readProduct()
       return config.status === 'ok' ? config.value.presence : undefined
@@ -560,8 +564,18 @@ async function main(): Promise<void> {
   ipcMain.handle(stagePresenceCommand, (event, action: unknown) => Boolean(authorized(event)) && presence.command(action))
   ipcMain.handle(stagePresenceDisplays, event => authorized(event) ? presence.displays() : undefined)
   ipcMain.handle(stagePresenceRead, presence.takeAsset)
+  ipcMain.handle(stagePresenceReturnToChat, (event, ...args: unknown[]) => {
+    const chat = window
+    if (args.length || closingStage || !chat || chat.isDestroyed() || !presence.canReturnToChat(event))
+      return false
+    if (chat.isMinimized())
+      chat.restore()
+    chat.show()
+    chat.focus()
+    return true
+  })
   ipcMain.on(stagePresenceRendered, presence.reportRender)
-  ipcMain.handle(stageLanguageGet, event => (authorized(event) || presence.ownsOverlay(event)) ? readLocale() : undefined)
+  ipcMain.handle(stageLanguageGet, event => (authorized(event) || presence.ownsOverlay(event) || presence.ownsAction(event)) ? readLocale() : undefined)
   ipcMain.handle(stageHistoryGet, async event => {
     if (!authorized(event))
       return undefined

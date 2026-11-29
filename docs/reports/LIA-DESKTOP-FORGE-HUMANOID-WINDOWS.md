@@ -45,6 +45,28 @@ O ensaio separado com `AvatarSample_A.vrm` e `AvatarSample_B.vrm` passou com arq
 
 `node --experimental-strip-types lia/desktop/scripts/check-native-presence.mjs` passou no mesmo ambiente, incluindo colocação em um segundo monitor conectado, pausa em tela cheia e simulação de recuperação da área de trabalho. A suíte do Stage passou com 61 testes, incluindo a validação do tamanho do buffer copiado entre os processos. Build, typecheck e lint passaram.
 
+## Voltar à conversa pela Presença
+
+O botão abaixo do avatar restaura a janela de conversa do Stage, mesmo
+minimizada. Conversa, rascunho e avatar permanecem na mesma sessão.
+A janela do avatar continua transparente ao mouse. O botão ocupa uma
+janela filha com o tamanho do controle e acompanha a posição do avatar.
+A passagem do ponteiro, a movimentação e a abertura da Presença
+preservam o foco da janela ativa.
+
+Com a ocultação ao passar o mouse ligada, a Presença se oculta sobre
+o corpo do avatar e continua acessível pelo botão. A preferência de pausa
+quando o Stage está em tela cheia oculta os dois. Fechar o Stage fecha
+a Presença e o botão. Para abrir outra sessão, use **Conversar com Lia**
+no Launcher.
+
+O roteiro no Electron Windows verifica a ação, o rascunho, a recuperação
+de monitores e o encerramento. O ensaio Win32 separado verifica o
+destino real do clique no corpo do avatar e no botão, além da restauração
+e do foco em primeiro plano. Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-retomar-pela-presenca`.
+O ensaio de tela cheia usa o próprio Stage.
+
 ## Piscada automática do preset VRM
 
 O Stage aplica pulsos curtos ao preset `blink` quando ele tem um vínculo de morph válido. A espera entre piscadas é de quatro segundos. Quando o clipe selecionado anima os pesos em uma primitiva vinculada à piscada, o Stage conserva a trilha do clipe. As expressões do VRM continuam passando pelo gerenciador do modelo.
