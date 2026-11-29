@@ -696,11 +696,45 @@ try {
     heldSuggestion = undefined
     await page.evaluate(id => window.liaStageChat.changeConversation('select', id), firstAlfa)
   }
+  const savedStep = 'Confirme a amostra rubi-209 na próxima revisão.'
+  const reopenResume = async () => {
+    const summary = resumePanel().getByText('Retomar projeto', { exact: true })
+    await summary.waitFor()
+    if (await resumePanel().getAttribute('open') === null)
+      await summary.click()
+  }
+  await reopenResume()
+  const requestsBeforeSave = requests.length
+  await resumeDraft.fill('Rascunho preservado ao guardar.')
+  await suggestionButton.click()
+  await suggestionInput.fill(savedStep)
+  await page.screenshot({ path: join(root, 'captures', 'guardar-proximo-passo.png') })
+  await suggestion.getByRole('button', { name: 'Guardar no projeto', exact: true }).click()
+  await suggestion.waitFor({ state: 'hidden' })
+  await page.getByText('Próximo passo guardado neste projeto.', { exact: true }).waitFor()
+  await resumePanel().getByText(savedStep, { exact: true }).waitFor()
+  await resumePanel().getByText(checkpointEdited, { exact: true }).waitFor()
+  assert.equal(await resumePanel().locator('summary').evaluate(element => element === document.activeElement), true)
+  assert.equal(await resumeDraft.inputValue(), 'Rascunho preservado ao guardar.')
+  assert.equal(requests.length, requestsBeforeSave + 1)
+  assert.equal(await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8'), historyBeforeSuggestion)
+  assert.deepEqual(await page.evaluate(({ selection, text }) => window.liaStageMemory.mutate({
+    action: 'save-project-resume', text, nextStep: 'Revisão obsoleta.',
+    revision: { id: selection.id, updatedAt: selection.updatedAt },
+  }, undefined, selection.conversationId), { selection: reference, text: checkpointEdited }), { ok: false, code: 'missing' })
+  await suggestionButton.click()
+  await suggestion.getByRole('button', { name: 'Substituir próximo passo', exact: true }).waitFor({ state: 'visible' })
+  await suggestionInput.fill('Rascunho de substituição que foi descartado.')
+  await suggestion.getByText('Ver ponto utilizado', { exact: true }).click()
+  await suggestion.getByText(savedStep, { exact: true }).waitFor()
+  await suggestion.getByRole('button', { name: 'Fechar sugestão', exact: true }).click()
+  await resumePanel().getByText(savedStep, { exact: true }).waitFor()
+  await resumeDraft.fill('')
   const answerSources = index => page.locator('#messages .message')
     .filter({ has: page.getByText(`Lia: Resposta ${index}`, { exact: true }) }).locator('.message-context')
   const recalledIndex = requests.length + 1
   await submit(page, 'Pergunta comum sobre o Farol.', recalledIndex)
-  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72/)
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72|rubi-209/)
   await page.waitForFunction(() => document.querySelector('#message').value === '')
   await answerSources(recalledIndex).getByText('Contexto enviado à IA · 3', { exact: true }).click()
   await answerSources(recalledIndex).getByText(/Nota do projeto · Recuperado da memória/u).waitFor()
@@ -716,9 +750,10 @@ try {
   const selectedIndex = requests.length + 1
   await submit(page, 'Diga qual é a próxima amostra que registrei.', selectedIndex)
   assert.match(requests.at(-1).messages.at(-1).content, /cobre-72/)
+  assert.match(requests.at(-1).messages.at(-1).content, /rubi-209/)
   const unrelatedIndex = requests.length + 1
   await submit(page, 'Pergunta seguinte.', unrelatedIndex)
-  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72/)
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72|rubi-209/)
   assert.equal(await answerSources(unrelatedIndex).count(), 0)
 
   await app.close()
@@ -726,6 +761,10 @@ try {
   page = await app.firstWindow()
   page.setDefaultTimeout(10_000)
   page.on('dialog', dialog => dialog.accept())
+  await reopenResume()
+  await resumePanel().getByText(savedStep, { exact: true }).waitFor()
+  await resumePanel().getByText(checkpointEdited, { exact: true }).waitFor()
+  await page.screenshot({ path: join(root, 'captures', 'proximo-passo-reaberto.png') })
   const selectedSources = answerSources(selectedIndex)
   await selectedSources.getByText('Contexto enviado à IA · 1', { exact: true }).click()
   await selectedSources.getByText(/Ponto de retomada do projeto · Escolhido por você/u).waitFor()
@@ -734,12 +773,13 @@ try {
   await row.waitFor()
   assert.equal(await row.evaluate(element => element === document.activeElement), true)
   const historyDocument = await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8')
-  assert.doesNotMatch(historyDocument, /cobre-54|cobre-72/)
+  assert.doesNotMatch(historyDocument, /cobre-54|cobre-72|rubi-209/)
   assert.match(historyDocument, /"kind":"project-resume"/)
   const memoryFile = join(root, 'profile', 'lia-memory.json')
   const memoryFixture = JSON.parse(await readFile(memoryFile, 'utf8'))
   const editedPoint = memoryFixture.entries.find(entry => entry.projectResume)
   assert.ok(editedPoint)
+  assert.equal(editedPoint.nextStep, savedStep)
   editedPoint.text = 'Farol: próxima revisão no módulo principal.'
   editedPoint.updatedAt = new Date(Date.parse(editedPoint.updatedAt) + 1).toISOString()
   await writeFile(memoryFile, JSON.stringify(memoryFixture))
@@ -754,8 +794,21 @@ try {
   await page.waitForFunction(id => document.querySelector('#conversation').value === id, betaCheckpoint)
   await resumePanel().getByText(/Notas para retomar/u).waitFor()
   assert.equal(await resumePanel().getByText(checkpointEdited, { exact: true }).count(), 0)
+  assert.equal(await page.getByText(savedStep, { exact: true }).count(), 0)
   await selector.selectOption(firstAlfa)
   await page.waitForFunction(id => document.querySelector('#conversation').value === id, firstAlfa)
+  await reopenResume()
+  await editing().click()
+  const nextStepField = resumeReview().getByLabel('Próximo passo', { exact: true })
+  assert.equal(await nextStepField.inputValue(), savedStep)
+  await nextStepField.fill('')
+  await resumeReview().getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
+  await resumeReview().waitFor({ state: 'hidden' })
+  assert.equal(await resumePanel().getByText(savedStep, { exact: true }).count(), 0)
+  const clearedStep = JSON.parse(await readFile(memoryFile, 'utf8'))
+  assert.equal(clearedStep.schemaVersion, 3)
+  assert.equal(clearedStep.entries.find(entry => entry.projectResume)?.text, editedPoint.text)
+  assert.equal(clearedStep.entries.find(entry => entry.projectResume)?.nextStep, undefined)
   await page.getByLabel('Guardar histórico', { exact: true }).uncheck()
   await page.getByText('Conversa limpa.', { exact: true }).waitFor()
   const projectCheckpoint = { review: true, cancelled: true, restart: true, edited: true, noAutomaticRecall: true,
@@ -763,7 +816,9 @@ try {
   const contextSources = { recalled: true, selected: true, absentInUnrelated: true, reopened: true,
     opensOriginal: true, changedVersionReported: true, sourceTextExcludedFromHistory: true }
   const nextProjectStep = { checkpointOnly: true, noTools: true, editedAndAppended: true, restoredComposerFocus: true,
-    cancelledPending: true, cancelledOnConversationChange: true, otherProjectDenied: true, noAutomaticSend: true, excludedFromHistory: true }
+    cancelledPending: true, cancelledOnConversationChange: true, otherProjectDenied: true, noAutomaticSend: true, excludedFromHistory: true,
+    reviewedAndSaved: true, staleWriteDenied: true, replacementCancelled: true, restoredAfterRestart: true, stepSelectedOnce: true,
+    preservedCheckpointOnRemoval: true }
 
   const savedDraft = 'Rascunho privado da conversa Alfa.\nRever a lista de observações.'
   const composer = () => page.getByLabel('Mensagem', { exact: true })

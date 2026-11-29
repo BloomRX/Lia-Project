@@ -238,6 +238,38 @@ e o ponto original permaneceram iguais. Evidências em
 
 [Gate Windows](../../Tests/windows/README-completion.md#sugerir-o-próximo-passo-do-projeto).
 
+## Guardar o próximo passo
+
+Na revisão da sugestão, **Guardar no projeto** salva o texto editado
+localmente. **Substituir próximo passo** aparece quando já existe um passo
+guardado, que pode ser conferido em **Ver ponto utilizado**. Guardar o
+texto preserva o ponto original, o histórico e o rascunho. O envio e a
+execução de uma ação continuam dependendo da pessoa.
+
+**Retomar projeto** mostra onde você parou e o próximo passo em separado,
+inclusive depois de fechar e reabrir o Stage. Em **Editar ponto de
+retomada**, você pode escrever, ajustar ou apagar o passo sem pedir uma
+nova sugestão. Deixar o campo vazio e guardar remove apenas o passo.
+O Main exige a revisão atual para atualizar o ponto. A recuperação
+automática continua excluindo o registro. **Usar ponto no próximo envio**
+mostra e inclui ambos os textos, como dados sem autoridade para executar
+ações, em uma mensagem explícita com a IA local.
+
+O mesmo arquivo de Memória usa o formato v4 enquanto houver um próximo
+passo separado. Os formatos v1 a v3 continuam legíveis. Versões que
+antecedem o v4 recusam esse arquivo. Para voltar ao formato v3, exporte
+ou copie os passos que quer guardar e esvazie o campo em todos os projetos
+na versão atual. Os pontos de retomada continuam no arquivo.
+
+No Electron 43.4.1 em Windows, o Qwen 3.5 9B local gerou a sugestão em
+7,38 s. Depois de reiniciar, o ensaio selecionou o ponto e o modelo
+respondeu em 15,41 s com um código que só constava no próximo passo
+revisado. O gate com HTTP sintético verificou cancelamento da substituição,
+recusa de revisão antiga, foco, isolamento, envio único e remoção sem
+perder o ponto. Os dois ensaios locais usaram o build de desenvolvimento
+e perfis descartáveis. Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-guardar-proximo-passo`.
+
 ## Origem do contexto no chat
 
 **Contexto enviado à IA** aparece junto à resposta quando a requisição

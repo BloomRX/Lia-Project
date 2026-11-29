@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Próximo passo guardado por projeto.** A pessoa pode revisar uma sugestão e guardá-la no ponto de retomada. Ao reabrir, vê onde parou e o próximo passo separados. O Electron Windows confirmou a escrita revisada, a recusa de uma revisão antiga e a recuperação do passo pelo Qwen local após seleção explícita. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#guardar-o-próximo-passo)
+
 - **Próximo passo de projeto.** Ao retomar, a pessoa pode pedir à IA local uma sugestão baseada no ponto salvo. O Stage mostra a origem, permite editar e preserva o rascunho. O Electron Windows confirmou o fluxo com Qwen local e cancelamento entre conversas com HTTP sintético. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#sugerir-o-próximo-passo)
 
 - **Voltar à conversa pela Presença.** A ação abaixo do avatar restaura o Stage sem trocar a conversa nem descartar o rascunho. O Windows confirmou o clique no botão, o foco no Stage e a passagem de cliques sobre o avatar. [Fluxo e evidências](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#voltar-à-conversa-pela-presença)

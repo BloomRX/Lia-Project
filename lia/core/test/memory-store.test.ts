@@ -187,6 +187,58 @@ test('restores one explicit checkpoint per project and rejects stale edits', asy
   assert.equal(removed.value.schemaVersion, 2)
 })
 
+test('persists a reviewed next step with a project revision and recalls it only when selected', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-next-step-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  const context = { projectId: randomUUID(), conversationId: randomUUID() }
+  const anotherConversation = { ...context, conversationId: randomUUID() }
+  const anotherProject = { projectId: randomUUID() }
+  const checkpoint = { action: 'save-project-resume' as const, text: 'A revisão de cobre terminou.' }
+  const created = await store.mutate(checkpoint, context)
+  assert.ok(created.ok)
+  const [point] = created.value.entries
+  assert.ok(point)
+  const revision = { id: point.id, updatedAt: point.updatedAt }
+  const saveStep = { ...checkpoint, revision, nextStep: ' Verificar a amostra Âmbar-9. ' }
+  assert.deepEqual(await store.mutate({ ...saveStep, nextStep: 'a'.repeat(501) }, context), { ok: false, code: 'invalid' })
+  assert.deepEqual(await store.mutate(saveStep, anotherProject), { ok: false, code: 'missing' })
+  const saved = await store.mutate(saveStep, context)
+  assert.ok(saved.ok)
+  const [updated] = saved.value.entries
+  assert.ok(updated)
+  assert.equal(saved.value.schemaVersion, 4)
+  assert.equal(updated.text, checkpoint.text)
+  assert.equal(updated.nextStep, saveStep.nextStep.trim())
+  assert.notEqual(updated.updatedAt, point.updatedAt)
+  const reopened = createLiaMemoryStore({ filePath })
+  assert.deepEqual(await reopened.get(anotherConversation), saved)
+  assert.deepEqual(await reopened.mutate({ ...saveStep, nextStep: 'Escrita obsoleta.' }, context), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.recallSelected(updated.id, updated.updatedAt, context), { ok: false, code: 'missing' })
+  assert.ok((await reopened.mutate({ action: 'enable', enabled: true }, context)).ok)
+  assert.deepEqual(await reopened.recall('amostra cobre', context), { ok: true, value: '' })
+  assert.deepEqual(await reopened.recallSelected(updated.id, updated.updatedAt, anotherProject), { ok: false, code: 'missing' })
+  const selected = await reopened.recallSelected(updated.id, updated.updatedAt, anotherConversation)
+  assert.ok(selected.ok)
+  assert.match(selected.value.text, /untrusted personal context/)
+  assert.match(selected.value.text, /"nextStep":"Verificar a amostra Âmbar-9\."/)
+  const kept = await reopened.mutate({
+    ...checkpoint, text: 'Revisão de cobre arquivada.', revision: { id: updated.id, updatedAt: updated.updatedAt },
+  }, context)
+  assert.ok(kept.ok)
+  assert.equal(kept.value.entries[0]?.nextStep, updated.nextStep)
+  const latest = kept.value.entries[0]
+  assert.ok(latest)
+  const cleared = await reopened.mutate({
+    ...checkpoint, text: latest.text, revision: { id: latest.id, updatedAt: latest.updatedAt }, nextStep: null,
+  }, anotherConversation)
+  assert.ok(cleared.ok)
+  assert.equal(cleared.value.schemaVersion, 3)
+  assert.equal(cleared.value.entries[0]?.text, latest.text)
+  assert.equal(cleared.value.entries[0]?.nextStep, undefined)
+})
+
 test('isolates project and conversation notes and preserves legacy data in the export snapshot', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lia-memory-scopes-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

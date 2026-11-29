@@ -10,6 +10,7 @@ import { LIA_MEMORY_CLASSIFICATIONS, LIA_MEMORY_KINDS, LIA_MEMORY_LIMITS } from 
 const empty = (): LiaMemoryState => ({ schemaVersion: 1, enabled: false, entries: [] })
 const fail = (code: 'invalid' | 'unavailable' | 'limit' | 'missing'): LiaMemoryResult<never> => ({ ok: false, code })
 const queues = new Map<string, Promise<unknown>>()
+const maxDocumentBytes = 400_000
 
 export interface LiaSelectedMemory extends LiaMemoryRead {
   expiresAt?: number
@@ -67,7 +68,7 @@ function validScope(value: unknown): value is LiaMemoryScope {
 }
 
 function parseState(value: unknown): LiaMemoryState {
-  if (!object(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3)
+  if (!object(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4)
     || typeof value.enabled !== 'boolean' || !Array.isArray(value.entries) || value.entries.length > LIA_MEMORY_LIMITS.entries)
     throw new Error('invalid')
   const { schemaVersion } = value
@@ -79,14 +80,16 @@ function parseState(value: unknown): LiaMemoryState {
     const scope = entry.scope
     if (scope !== undefined && (schemaVersion === 1 || !validScope(scope)))
       throw new Error('invalid')
-    const { projectResume } = entry
+    const { projectResume, nextStep } = entry
     if (projectResume !== undefined) {
-      if (schemaVersion !== 3 || projectResume !== true || scope?.kind !== 'project' || points.has(scope.projectId))
+      if (schemaVersion < 3 || projectResume !== true || scope?.kind !== 'project' || points.has(scope.projectId))
         throw new Error('invalid')
       points.add(scope.projectId)
     }
+    if (nextStep !== undefined && (schemaVersion !== 4 || !projectResume || !validText(nextStep)))
+      throw new Error('invalid')
     return { id: entry.id, text: entry.text, updatedAt: entry.updatedAt, ...(metadata ? { metadata } : {}),
-      ...(scope ? { scope } : {}), ...(projectResume ? { projectResume } : {}) }
+      ...(scope ? { scope } : {}), ...(projectResume ? { projectResume } : {}), ...(nextStep === undefined ? {} : { nextStep }) }
   })
   if (new Set(entries.map(entry => entry.id)).size !== entries.length)
     throw new Error('invalid')
@@ -96,7 +99,7 @@ function parseState(value: unknown): LiaMemoryState {
 async function readDocument(path: string): Promise<LiaMemoryState | undefined> {
   try {
     const stat = await lstat(path)
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 400_000)
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxDocumentBytes)
       throw new Error('invalid')
     return parseState(JSON.parse(await readFile(path, 'utf8')))
   }
@@ -131,12 +134,16 @@ export function createLiaMemoryStore(params: { filePath: string }) {
     }
     catch { return fail('unavailable') }
   })
-  async function write(state: LiaMemoryState, publish = rename): Promise<void> {
+  async function write(state: LiaMemoryState, publish = rename): Promise<boolean> {
+    const document = JSON.stringify(state)
+    if (Buffer.byteLength(document) > maxDocumentBytes)
+      return false
     await mkdir(dirname(filePath), { recursive: true })
     const temp = `${filePath}.${randomUUID()}.tmp`
     try {
-      await writeFile(temp, JSON.stringify(state), { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      await writeFile(temp, document, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
       await publish(temp, filePath)
+      return true
     }
     finally {
       await unlink(temp).catch(() => {})
@@ -156,8 +163,7 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         if (!state)
           return { ok: true, value: false }
         // Publish the completed document only if the destination is still absent.
-        await write(state, link)
-        return { ok: true, value: true }
+        return await write(state, link) ? { ok: true, value: true } : fail('limit')
       }
       catch (error) {
         if (object(error) && error.code === 'EEXIST')
@@ -183,8 +189,12 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         }
         else if ((request.action === 'save' || request.action === 'save-project-resume') && validText(request.text)) {
           const isResume = request.action === 'save-project-resume'
+          const nextStep = isResume ? request.nextStep : undefined
           if (isResume && (scope !== undefined || !validId(context.projectId)
-            || !Object.keys(request).every(key => ['action', 'text', 'revision'].includes(key))))
+            || !Object.keys(request).every(key => ['action', 'text', 'revision', 'nextStep'].includes(key))
+            || (nextStep !== undefined && nextStep !== null && !validText(nextStep))))
+            return fail('invalid')
+          if (!isResume && Object.hasOwn(request, 'nextStep'))
             return fail('invalid')
           const id = isResume ? request.revision?.id : request.id
           if (id !== undefined && !validId(id))
@@ -219,6 +229,10 @@ export function createLiaMemoryStore(params: { filePath: string }) {
           }
           if (existing) {
             existing.text = request.text.trim()
+            if (nextStep === null)
+              delete existing.nextStep
+            else if (nextStep !== undefined)
+              existing.nextStep = nextStep.trim()
             // Preserve distinct revisions even when two edits share a clock tick.
             const revision = new Date(Math.max(Date.parse(now), Date.parse(existing.updatedAt) + 1))
             existing.updatedAt = Number.isFinite(revision.getTime()) ? revision.toISOString() : now
@@ -229,12 +243,11 @@ export function createLiaMemoryStore(params: { filePath: string }) {
             if (state.entries.length >= LIA_MEMORY_LIMITS.entries)
               return fail('limit')
             const entryScope: LiaMemoryScope | undefined = isResume ? { kind: 'project', projectId: context.projectId! } : scope
-            if (isResume)
-              state.schemaVersion = 3
-            else if (state.schemaVersion === 1 && entryScope && entryScope.kind !== 'global')
+            if (state.schemaVersion === 1 && entryScope && entryScope.kind !== 'global')
               state.schemaVersion = 2
             state.entries.push({ id: randomUUID(), text: request.text.trim(), updatedAt: now, ...(metadata ? { metadata } : {}),
-              ...(entryScope && entryScope.kind !== 'global' ? { scope: entryScope } : {}), ...(isResume ? { projectResume: true } : {}) })
+              ...(entryScope && entryScope.kind !== 'global' ? { scope: entryScope } : {}), ...(isResume ? { projectResume: true } : {}),
+              ...(typeof nextStep === 'string' ? { nextStep: nextStep.trim() } : {}) })
           }
         }
         else if (request.action === 'remove' && validId(request.id)) {
@@ -249,9 +262,15 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         else {
           return fail('invalid')
         }
-        if (state.schemaVersion === 3 && !state.entries.some(entry => entry.projectResume))
+        // An older reader must never silently drop the saved next step on write.
+        if (state.entries.some(entry => entry.nextStep !== undefined))
+          state.schemaVersion = 4
+        else if (state.entries.some(entry => entry.projectResume))
+          state.schemaVersion = 3
+        else if (state.schemaVersion >= 3)
           state.schemaVersion = 2
-        await write(state)
+        if (!await write(state))
+          return fail('limit')
         return { ok: true, value: { ...state, entries: state.entries.filter(entry => memoryInContext(entry, context)) } }
       }
       catch { return fail('unavailable') }

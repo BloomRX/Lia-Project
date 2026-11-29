@@ -31,6 +31,8 @@ const reviewForm = review.querySelector('form')
 const reviewTitle = document.querySelector('#note-review-title')
 const reviewHelp = document.querySelector('#note-review-help')
 const reviewNote = document.querySelector('#note-review-text')
+const reviewNextStep = document.querySelector('#note-review-next-step')
+const reviewNextStepFields = document.querySelector('#note-review-next-step-fields')
 const reviewLimit = document.querySelector('#note-review-limit')
 const reviewOriginal = document.querySelector('#note-review-original')
 const reviewOriginalLabel = reviewOriginal.querySelector('summary')
@@ -50,16 +52,18 @@ const editProjectResume = document.querySelector('#project-resume-edit')
 const reviewMemoryUse = document.querySelector('#resume-notes-enable')
 let noteReview
 
-function openNoteReview({ opener, source, text, projectResume = false, revision }) {
+function openNoteReview({ opener, source, text, projectResume = false, revision, nextStep }) {
   if (review.open || !conversationId)
     return
   noteReview = { conversationId, opener, projectResume, revision }
   reviewTitle.textContent = t(projectResume ? 'Ponto de retomada do projeto' : 'Criar nota da conversa')
   reviewHelp.textContent = t(projectResume
-    ? 'Registre onde parou e o próximo passo. O ponto fica neste perfil e você escolhe quando usá-lo no chat.'
+    ? 'Registre onde você parou. Deixe o próximo passo em branco para removê-lo.'
     : 'Revise o texto e escolha onde a nota pode ser usada. Ela fica neste perfil.')
   reviewSave.textContent = t(projectResume ? 'Guardar ponto de retomada' : 'Salvar nota')
   reviewNote.value = text
+  reviewNextStepFields.hidden = !projectResume
+  reviewNextStep.value = nextStep ?? ''
   reviewOriginal.hidden = !source
   reviewOriginalLabel.textContent = t(projectResume ? 'Ver último pedido salvo' : 'Ver mensagem de origem')
   reviewOriginal.open = false
@@ -91,7 +95,7 @@ async function reviewProjectResume(opener) {
       ? history.turns.findLast(turn => turn.user && turn.assistant)?.user
       : undefined
     const revision = point ? { id: point.id, updatedAt: point.updatedAt } : undefined
-    openNoteReview({ opener, projectResume: true, revision, text: point?.text ?? '', source: origin })
+    openNoteReview({ opener, projectResume: true, revision, text: point?.text ?? '', source: origin, nextStep: point?.nextStep })
   }
   finally {
     editProjectResume.disabled = false
@@ -110,6 +114,7 @@ review.addEventListener('close', () => {
   const opener = noteReview?.opener
   noteReview = undefined
   reviewNote.value = ''
+  reviewNextStep.value = ''
   reviewSource.textContent = ''
   if (opener?.isConnected && !opener.disabled)
     opener.focus()
@@ -133,18 +138,22 @@ reviewForm.addEventListener('submit', async (event) => {
     return
   }
   const { projectResume, revision } = noteReview
-  const request = projectResume ? { action: 'save-project-resume', text, revision } : { action: 'save', text }
+  const request = projectResume
+    ? { action: 'save-project-resume', text, revision, nextStep: reviewNextStep.value.trim() || null }
+    : { action: 'save', text }
   const kind = projectResume ? undefined : reviewScope.value
   reviewSave.disabled = true
   reviewCancel.disabled = true
   reviewScope.disabled = true
   reviewNote.readOnly = true
+  reviewNextStep.readOnly = true
   reviewStatus.textContent = t('Aguarde…')
   const saved = await run(() => memory.mutate(request, kind, expected))
   reviewSave.disabled = false
   reviewCancel.disabled = false
   reviewScope.disabled = false
   reviewNote.readOnly = false
+  reviewNextStep.readOnly = false
   if (saved) {
     review.close()
     chatStatus.textContent = t(projectResume ? 'Ponto de retomada guardado.' : 'Nota salva.')
@@ -235,10 +244,24 @@ function expired(entry) {
   return Boolean(entry.metadata?.expiresAt && Date.parse(entry.metadata.expiresAt) <= Date.now())
 }
 
+function appendNextStep(container, entry) {
+  if (entry.nextStep === undefined)
+    return
+  const step = document.createElement('p')
+  step.className = 'project-next-step'
+  const label = document.createElement('strong')
+  label.textContent = t('Próximo passo guardado')
+  const value = document.createElement('span')
+  value.textContent = entry.nextStep
+  step.append(label, document.createElement('br'), value)
+  container.append(step)
+}
+
 function useEntry(entry) {
   if (!current?.enabled || expired(entry))
     return false
-  showSelection({ text: entry.text, reference: { id: entry.id, updatedAt: entry.updatedAt, conversationId } })
+  const text = entry.nextStep === undefined ? entry.text : entry.text + ' · ' + t('Próximo passo') + ' — ' + entry.nextStep
+  showSelection({ text, reference: { id: entry.id, updatedAt: entry.updatedAt, conversationId } })
   message.focus()
   return true
 }
@@ -285,6 +308,7 @@ function renderResume(state) {
     })
     item.append(text, label)
     if (entry.projectResume) {
+      appendNextStep(item, entry)
       const actions = document.createElement('div')
       actions.id = 'project-resume-buttons'
       const suggest = document.createElement('button')
@@ -295,8 +319,18 @@ function renderResume(state) {
         if (!event.isTrusted)
           return
         const context = contextRevision
-        void openProjectSuggestion(entry, conversationId, suggest, () => context === contextRevision
-          && current?.enabled && current.entries.some(note => note.id === entry.id && note.updatedAt === entry.updatedAt))
+        const expected = conversationId
+        const isCurrent = () => context === contextRevision && current?.enabled
+          && current.entries.some(note => note.id === entry.id && note.updatedAt === entry.updatedAt)
+        const saveStep = async (nextStep) => {
+          const request = { action: 'save-project-resume', text: entry.text, nextStep,
+            revision: { id: entry.id, updatedAt: entry.updatedAt } }
+          const saved = await run(() => memory.mutate(request, undefined, expected))
+          if (saved)
+            chatStatus.textContent = t('Próximo passo guardado neste projeto.')
+          return saved
+        }
+        void openProjectSuggestion({ entry, conversationId: expected, opener: suggest, isCurrent, saveStep, savedFocus: resumeHeading })
       })
       actions.append(use, suggest)
       item.append(actions)
@@ -377,6 +411,7 @@ function render(state) {
       note.focus()
     })
     row.append(text, ' · ', label, ' ', use, ' ', edit, ' ', remove)
+    appendNextStep(row, entry)
     entries.append(row)
   }
 }
