@@ -526,6 +526,115 @@ try {
   assert.deepEqual(scopedSnapshot.entries.map(entry => entry.scope?.kind ?? 'global'), ['global', 'project', 'conversation', 'project'])
   assert.notEqual(scopedSnapshot.entries[1].scope.projectId, scopedSnapshot.entries[3].scope.projectId)
   await page.screenshot({ path: join(root, 'memory-scopes.png'), fullPage: true })
+
+  const savedDraft = 'Rascunho privado da conversa Alfa.\nRever a lista de observações.'
+  const composer = () => page.getByLabel('Mensagem', { exact: true })
+  const draftButton = name => page.getByRole('button', { name, exact: true })
+  const currentDraftId = await selector.inputValue()
+  assert.equal(currentDraftId, firstAlfa)
+  assert.equal(await page.getByLabel('Guardar histórico', { exact: true }).isChecked(), false)
+  assert.equal(await draftButton('Guardar rascunho').isDisabled(), true)
+  await composer().fill(savedDraft)
+  await draftButton('Guardar rascunho').click()
+  await page.getByText('Rascunho guardado neste dispositivo.', { exact: true }).waitFor()
+  const beforeDraftRequests = requests.length
+  await composer().fill('Texto que ficou somente na tela.')
+  await app.close()
+  app = await launch()
+  page = await app.firstWindow()
+  page.setDefaultTimeout(10_000)
+  await draftButton('Retomar rascunho').waitFor()
+  assert.equal(await composer().inputValue(), '')
+  const confirmDraftAction = async (name, accepted, prompt) => {
+    const confirmation = page.waitForEvent('dialog').then(async (dialog) => {
+      const question = dialog.message()
+      await (accepted ? dialog.accept() : dialog.dismiss())
+      assert.equal(question, prompt)
+    })
+    await Promise.all([confirmation, draftButton(name).click()])
+  }
+  await composer().fill('Texto em edição.')
+  await confirmDraftAction('Retomar rascunho', false, 'Substituir o texto da mensagem pelo rascunho guardado?')
+  assert.equal(await composer().inputValue(), 'Texto em edição.')
+  await confirmDraftAction('Retomar rascunho', true, 'Substituir o texto da mensagem pelo rascunho guardado?')
+  await page.getByText('Rascunho retomado. Revise antes de enviar.', { exact: true }).waitFor()
+  assert.equal(await composer().inputValue(), savedDraft)
+  assert.equal(await composer().evaluate(element => element === document.activeElement), true)
+  const revisedDraft = savedDraft + '\nConfirmar o prazo.'
+  await composer().fill(revisedDraft)
+  await confirmDraftAction('Guardar rascunho', true, 'Substituir o rascunho guardado desta conversa?')
+  await page.getByText('Rascunho guardado neste dispositivo.', { exact: true }).waitFor()
+  assert.equal(requests.length, beforeDraftRequests)
+  await mkdir(join(root, 'captures'))
+  await page.screenshot({ path: join(root, 'captures', 'rascunho-guardado.png') })
+
+  await submit(page, 'Uma pergunta separada na conversa Alfa.', requests.length + 1)
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Rascunho privado da conversa Alfa/)
+  await openHistory(page)
+  selector = page.getByLabel('Conversa ativa')
+  const otherProject = await selector.locator('option').filter({ hasText: /^Beta ·/ }).getAttribute('value')
+  page.once('dialog', dialog => dialog.accept())
+  await selector.selectOption(otherProject)
+  await page.waitForFunction(id => document.querySelector('#conversation').value === id, otherProject)
+  await draftButton('Retomar rascunho').waitFor({ state: 'hidden' })
+  assert.equal(await composer().inputValue(), '')
+  const isolated = await page.evaluate(async (id) => {
+    const { activeId } = await window.liaStageChat.history()
+    return {
+      draft: await window.liaStageChat.readDraft(id),
+      overwrite: await window.liaStageChat.updateDraft(id, 'invasive edit'),
+      invalid: await window.liaStageChat.updateDraft(activeId, 'x'.repeat(8001)),
+    }
+  }, firstAlfa)
+  assert.deepEqual(isolated, { draft: undefined, overwrite: false, invalid: undefined })
+  await submit(page, 'Uma pergunta sem o rascunho.', requests.length + 1)
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Rascunho privado da conversa Alfa/)
+  page.once('dialog', dialog => dialog.accept())
+  await selector.selectOption(firstAlfa)
+  await draftButton('Retomar rascunho').click()
+  await page.getByText('Rascunho retomado. Revise antes de enviar.', { exact: true }).waitFor()
+  assert.equal(await composer().inputValue(), revisedDraft)
+  await confirmDraftAction('Apagar rascunho', false, 'Apagar o rascunho guardado desta conversa?')
+  assert.equal(await draftButton('Retomar rascunho').isVisible(), true)
+  await confirmDraftAction('Apagar rascunho', true, 'Apagar o rascunho guardado desta conversa?')
+  await page.getByText('Rascunho apagado.', { exact: true }).waitFor()
+  assert.equal(await composer().inputValue(), revisedDraft)
+  assert.equal(requests.length, beforeDraftRequests + 2)
+  await app.close()
+  const configPath = join(root, 'lia-product.json')
+  const config = JSON.parse(await readFile(configPath, 'utf8'))
+  config.preferences = { ...config.preferences, language: 'en-US' }
+  await writeFile(configPath, JSON.stringify(config))
+  app = await launch()
+  page = await app.firstWindow()
+  page.setDefaultTimeout(10_000)
+  await page.getByLabel('Message', { exact: true }).waitFor()
+  await page.waitForFunction(id => document.querySelector('#conversation').value === id, firstAlfa)
+  assert.equal(await draftButton('Restore draft').count(), 0)
+  await page.getByLabel('Message', { exact: true }).fill('A draft in the English interface.')
+  await draftButton('Save draft').click()
+  await page.getByText('Draft saved on this device.', { exact: true }).waitFor()
+  await draftButton('Restore draft').waitFor()
+  await draftButton('Delete draft').waitFor()
+  assert.equal(requests.length, beforeDraftRequests + 2)
+
+  // Hold the cleanup's final quit so the live renderer can attempt one late write.
+  const lateDraft = 'A late write during shutdown.'
+  await app.evaluate(({ app }) => {
+    globalThis.quitBeforeDraftProbe = app.quit.bind(app)
+    app.quit = () => {}
+    globalThis.quitBeforeDraftProbe()
+  })
+  try {
+    assert.equal(await page.evaluate(({ id, text }) => window.liaStageChat.updateDraft(id, text),
+      { id: firstAlfa, text: lateDraft }), undefined)
+  }
+  finally {
+    await app.evaluate(({ app }) => { app.quit = globalThis.quitBeforeDraftProbe })
+  }
+  const onDisk = await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8')
+  assert.doesNotMatch(onDisk, /A late write during shutdown/)
+
   const report = { service: 'synthetic local HTTP', optIn: true, reopened: true, resumed: true, legacyTextImported: true, cancellationPreservedHistory: true, cleared: true, clearDisabledWhenEmpty: true, rateLimitSanitized: true, refusedImageWithoutVision: true, conversationsIsolated: true, selectionRestored: true, deletionConfirmed: true, builtInPersonaInRequest: true, importedPersonaInRequest: true, importedPersonaRestored: true, personaContextIsolated: true, kokoroSelectedByLauncher: Boolean(kokoroVoice), kokoroVoice: kokoroVoice ?? (withVoice ? 'default' : null), localKokoroMutedPlayback: withVoice ? 'cancelled, retried, played and stopped' : null, autoPlay: withVoice ? 'opt-in, persisted, played, opted out' : null, customizedTraitsPersisted: true }
   report.designFoundation = { colorsApplied: true, keyboardFocusVisible: true }
   report.simulatedExpression = { successfulReply: true, localMutedPlayback: withVoice ? true : null }
@@ -538,6 +647,9 @@ try {
   report.memoryLifecycle = { reopened: true, lexicalRecall: true, expiredExcluded: true, edited: true, exported: true, deletionExcluded: true, dialogResponse: 'injected' }
   report.memoryClear = { dialogResponse: 'injected', cancelPreservedNote: true, clearPreservedConversation: true, focusRestored: true }
   report.hubCatalog = { source: withPublishedHub ? 'published Hub index' : 'synthetic index', listed: listedHubCapabilities, filtered: true, inspected: true }
+  report.savedDraft = { optInPerSave: true, historyOff: true, restarted: true, isolated: true, invalidRejected: true,
+    notSent: true, replacementConfirmed: true, deletionConfirmed: true, focusedComposer: true, lateWriteRejected: true,
+    locales: ['pt-BR', 'en-US'] }
   assert.ok(!JSON.stringify(requests).includes('fixture-only-private-prose'))
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))

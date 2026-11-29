@@ -21,6 +21,7 @@ import { startLiaRuntimeService } from '../../../core/src/runtime/index.ts'
 import { createTransportRepository } from '../../../core/src/transports/repository.ts'
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
+import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceReadPackagedAvatar, stagePresenceReplace } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
@@ -33,7 +34,7 @@ import { createStageHubSkill } from './stage-hub-skill.ts'
 import { createStageChat } from './stage-chat.ts'
 import { createStageImageCopy } from './stage-image-copy.ts'
 import { createStageMarkdown } from './stage-markdown.ts'
-import { createStageHistory } from './stage-history.ts'
+import { createStageHistory, isStageDraftText } from './stage-history.ts'
 import { createStageHost } from './stage-host.ts'
 import { createStagePersona, defaultTraits, readPackagedAvatar } from './stage-persona.ts'
 import { createStageRemoteSpeech } from './stage-remote-speech.ts'
@@ -160,6 +161,7 @@ async function main(): Promise<void> {
   let recording: AbortController | undefined
   let recordingSettled: Promise<void> | undefined
   let updatingHistory = false
+  let writingDraft: Promise<boolean> | undefined
   let lastAnswer: { text: string, localVoiceOnly?: true } | undefined
   let speechRevision = 0
   let interruptedSpeech: Promise<void> | undefined
@@ -495,6 +497,27 @@ async function main(): Promise<void> {
       return undefined
     return history.get().catch(() => undefined)
   })
+  ipcMain.handle(stageHistoryDraft, async (event, id: unknown, input: unknown) => {
+    if (closingStage || !authorized(event) || updatingHistory || active || typeof id !== 'string' || id.length > 36
+      || (input !== undefined && input !== null && !isStageDraftText(input)))
+      return undefined
+    updatingHistory = true
+    try {
+      if (input === undefined) {
+        const draft = await history.readDraft(id)
+        return !closingStage && authorized(event) ? draft : undefined
+      }
+      writingDraft = history.updateDraft(id, input)
+      return await writingDraft
+    }
+    catch {
+      return undefined
+    }
+    finally {
+      writingDraft = undefined
+      updatingHistory = false
+    }
+  })
   ipcMain.handle(stageHistoryRemoveMessage, async (event, id: unknown, revision: unknown, index: unknown, side: unknown) => {
     const owner = window
     if (!owner || !authorized(event) || updatingHistory || active
@@ -827,7 +850,7 @@ async function main(): Promise<void> {
     closingStage = true
     cleanup ??= (async () => {
       const hubCancellation = waitForHubCancellation(cancelOperations())
-      await Promise.allSettled([runtimeService?.stop(), voice.stop(), hubCancellation])
+      await Promise.allSettled([runtimeService?.stop(), voice.stop(), hubCancellation, writingDraft])
       cleaned = true
       app.quit()
     })()
