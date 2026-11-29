@@ -1,4 +1,4 @@
-import type { LiaMemoryContext, LiaMemoryEntry, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryRead, LiaMemoryResult, LiaMemoryScope, LiaMemoryState } from './contracts.ts'
+import type { LiaMemoryContext, LiaMemoryEntry, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryRead, LiaMemoryResult, LiaMemoryScope, LiaMemoryState, LiaProjectSearchRecord } from './contracts.ts'
 
 import { randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -6,6 +6,7 @@ import { dirname } from 'node:path'
 
 import { buildMemoryContext, formatMemoryContext, memoryInContext, memoryIsCurrent } from './context.ts'
 import { LIA_MEMORY_CLASSIFICATIONS, LIA_MEMORY_KINDS, LIA_MEMORY_LIMITS } from './contracts.ts'
+import { markdownLimits } from './markdown.ts'
 
 const empty = (): LiaMemoryState => ({ schemaVersion: 1, enabled: false, entries: [] })
 const fail = (code: 'invalid' | 'unavailable' | 'limit' | 'missing'): LiaMemoryResult<never> => ({ ok: false, code })
@@ -40,6 +41,13 @@ function canonicalInstant(value: unknown): value is string {
     && new Date(value).toISOString() === value
 }
 
+function validSearchRecord(value: unknown): value is LiaProjectSearchRecord {
+  return object(value) && Object.keys(value).length === 4 && canonicalInstant(value.at)
+    && validText(value.query) && value.query.length <= markdownLimits.query
+    && typeof value.hits === 'number' && Number.isInteger(value.hits) && value.hits >= 0 && value.hits <= markdownLimits.results
+    && typeof value.limited === 'boolean'
+}
+
 function validMetadataInput(value: unknown): value is LiaMemoryMetadataInput {
   return object(value) && LIA_MEMORY_KINDS.some(kind => kind === value.kind)
     && LIA_MEMORY_CLASSIFICATIONS.some(classification => classification === value.classification)
@@ -68,7 +76,7 @@ function validScope(value: unknown): value is LiaMemoryScope {
 }
 
 function parseState(value: unknown): LiaMemoryState {
-  if (!object(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4)
+  if (!object(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4 && value.schemaVersion !== 5)
     || typeof value.enabled !== 'boolean' || !Array.isArray(value.entries) || value.entries.length > LIA_MEMORY_LIMITS.entries)
     throw new Error('invalid')
   const { schemaVersion } = value
@@ -80,16 +88,19 @@ function parseState(value: unknown): LiaMemoryState {
     const scope = entry.scope
     if (scope !== undefined && (schemaVersion === 1 || !validScope(scope)))
       throw new Error('invalid')
-    const { projectResume, nextStep } = entry
+    const { projectResume, nextStep, lastSearch } = entry
     if (projectResume !== undefined) {
       if (schemaVersion < 3 || projectResume !== true || scope?.kind !== 'project' || points.has(scope.projectId))
         throw new Error('invalid')
       points.add(scope.projectId)
     }
-    if (nextStep !== undefined && (schemaVersion !== 4 || !projectResume || !validText(nextStep)))
+    if (nextStep !== undefined && (schemaVersion < 4 || !projectResume || !validText(nextStep)))
+      throw new Error('invalid')
+    if (lastSearch !== undefined && (schemaVersion !== 5 || nextStep === undefined || !validSearchRecord(lastSearch)))
       throw new Error('invalid')
     return { id: entry.id, text: entry.text, updatedAt: entry.updatedAt, ...(metadata ? { metadata } : {}),
-      ...(scope ? { scope } : {}), ...(projectResume ? { projectResume } : {}), ...(nextStep === undefined ? {} : { nextStep }) }
+      ...(scope ? { scope } : {}), ...(projectResume ? { projectResume } : {}), ...(nextStep === undefined ? {} : { nextStep }),
+      ...(lastSearch === undefined ? {} : { lastSearch }) }
   })
   if (new Set(entries.map(entry => entry.id)).size !== entries.length)
     throw new Error('invalid')
@@ -194,7 +205,7 @@ export function createLiaMemoryStore(params: { filePath: string }) {
             || !Object.keys(request).every(key => ['action', 'text', 'revision', 'nextStep'].includes(key))
             || (nextStep !== undefined && nextStep !== null && !validText(nextStep))))
             return fail('invalid')
-          if (!isResume && Object.hasOwn(request, 'nextStep'))
+          if (!isResume && (Object.hasOwn(request, 'nextStep') || Object.hasOwn(request, 'lastSearch')))
             return fail('invalid')
           const id = isResume ? request.revision?.id : request.id
           if (id !== undefined && !validId(id))
@@ -229,6 +240,8 @@ export function createLiaMemoryStore(params: { filePath: string }) {
           }
           if (existing) {
             existing.text = request.text.trim()
+            if (nextStep !== undefined && nextStep?.trim() !== existing.nextStep)
+              delete existing.lastSearch
             if (nextStep === null)
               delete existing.nextStep
             else if (nextStep !== undefined)
@@ -262,8 +275,10 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         else {
           return fail('invalid')
         }
-        // An older reader must never silently drop the saved next step on write.
-        if (state.entries.some(entry => entry.nextStep !== undefined))
+        // Older readers must never silently drop a saved project field on write.
+        if (state.entries.some(entry => entry.lastSearch))
+          state.schemaVersion = 5
+        else if (state.entries.some(entry => entry.nextStep !== undefined))
           state.schemaVersion = 4
         else if (state.entries.some(entry => entry.projectResume))
           state.schemaVersion = 3
@@ -272,6 +287,27 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         if (!await write(state))
           return fail('limit')
         return { ok: true, value: { ...state, entries: state.entries.filter(entry => memoryInContext(entry, context)) } }
+      }
+      catch { return fail('unavailable') }
+    }),
+    recordProjectSearch: (reference: { id: string, updatedAt: string }, record: LiaProjectSearchRecord, context: LiaMemoryContext,
+      signal: AbortSignal): Promise<LiaMemoryResult<LiaProjectSearchRecord>> => serial(async () => {
+      if (!validSearchRecord(record) || !validId(context.projectId))
+        return fail('invalid')
+      try {
+        signal.throwIfAborted()
+        const state = await read()
+        const point = state.entries.find(entry => entry.projectResume && entry.nextStep && entry.id === reference.id
+          && entry.updatedAt === reference.updatedAt && memoryInContext(entry, context) && memoryIsCurrent(entry, Date.now()))
+        if (!point)
+          return fail('missing')
+        point.lastSearch = record
+        state.schemaVersion = 5
+        const saved = await write(state, async (temp, target) => {
+          signal.throwIfAborted()
+          await rename(temp, target)
+        })
+        return saved ? { ok: true, value: record } : fail('limit')
       }
       catch { return fail('unavailable') }
     }),

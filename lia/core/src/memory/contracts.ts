@@ -20,7 +20,17 @@ export type LiaMemoryScope
     | { kind: 'project', projectId: string }
     | { kind: 'conversation', conversationId: string, projectId?: string }
 export type LiaMemoryContext = { projectId?: string, conversationId?: string }
-export interface LiaMemoryEntry { id: string, text: string, updatedAt: string, metadata?: LiaMemoryMetadata, scope?: LiaMemoryScope, projectResume?: true, nextStep?: string }
+export interface LiaProjectSearchRecord { at: string, query: string, hits: number, limited: boolean }
+export interface LiaMemoryEntry {
+  id: string
+  text: string
+  updatedAt: string
+  metadata?: LiaMemoryMetadata
+  scope?: LiaMemoryScope
+  projectResume?: true
+  nextStep?: string
+  lastSearch?: LiaProjectSearchRecord
+}
 export interface LiaMemoryReference {
   kind: 'note' | 'project-resume'
   id: string
@@ -31,7 +41,7 @@ export interface LiaMemoryRead {
   text: string
   references: LiaMemoryReference[]
 }
-export interface LiaMemoryState { schemaVersion: 1 | 2 | 3 | 4, enabled: boolean, entries: LiaMemoryEntry[] }
+export interface LiaMemoryState { schemaVersion: 1 | 2 | 3 | 4 | 5, enabled: boolean, entries: LiaMemoryEntry[] }
 export type LiaMemoryResult<T = LiaMemoryState> = { ok: true, value: T } | { ok: false, code: 'invalid' | 'unavailable' | 'limit' | 'missing' }
 export type LiaMemoryMutation
   = | { action: 'enable', enabled: boolean }

@@ -25,7 +25,7 @@ import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat } from '../shared/chat-ipc.ts'
-import { stageProjectCancelSuggestion, stageProjectSuggest } from '../shared/chat-ipc.ts'
+import { stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
@@ -33,9 +33,9 @@ import { stageLocale, stageText } from '../shared/locale.ts'
 import { createStageHubContextReader, isStageHubContextMember, stageHubContextMaxBytes } from './stage-hub-context.ts'
 import { createStageHubRequestStore } from './stage-hub-request.ts'
 import { createStageHubSkill } from './stage-hub-skill.ts'
-import { createStageChat } from './stage-chat.ts'
+import { createStageChat, readMemorySelection } from './stage-chat.ts'
 import { createStageImageCopy } from './stage-image-copy.ts'
-import { createStageMarkdown, readMarkdownCommand } from './stage-markdown.ts'
+import { createStageMarkdown, readMarkdownCommand, validMarkdownQuery } from './stage-markdown.ts'
 import { createStageHistory, isStageDraftText } from './stage-history.ts'
 import { createStageHost } from './stage-host.ts'
 import { createStagePersona, defaultTraits, readPackagedAvatar } from './stage-persona.ts'
@@ -139,11 +139,13 @@ async function main(): Promise<void> {
   const history = createStageHistory(join(app.getPath('userData'), 'lia-chat-history.json'))
   const markdown = createStageMarkdown(join(app.getPath('userData'), 'lia-markdown-sources.json'))
   let markdownSearch: AbortController | undefined
+  let projectSearch: AbortController | undefined
   let markdownReview: AbortController | undefined
   let markdownContextRevision = 0
   const clearMarkdownContext = () => {
     markdownContextRevision++
     markdownSearch?.abort()
+    projectSearch?.abort()
     markdownReview?.abort()
     markdown.clearTurn()
   }
@@ -384,6 +386,8 @@ async function main(): Promise<void> {
   ipcMain.handle(stageMarkdown, async (event, action: unknown, query: unknown, expectedConversation: unknown) => {
     if (closingStage || !authorized(event))
       return { status: 'unavailable' }
+    if (projectSearch && action !== 'status')
+      return { status: 'busy' }
     const owner = window
     const revision = markdownContextRevision
     const context = await history.memoryContext().catch(() => undefined)
@@ -466,6 +470,83 @@ async function main(): Promise<void> {
     return result && await stillActive() ? result : { status: 'cancelled' }
   })
 
+  ipcMain.handle(stageProjectSearchNotes, async (event, input: unknown, rawQuery: unknown, ...extra: unknown[]) => {
+    const owner = window
+    if (!owner || closingStage || !authorized(event))
+      return { status: 'unavailable' }
+    const selection = readMemorySelection(input)
+    if (extra.length || !selection || !validMarkdownQuery(rawQuery) || /\p{Cc}/u.test(rawQuery))
+      return { status: 'invalid' }
+    if (projectSearch || markdownSearch || markdownReview || active || updatingHistory || confirmingMemoryClear)
+      return { status: 'busy' }
+    const controller = new AbortController()
+    projectSearch = controller
+    const revision = markdownContextRevision
+    const query = rawQuery.trim()
+    try {
+      const context = await history.memoryContext()
+      const { projectId, conversationId } = context
+      if (!projectId || conversationId !== selection.conversationId)
+        return { status: 'changed' }
+      const stillCurrent = async () => {
+        const latest = await history.memoryContext()
+        return revision === markdownContextRevision && !closingStage && Boolean(authorized(event))
+          && latest.projectId === projectId && latest.conversationId === conversationId
+      }
+      const stillActive = async () => await stillCurrent() && !controller.signal.aborted
+      const readPoint = async () => {
+        const result = await memory.get(context)
+        return result.ok && result.value.entries.find(entry => entry.projectResume && entry.nextStep
+          && entry.id === selection.id && entry.updatedAt === selection.updatedAt
+          && (!entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > Date.now()))
+      }
+      const point = await readPoint()
+      if (!point || !await stillActive())
+        return { status: 'changed' }
+      let changed = false
+      const result = await markdown.search(projectId, query, controller.signal, conversationId, async (root) => {
+        const locale = await readLocale()
+        if (!await stillActive())
+          return false
+        const { response } = await dialog.showMessageBox(owner, {
+          type: 'question', title: 'Lia',
+          message: stageText(locale, 'Buscar nas notas para este próximo passo?'),
+          detail: [stageText(locale, 'Consultar somente a pasta conectada e guardar no projeto o termo, a data e a contagem.'),
+            root.path, query].join('\n\n'),
+          buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Buscar e registrar')],
+          defaultId: 0, cancelId: 0, noLink: true, signal: controller.signal,
+        })
+        if (response !== 1 || !await stillActive())
+          return false
+        changed = !await readPoint()
+        return !changed && await stillActive()
+      })
+      if (changed)
+        return { status: 'changed' }
+      if (result.status !== 'ready')
+        return result
+      if (!await stillActive() || updatingHistory)
+        return { status: 'cancelled' }
+      updatingHistory = true
+      try {
+        const record = { query, at: new Date().toISOString(), hits: result.hits.length, limited: result.limited }
+        const saved = await memory.recordProjectSearch(selection, record, context, controller.signal)
+        if (!await stillCurrent() || (!saved.ok && controller.signal.aborted))
+          return { status: 'cancelled' }
+        if (!saved.ok && saved.code === 'missing')
+          return { status: 'changed' }
+        return { ...result, recorded: saved.ok }
+      }
+      finally { updatingHistory = false }
+    }
+    catch { return { status: controller.signal.aborted ? 'cancelled' : 'unavailable' } }
+    finally { projectSearch = undefined }
+  })
+  ipcMain.handle(stageProjectCancelSearch, (event) => {
+    if (authorized(event))
+      projectSearch?.abort()
+  })
+
   ipcMain.handle(stageMemoryGet, async (event, expectedConversation: unknown) => {
     if (!authorized(event))
       return { ok: false, code: 'invalid' }
@@ -530,6 +611,8 @@ async function main(): Promise<void> {
         }
         else if (kind !== undefined)
           return { ok: false, code: 'invalid' }
+        if (request?.action === 'save-project-resume' || request?.action === 'remove')
+          projectSearch?.abort()
         projectSuggestion?.abort()
         return await memory.mutate(request, context, scope)
       }
@@ -551,6 +634,7 @@ async function main(): Promise<void> {
       if (response !== 1 || !authorized(event))
         return { ok: false, code: 'cancelled' }
       projectSuggestion?.abort()
+      projectSearch?.abort()
       return active ? { ok: false, code: 'unavailable' } : await memory.mutate({ action: 'clear', confirmed: true })
     }
     catch {

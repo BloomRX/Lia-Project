@@ -54,6 +54,38 @@ metadados da busca.
 
 Confira o [gate Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
 
+## Buscar notas para o próximo passo
+
+Ao retomar um projeto com próximo passo guardado, **Buscar notas para
+este passo** abre a busca de Memória. Escreva o termo, escolha **Revisar
+busca** e confira a pasta e o termo na confirmação nativa. **Buscar e
+registrar** autoriza a consulta de leitura e guarda a data, o termo, a
+contagem e a indicação de resultado parcial. O registro substitui o da
+última busca deste passo. A consulta usa apenas a pasta já conectada ao
+projeto e não depende de IA, do histórico ou da preferência de enviar
+notas ao modelo.
+
+O ponto reapresenta o registro em **Última busca nas notas** após
+reiniciar. Caminhos, hashes e trechos continuam restritos aos resultados
+da consulta em sessão. Para usar um trecho com IA, faça a revisão
+separada desse trecho. **Cancelar busca** interrompe a leitura pendente.
+Se a gravação atômica já tiver sido publicada, a interface reconhece o
+resultado guardado. Alterar ou remover o próximo passo descarta o
+registro correspondente.
+
+A Memória usa o formato v5 enquanto houver registros de busca e mantém
+a leitura dos formatos v1 a v4. Para voltar ao v4, exporte ou copie os
+passos e registros que deseja reter. Edite os passos que tenham busca
+registrada para descartar esses registros antes de usar a versão antiga.
+
+O gate Windows executou a busca no Electron com notas sintéticas em
+arquivos reais. Com as respostas ao diálogo injetadas, confirmou a
+opção padrão de cancelamento, zero leituras do arquivo ao recusar, troca
+de projeto durante a confirmação, cancelamento tardio depois de iniciar
+a gravação, persistência após reabrir, rascunho preservado e zero
+requisições ao modelo para essa ação. Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-busca-supervisionada`.
+
 ## Usar um trecho em uma mensagem
 
 No resultado, **Revisar trecho** abre uma confirmação do Main com caminho

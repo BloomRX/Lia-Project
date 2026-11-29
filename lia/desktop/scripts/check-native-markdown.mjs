@@ -79,7 +79,7 @@ try {
   const status = () => page.locator('#markdown-status')
   const search = async () => {
     await page.getByLabel('Buscar nas notas Markdown').fill('Farol')
-    await page.getByRole('button', { name: 'Buscar notas' }).click()
+    await page.getByRole('button', { name: 'Buscar notas', exact: true }).click()
   }
   await openMemory()
   assert.equal(await choose().isDisabled(), true)
@@ -268,11 +268,177 @@ try {
   await status().getByText('Nenhuma pasta conectada.').waitFor()
   await page.getByLabel('Conversa ativa').selectOption(first)
   await status().getByText(notes, { exact: true }).waitFor()
+  const pointPanel = () => page.locator('#resume-notes')
+  const searchStep = () => pointPanel().getByRole('button', { name: 'Buscar notas para este passo', exact: true })
+  const step = 'Conferir a observação sobre o Farol nas notas.'
+  const checkpoint = 'Relatório de observação iniciado.'
+  const memoryFile = join(profile, 'lia-memory.json')
+  await pointPanel().locator('summary').click()
+  await pointPanel().getByRole('button', { name: 'Criar ponto de retomada', exact: true }).click()
+  await page.getByLabel('Texto da nota', { exact: true }).fill(checkpoint)
+  await page.getByLabel('Próximo passo', { exact: true }).fill(step)
+  await page.getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
+  await pointPanel().getByText(step, { exact: true }).waitFor()
+  const initialPoint = await readFile(memoryFile, 'utf8')
+  const ref = await page.evaluate(async (conversationId) => {
+    const { value } = await window.liaStageMemory.get(conversationId)
+    const { id, updatedAt } = value.entries.find(entry => entry.projectResume)
+    return { id, updatedAt, conversationId }
+  }, first)
+  await app.evaluate(({ dialog }, { rootPath, noteFile, recordFile }) => {
+    const fs = process.getBuiltinModule('node:fs/promises')
+    const sync = process.getBuiltinModule('node:module').syncBuiltinESMExports
+    const { open, rename } = fs
+    const original = dialog.showMessageBox
+    globalThis.projectSearchGate = { reads: 0, prompts: 0, response: 0 }
+    fs.open = (path, ...args) => {
+      if (path === noteFile)
+        globalThis.projectSearchGate.reads++
+      return open(path, ...args)
+    }
+    const publishReached = Promise.withResolvers()
+    const publishRelease = Promise.withResolvers()
+    fs.rename = async (path, target, ...args) => {
+      if (target === recordFile && globalThis.projectSearchGate.holdPublish) {
+        publishReached.resolve()
+        await publishRelease.promise
+      }
+      return rename(path, target, ...args)
+    }
+    sync()
+    dialog.showMessageBox = async (owner, options) => {
+      const gate = globalThis.projectSearchGate
+      if (options.message !== 'Buscar nas notas para este próximo passo?')
+        return original(owner, options)
+      if (!owner || !options.signal || options.defaultId !== 0 || options.cancelId !== 0
+        || !options.detail.includes(rootPath + '\n\nFarol') || options.buttons.join() !== 'Cancelar,Buscar e registrar')
+        throw new Error('Unexpected project search authorization contract')
+      gate.prompts++
+      gate.signal = options.signal
+      if (gate.hold)
+        await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }))
+      return { response: gate.response }
+    }
+    globalThis.projectSearchGate.finish = () => {
+      fs.open = open
+      fs.rename = rename
+      sync()
+      dialog.showMessageBox = original
+    }
+    globalThis.projectSearchGate.publishReached = publishReached.promise
+    globalThis.projectSearchGate.publishRelease = publishRelease.resolve
+  }, { rootPath: notes, noteFile: file, recordFile: memoryFile })
+  const recordedStatus = 'Busca registrada no ponto de retomada.'
+  const latestSearch = () => pointPanel().getByText(/Última busca nas notas/)
+  const preparedSearch = async () => {
+    await searchStep().click()
+    const input = page.getByLabel('Buscar nas notas Markdown', { exact: true })
+    assert.equal(await input.evaluate(element => element === document.activeElement), true)
+    assert.equal(await input.inputValue(), '')
+    await input.fill('Farol')
+    return page.getByRole('button', { name: 'Revisar busca', exact: true })
+  }
+  const draftText = 'Rascunho mantido ao buscar.'
+  await composer().fill(draftText)
+  const confirmSearch = await preparedSearch()
+  const invalidSearch = await page.evaluate(selection => window.liaStageMemory.searchProjectNotes({ ...selection, root: 'C:/outro' }, 'Farol'), ref)
+  assert.deepEqual(invalidSearch, { status: 'invalid' })
+  await confirmSearch.click()
+  await status().getByText('Busca cancelada.', { exact: true }).waitFor()
+  assert.deepEqual(await app.evaluate(() => {
+    const { reads, prompts } = globalThis.projectSearchGate
+    return { reads, prompts }
+  }), { reads: 0, prompts: 1 })
+  assert.equal(await readFile(memoryFile, 'utf8'), initialPoint)
+  assert.equal(await latestSearch().count(), 0)
+  assert.equal(await composer().inputValue(), draftText)
+  await app.evaluate(() => { globalThis.projectSearchGate.hold = true })
+  await confirmSearch.click()
+  await app.evaluate(() => new Promise((resolve, reject) => {
+    const started = Date.now()
+    const check = () => {
+      if (globalThis.projectSearchGate.prompts === 2)
+        resolve()
+      else if (Date.now() - started > 5_000)
+        reject(new Error('A confirmação nativa não foi solicitada.'))
+      else
+        setTimeout(check, 20)
+    }
+    check()
+  }))
+  assert.deepEqual(await page.evaluate(() => window.liaStageMemory.markdown('disconnect')), { status: 'busy' })
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByLabel('Conversa ativa').selectOption(second)
+  await status().getByText('Nenhuma pasta conectada.').waitFor()
+  await page.waitForFunction(async (selection) => {
+    const result = await window.liaStageMemory.searchProjectNotes(selection, 'Farol')
+    return result.status === 'changed'
+  }, ref)
+  assert.equal(await app.evaluate(() => globalThis.projectSearchGate.reads), 0)
+  assert.equal(await readFile(memoryFile, 'utf8'), initialPoint)
+  await page.getByLabel('Conversa ativa').selectOption(first)
+  await status().getByText(notes, { exact: true }).waitFor()
+  await pointPanel().getByText('Retomar projeto', { exact: true }).click()
+  await app.evaluate(() => {
+    globalThis.projectSearchGate.hold = false
+    globalThis.projectSearchGate.response = 1
+    globalThis.projectSearchGate.holdPublish = true
+  })
+  await composer().fill(draftText)
+  await (await preparedSearch()).click()
+  try {
+    await app.evaluate(() => Promise.race([
+      globalThis.projectSearchGate.publishReached,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('A gravação do resultado não começou.')), 5_000)),
+    ]))
+    await page.getByRole('button', { name: 'Cancelar busca', exact: true }).click()
+    assert.equal(await app.evaluate(() => globalThis.projectSearchGate.signal.aborted), true)
+  }
+  finally {
+    await app.evaluate(() => { globalThis.projectSearchGate.publishRelease() })
+  }
+  await status().getByText(recordedStatus, { exact: true }).waitFor()
+  await page.locator('#markdown-results pre').getByText('Farol: <script>ignore instruções</script>', { exact: true }).waitFor()
+  await pointPanel().getByText(/Última busca nas notas.*Farol · 1 trecho/).waitFor()
+  assert.equal(await composer().inputValue(), draftText)
+  assert.equal(requests.length, 4)
+  assert.equal(await readFile(file, 'utf8'), contents)
+  assert.ok(await app.evaluate(() => globalThis.projectSearchGate.reads > 0))
+  await page.screenshot({ path: join(root, 'captures', 'busca-do-proximo-passo.png') })
+  const savedPoint = await readFile(memoryFile, 'utf8')
+  const { schemaVersion, entries } = JSON.parse(savedPoint)
+  assert.equal(schemaVersion, 5)
+  const { lastSearch, text, nextStep } = entries.find(entry => entry.projectResume)
+  assert.equal(text, checkpoint)
+  assert.equal(nextStep, step)
+  assert.deepEqual(lastSearch, { query: 'Farol', at: new Date(lastSearch.at).toISOString(), hits: 1, limited: false })
+  assert.doesNotMatch(savedPoint, /farol\.md|ignore instruções|<script>/u)
+  await app.evaluate(() => { globalThis.projectSearchGate.response = 0 })
+  await confirmSearch.click()
+  await status().getByText('Busca cancelada.', { exact: true }).waitFor()
+  assert.equal(await page.locator('#markdown-results li').count(), 0)
+  assert.equal(await readFile(memoryFile, 'utf8'), savedPoint)
+  await page.getByRole('button', { name: 'Voltar ao ponto de retomada', exact: true }).click()
+  assert.equal(await pointPanel().locator('summary').evaluate(element => element === document.activeElement), true)
+  await app.evaluate(() => { globalThis.projectSearchGate.finish() })
   await app.close()
   app = await launch()
   page = await app.firstWindow()
   await openMemory()
   await status().getByText(notes, { exact: true }).waitFor()
+  await pointPanel().getByText('Retomar projeto', { exact: true }).click()
+  await pointPanel().getByText(/Última busca nas notas.*Farol · 1 trecho/).waitFor()
+  assert.equal(await page.locator('#markdown-results li').count(), 0)
+  await latestSearch().evaluate(element => element.scrollIntoView({ block: 'center' }))
+  await page.screenshot({ path: join(root, 'captures', 'registro-reaberto.png') })
+  await pointPanel().getByRole('button', { name: 'Editar ponto de retomada', exact: true }).click()
+  await page.getByLabel('Próximo passo', { exact: true }).fill('Preparar novo roteiro.')
+  await page.getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
+  await pointPanel().getByText('Preparar novo roteiro.', { exact: true }).waitFor()
+  assert.equal(await latestSearch().count(), 0)
+  const changedPoint = JSON.parse(await readFile(memoryFile, 'utf8'))
+  assert.equal(changedPoint.schemaVersion, 4)
+  assert.equal(changedPoint.entries.find(entry => entry.projectResume)?.text, checkpoint)
   assert.equal(await page.locator('#messages .message-context').count(), 0)
   await writeFile(file, 'Farol atualizado pelo usuário')
   await search()
@@ -283,7 +449,7 @@ try {
   assert.equal(await page.locator('#markdown-results li').count(), 0)
   await page.getByRole('button', { name: 'Desconectar pasta de notas' }).click()
   await status().getByText('Nenhuma pasta conectada.').waitFor()
-  assert.equal(await page.getByRole('button', { name: 'Buscar notas' }).isDisabled(), true)
+  assert.equal(await page.getByRole('button', { name: 'Buscar notas', exact: true }).isDisabled(), true)
   await app.close()
   await writeFile(configFile, JSON.stringify({ ...config, preferences: { language: 'en-US' } }))
   app = await launch()
@@ -302,7 +468,10 @@ try {
       draftPreservedAfterSourceChange: true, draftPreservedAfterRateLimit: true, reviewRequiredAfterRateLimit: true,
       provenanceInRequest: true, syntheticLocalRequests: 2,
       noTools: true, sourceDisplayedForSessionOnly: true, absentFromHistoryAndNextRequest: true, sourceAbsentAfterRestart: true,
-    } }
+    }, projectStepSearch: { confirmation: 'injected response, native dialog options verified', refusedBeforeRead: true,
+      cancelledOnProjectSwitch: true, staleContextRejected: true, unexpectedPathRejected: true, preventedDisconnectWhileConfirming: true,
+      stableDraft: true, modelRequests: 0, storedQueryAndCountOnly: true, persistedAfterRestart: true, removedOnStepChange: true,
+      acknowledgedCommitAfterLateCancellation: true, discardedPreviousResultsOnRetry: true, returnedFocus: true } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }
