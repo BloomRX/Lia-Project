@@ -13,7 +13,13 @@
       h1, p { margin: 0; }
       #messages { display: grid; align-content: start; gap: .75rem; min-height: 9rem; max-height: 45vh; overflow: auto; }
       .message { background: var(--lia-foundation-surface); border-radius: .65rem; padding: .7rem .85rem; overflow-wrap: anywhere; white-space: pre-wrap; }
-      .message .message-remove { display: block; margin-top: .35rem; padding: .2rem .45rem; font-size: .8rem; }
+      .message-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; }
+      .message-actions button { padding: .2rem .45rem; font-size: .8rem; }
+      #note-review { box-sizing: border-box; inline-size: min(34rem, calc(100% - 2rem)); max-block-size: calc(100% - 2rem); overflow: auto; background: var(--lia-foundation-surface); color: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .65rem; padding: 1rem; }
+      #note-review::backdrop { background: rgb(0 0 0 / 65%); }
+      #note-review-title { margin: 0; }
+      #note-review-source { max-block-size: 8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+      #note-review-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
       form { display: grid; gap: .65rem; }
       textarea, button, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { font: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .6rem; }
       textarea, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { background: var(--lia-foundation-input); color: inherit; max-inline-size: 100%; }
@@ -237,6 +243,30 @@
         </section>
       </details>
     </main>
+    <dialog id="note-review" aria-labelledby="note-review-title" aria-describedby="note-review-help">
+      <form>
+        <h2 id="note-review-title" data-translate>Criar nota da conversa</h2>
+        <p id="note-review-help" data-translate>Revise o texto e escolha onde a nota pode ser usada. Ela fica neste perfil.</p>
+        <details id="note-review-original" hidden>
+          <summary data-translate>Ver mensagem de origem</summary>
+          <p id="note-review-source" tabindex="0"></p>
+        </details>
+        <label for="note-review-text" data-translate>Texto da nota</label>
+        <textarea id="note-review-text" rows="4" maxlength="500" required autofocus></textarea>
+        <p id="note-review-limit" hidden data-translate>A mensagem tem mais de 500 caracteres. Escreva um resumo ou copie um trecho.</p>
+        <label for="note-review-scope" data-translate>Escopo da nota</label>
+        <select id="note-review-scope">
+          <option value="conversation" data-translate>Conversa atual</option>
+          <option value="project" data-translate>Projeto atual</option>
+          <option value="global" data-translate>Global</option>
+        </select>
+        <p id="note-review-status" role="status"></p>
+        <div id="note-review-actions">
+          <button id="note-review-cancel" type="button" data-translate>Cancelar</button>
+          <button id="note-review-save" type="submit" data-translate>Salvar nota</button>
+        </div>
+      </form>
+    </dialog>
     <script type="module" src="./chat.js"></script>
     <script type="module" src="./recording.js"></script>
     <script type="module" src="./avatar.js"></script>

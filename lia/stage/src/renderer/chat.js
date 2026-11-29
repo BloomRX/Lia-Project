@@ -2,7 +2,7 @@ import { maxStageImageBytes } from '../shared/chat-image.ts'
 
 import { createExpressionState } from './expression-state.ts'
 import { t } from './locale.js'
-import { clearSelectedMemory, selectedMemory, setMemoryContext } from './memory.js'
+import { clearSelectedMemory, reviewNoteFromMessage, selectedMemory, setMemoryContext } from './memory.js'
 
 const form = document.querySelector('form')
 const message = document.querySelector('#message')
@@ -207,6 +207,18 @@ function appendMessage(author, text, container = messages, saved) {
   const label = document.createElement('span')
   label.textContent = `${author}: ${text}`
   entry.append(label)
+  const actions = document.createElement('span')
+  actions.className = 'message-actions'
+  const createNote = document.createElement('button')
+  createNote.type = 'button'
+  createNote.className = 'message-note'
+  createNote.textContent = t('Criar nota')
+  createNote.setAttribute('aria-label', createNote.textContent + ' — ' + author + ': ' + text.slice(0, 60))
+  createNote.addEventListener('click', () => {
+    if (activeConversation && !send.disabled && !historyEnabled.disabled)
+      reviewNoteFromMessage(text, createNote)
+  })
+  actions.append(createNote)
   if (saved) {
     const remove = document.createElement('button')
     remove.type = 'button'
@@ -243,8 +255,9 @@ function appendMessage(author, text, container = messages, saved) {
           remove.focus()
       }
     })
-    entry.append(' ', remove)
+    actions.append(remove)
   }
+  entry.append(actions)
   container.append(entry)
   if (container === messages)
     messages.scrollTop = messages.scrollHeight
@@ -255,6 +268,8 @@ function updateClearAction() {
   historyClear.disabled = blocked || !messages.childElementCount
   for (const remove of messages.querySelectorAll('.message-remove'))
     remove.disabled = blocked || unsavedMessages
+  for (const createNote of messages.querySelectorAll('.message-note'))
+    createNote.disabled = blocked
 }
 
 function showConversation(state) {

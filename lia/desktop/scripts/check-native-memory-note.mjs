@@ -25,7 +25,9 @@ const server = createServer(async (request, response) => {
 const note = 'A calibração da antena usa a faixa violeta.'
 const initialQuestion = 'Podemos continuar?'
 const localVoiceNotice = 'Para ouvir uma resposta que usa uma nota, selecione uma voz local.'
-const reply = index => 'Resposta sintética ' + index + (index === 1 ? '. ' + note : '')
+const longAnswer = 'Resposta longa da fixture. '.repeat(22).trim()
+const reviewedNote = 'Levar as coordenadas do farol para a próxima reunião.'
+const reply = index => index === 3 ? longAnswer : 'Resposta sintética ' + index + (index === 1 ? '. ' + note : '')
 const report = { result: 'FAIL', service: 'HTTP sintético em loopback', checks: {}, rendererErrors: 0, exitCodes: [] }
 let app
 let phase = 'provisionamento'
@@ -60,10 +62,10 @@ async function createProject(page, name) {
   await page.getByRole('button', { name: 'Criar projeto com conversa', exact: true }).click()
   await page.waitForFunction(expected => document.querySelector('#conversation').selectedOptions[0]?.textContent.startsWith(expected), name)
 }
-async function selectNote(page) {
+async function selectNote(page, text = note) {
   await openPanel(page, 'Memória', '#memory-controls')
   await page.getByRole('button', { name: 'Usar no próximo envio', exact: true }).click()
-  await page.getByText('Nota para o próximo envio com IA local · ' + note, { exact: true }).waitFor()
+  await page.getByText('Nota para o próximo envio com IA local · ' + text, { exact: true }).waitFor()
 }
 async function submit(page, text, index) {
   await page.getByLabel('Mensagem', { exact: true }).fill(text)
@@ -165,6 +167,84 @@ try {
     { ok: false, code: 'memory-note-unavailable' })
   assert.equal(requests.length, 2)
   report.checks.crossProjectRefusedBeforeRequest = true
+
+  phase = 'criação de nota a partir da mensagem'
+  await openPanel(page, 'Memória', '#memory-controls')
+  await page.getByLabel('Usar minhas notas', { exact: true }).uncheck()
+  await page.getByText('Preferência salva.', { exact: true }).waitFor()
+  assert.equal(await page.locator('#history-enabled').isChecked(), false)
+  const turnText = 'Quero guardar o que decidimos.'
+  await submit(page, turnText, 3)
+  const chatDraft = page.getByLabel('Mensagem', { exact: true })
+  const memoryDraft = page.getByLabel('Nova nota', { exact: true })
+  await chatDraft.fill('Uma nova mensagem em preparo.')
+  await memoryDraft.fill('Rascunho independente da Memória.')
+  const fromUser = page.getByRole('button', { name: 'Criar nota — Você: ' + turnText, exact: true })
+  const review = page.getByRole('dialog', { name: 'Criar nota da conversa' })
+  await fromUser.press('Enter')
+  await review.waitFor()
+  const editor = review.getByLabel('Texto da nota', { exact: true })
+  const scope = review.getByLabel('Escopo da nota', { exact: true })
+  assert.equal(await editor.inputValue(), turnText)
+  assert.equal(await editor.evaluate(element => element === document.activeElement), true)
+  assert.equal(await scope.inputValue(), 'conversation')
+  await editor.fill('Este rascunho será descartado.')
+  await editor.press('Escape')
+  await review.waitFor({ state: 'hidden' })
+  assert.equal(await fromUser.evaluate(element => element === document.activeElement), true)
+  assert.equal(await page.locator('#memory-entries > li').count(), 0)
+  assert.equal(requests.length, 3)
+  assert.equal(await chatDraft.inputValue(), 'Uma nova mensagem em preparo.')
+  assert.equal(await memoryDraft.inputValue(), 'Rascunho independente da Memória.')
+  report.checks.messageDraftCanBeCancelled = true
+
+  const fromLia = page.getByRole('button', { name: /^Criar nota — Lia:/ })
+  await fromLia.click()
+  await review.waitFor()
+  assert.equal(await editor.inputValue(), '')
+  assert.equal(await review.getByText(/A mensagem tem mais de 500 caracteres/).isVisible(), true)
+  await review.getByText('Ver mensagem de origem', { exact: true }).click()
+  assert.equal(await review.locator('#note-review-source').textContent(), longAnswer)
+  await review.getByText('Ver mensagem de origem', { exact: true }).click()
+  await editor.fill(reviewedNote)
+  await scope.selectOption('project')
+  await page.screenshot({ path: join(root, 'revisao-de-nota.png') })
+  await review.getByRole('button', { name: 'Salvar nota', exact: true }).click()
+  await review.waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => document.querySelector('#status').textContent === 'Nota salva.')
+  assert.equal(await fromLia.evaluate(element => element === document.activeElement), true)
+  const saved = await page.evaluate(() => window.liaStageMemory.get())
+  assert.equal(saved.value.enabled, false)
+  assert.deepEqual(saved.value.entries.map(entry => [entry.text, entry.scope.kind]), [[reviewedNote, 'project']])
+  assert.equal(requests.length, 3)
+  assert.equal(await chatDraft.inputValue(), 'Uma nova mensagem em preparo.')
+  assert.equal(await memoryDraft.inputValue(), 'Rascunho independente da Memória.')
+  report.checks.reviewedTextSavedInProjectWithMemoryAndHistoryOff = true
+
+  phase = 'retomada do texto revisado'
+  await closeStage()
+  page = await openStage()
+  await openPanel(page, 'Memória', '#memory-controls')
+  await page.getByText(reviewedNote, { exact: true }).waitFor()
+  assert.equal(await page.getByText('Lia: ' + longAnswer, { exact: true }).count(), 0)
+  await page.getByLabel('Usar minhas notas', { exact: true }).check()
+  await page.getByText('Preferência salva.', { exact: true }).waitFor()
+  await openPanel(page, 'Histórico da conversa', '#conversation')
+  await page.getByLabel('Guardar histórico', { exact: true }).check()
+  await page.getByText('Histórico ativado.', { exact: true }).waitFor()
+  await selectNote(page, reviewedNote)
+  await submit(page, 'Podemos seguir?', 4)
+  assert.equal(requests.length, 4)
+  const resumed = requests[3].messages.at(-1)
+  assert.ok(resumed.content.includes(reviewedNote))
+  assert.equal(resumed.content.includes(longAnswer), false)
+  const antenna = await page.locator('#conversation option').filter({ hasText: /^Projeto Antena/ }).getAttribute('value')
+  assert.ok(antenna)
+  await page.locator('#conversation').selectOption(antenna)
+  await page.waitForFunction(id => document.querySelector('#conversation').value === id, antenna)
+  await page.getByText(note, { exact: true }).waitFor()
+  assert.equal(await page.getByText(reviewedNote, { exact: true }).count(), 0)
+  report.checks.reviewedNoteResumesAfterRestartAndStaysInProject = true
 
   await closeStage()
   assert.equal(report.rendererErrors, 0)
