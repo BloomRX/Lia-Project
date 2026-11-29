@@ -680,7 +680,7 @@ audio.addEventListener('ended', async () => {
     }
   }
   finally {
-    if (next.version === answerVersion) {
+    if (next.version === answerVersion && nextSpeech === next) {
       nextSpeech = undefined
       speak.disabled = false
     }

@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Fala local inicia com um trecho menor.** O Stage pode dividir a resposta em três trechos de tamanho próximo para começar a leitura mais cedo. Com o mesmo texto no Electron Windows, o início caiu de 7,74 s para 5,51 s e a maior pausa de 4,10 s para 1,96 s. É possível pedir a leitura novamente logo após Parar. [Medições e gate](LIA-MEMORY-V2.1-A.md#início-mais-cedo-com-três-trechos)
+
 - **Voz, memória e troca de turno no Stage instalado.** O NSIS privado de `eb6ac3d1` confirmou transcrição local com Whisper, resposta do Qwen com a nota escolhida após reiniciar e leitura pelo Kokoro. A gravação interrompeu o áudio, o cancelamento preservou o rascunho e o envio seguinte recebeu resposta. O Robô Pêndulo foi restaurado, a nota foi recusada em outro projeto e a desinstalação passou. [Gate e limites](LIA-MEMORY-V2.1-A.md#continuidade-por-voz-no-stage-instalado)
 
 - **Gravar interrompe a fala da Lia.** Ao preparar uma gravação autorizada, o Stage para o player e descarta a síntese anterior antes de solicitar o microfone. A captura e a transcrição mantêm a fala suspensa. O Electron Windows confirmou encerramento de trilhas, rascunho preservado e rearme após cancelamento. [Gate e limites](LIA-MEMORY-V2.1-A.md#gravar-enquanto-a-lia-fala)

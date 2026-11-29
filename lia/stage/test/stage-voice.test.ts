@@ -206,6 +206,45 @@ test('starts on a balanced sentence boundary and consumes each continuation once
   assert.deepEqual(requests, [opening, rest, opening, reply])
 })
 
+test('starts earlier with three balanced parts and authorizes each following part', async () => {
+  const parts = [
+    'A revisão do projeto continua na terça-feira, depois do almoço.',
+    'Leve as coordenadas do farol. Confirme também se a pasta tem as duas imagens aprovadas.',
+    'Na chegada, compare os arquivos com a versão revisada e guarde todas as anotações.',
+  ]
+  let enabled = true
+  const requests: string[] = []
+  const engine = engineFixture(async ({ text }) => {
+    requests.push(text)
+    return { audio, engine: 'kokoro' }
+  }, async () => {})
+  const voice = createStageVoice(engine, async () => ({
+    status: 'ok', filePath: '', value: { voice: { enabled } },
+  }))
+  const first = await voice.speak(parts.join(' '), true, true)
+  assert.ok(first.ok && first.continuation)
+  assert.deepEqual(requests, parts.slice(0, 1))
+  const second = await voice.continueSpeech(first.continuation)
+  assert.ok(second.ok && second.playbackToken && second.continuation)
+  assert.deepEqual(await voice.continueSpeech(second.continuation), { ok: false, code: 'unavailable' })
+  assert.equal(await voice.authorizePlayback(second.playbackToken), true)
+  const third = await voice.continueSpeech(second.continuation)
+  assert.ok(third.ok && third.playbackToken)
+  assert.equal(third.continuation, undefined)
+  assert.equal(await voice.authorizePlayback(third.playbackToken), true)
+  assert.deepEqual(requests, parts)
+
+  const resumed = await voice.speak(parts.join(' '), true, true)
+  assert.ok(resumed.ok && resumed.continuation)
+  const next = await voice.continueSpeech(resumed.continuation)
+  assert.ok(next.ok && next.playbackToken && next.continuation)
+  enabled = false
+  assert.equal(await voice.authorizePlayback(next.playbackToken), false)
+  enabled = true
+  assert.deepEqual(await voice.continueSpeech(next.continuation), { ok: false, code: 'unavailable' })
+  assert.deepEqual(requests, [...parts, ...parts.slice(0, 2)])
+})
+
 test('cancellation and a provider change discard the queued local text', async () => {
   let providerId = 'kokoro'
   const local: string[] = []
@@ -251,7 +290,7 @@ test('a voice opt-out or cancellation after preparing the remainder prevents its
   }
 })
 
-test('a recording interrupts immediately and resolves after synthesis has discarded its result', async () => {
+test('an interruption aborts immediately and waits for synthesis to discard its result', async () => {
   const started = Promise.withResolvers<void>()
   const late = Promise.withResolvers<{ audio: ArrayBuffer, engine: string }>()
   let calls = 0
@@ -267,7 +306,7 @@ test('a recording interrupts immediately and resolves after synthesis has discar
   const voice = createStageVoice(engine, async () => config)
   const first = voice.speak('Voz anterior')
   await started.promise
-  const interruption = voice.interruptForRecording().then(() => { drained = true })
+  const interruption = voice.cancelAndWait().then(() => { drained = true })
   assert.equal(stopped, true)
   assert.deepEqual(await voice.speak('Ainda encerrando'), { ok: false, code: 'unavailable' })
   assert.equal(drained, false)

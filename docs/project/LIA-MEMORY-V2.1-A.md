@@ -343,3 +343,52 @@ Seguir o [roteiro Windows](../../Tests/windows/README-completion.md#retomada-por
 Instalador SHA-256 `D106CC53BF823EFF47694F796E4865F358FB4AACE68BC2B2A2E3FBB3868C0F13`.
 Relatórios, capturas, WAV e logs locais em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-continuidade-instalada/run-b6736805/`.
+
+## Início mais cedo com três trechos
+
+Para respostas de pelo menos 180 caracteres, o Stage procura dois
+limites de frase que deixem três trechos de tamanho próximo. Só usa
+três quando o primeiro fica menor que o da divisão em duas partes.
+Os demais textos mantêm a leitura integral ou em duas partes. A
+regra vale para a leitura local pelo Kokoro. Cada continuação precisa
+de autorização do Main antes de tocar, inclusive após uma troca de
+preferência. O texto integral fica no chat.
+
+O gate de leitura completa também encontrou uma falha de repetição.
+Parar o áudio e pedir a leitura imediatamente podia deixar a nova
+solicitação disputar com a síntese anterior ainda encerrando. O Stage
+usa a mesma espera de cancelamento para Parar, trocar a resposta e
+gravar. Solicitar o microfone continua imediato. O gate verifica o
+início da nova reprodução após Parar e testa o cancelamento durante
+a preparação em seguida.
+
+PASS no Electron 43.4.1 em desenvolvimento no Windows 11 com Kokoro CPU
+e Dora. Chat sintético em loopback, mesmo texto e saída silenciada.
+Cada trecho avançou até o fim uma vez, com fonte própria. A duração
+total dos trechos ficou a menos de um segundo da síntese integral.
+O texto integral continuou disponível no chat.
+
+| Leitura | Início | Intervalos entre trechos |
+| --- | ---: | --- |
+| Integral no candidato | 16,31 s | — |
+| Dois trechos na base `f060ce82` | 7,74 s | 4,10 s |
+| Três trechos no candidato | 5,51 s | 1,96 s e 0,05 s |
+
+As execuções exploratórias do candidato começaram em 5,81 s, 6,28 s
+e 7,29 s. A de 6,28 s falhou na tentativa de repetir após Parar,
+antes da correção. Esta comparação usa um único texto e preserva a
+variação observada entre execuções. A regressão de áudio durante
+gravação também passou no Electron com microfone virtual e transcrição
+sintética, incluindo cancelamento e rearme.
+
+O NSIS privado do candidato também passou no fluxo de memória, voz
+e gravação com Qwen, Whisper e Kokoro locais. A leitura começou após
+12,97 s com a resposta gerada nesse ensaio. O texto do modelo varia
+entre ensaios. A comparação de latência da tabela usa somente o texto
+fixo. A sequência completa de três trechos foi medida no Stage de
+desenvolvimento. No instalado, a gravação interrompeu a leitura e a
+conversa prosseguiu. Microfone físico e escuta humana seguem pendentes.
+
+[Roteiro Windows](../../Tests/windows/README-completion.md#tempo-até-o-início-da-fala-local).
+Evidências locais em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-fala-em-tres-trechos/`.

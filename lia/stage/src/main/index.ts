@@ -165,7 +165,13 @@ async function main(): Promise<void> {
   let interruptedSpeech: Promise<void> | undefined
   const stopSpeech = () => {
     speechRevision++
-    return voice.cancel().catch(() => {})
+    const drain = voice.cancelAndWait()
+    interruptedSpeech = drain
+    void drain.then(() => {
+      if (interruptedSpeech === drain)
+        interruptedSpeech = undefined
+    })
+    return drain
   }
   const updateAnswer = (answer?: typeof lastAnswer) => {
     void stopSpeech()
@@ -739,13 +745,7 @@ async function main(): Promise<void> {
     if (!authorized(event) || voiceBlockedForRecording())
       return false
     microphoneUntil = Date.now() + 15_000
-    speechRevision++
-    const drain = voice.interruptForRecording()
-    interruptedSpeech = drain
-    void drain.then(() => {
-      if (interruptedSpeech === drain)
-        interruptedSpeech = undefined
-    })
+    void stopSpeech()
     return true
   })
   const host = createStageHost({
