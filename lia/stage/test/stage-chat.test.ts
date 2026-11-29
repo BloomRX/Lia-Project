@@ -11,6 +11,7 @@ import { bindCredential } from '../../core/src/credentials/destination.ts'
 import { createStageChat } from '../src/main/stage-chat.ts'
 
 const memorySelection = { id: '10000000-0000-0000-0000-000000000001', updatedAt: '2026-11-29T09:00:00.000Z', conversationId: 'initial' }
+const noteReference = { id: memorySelection.id, updatedAt: memorySelection.updatedAt, kind: 'note' as const, scope: 'global' as const }
 const markdownSelection = { kind: 'markdown' as const, id: '20000000-0000-0000-0000-000000000002', conversationId: 'initial' }
 
 const record: TransportRecord = {
@@ -194,7 +195,7 @@ test('does not dispatch or recall private context if the local route changes dur
   let recalls = 0
   const send = createStageChat({
     async fetch() { requests++; return new Response() },
-    async recallMemory() { recalls++; return { ok: true, value: 'Privado' } },
+    async recallMemory() { recalls++; return { ok: true, value: { text: 'Privado', references: [noteReference] } } },
     async readProduct() {
       return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
     },
@@ -283,7 +284,7 @@ test('a route change during preparation does not send the draft to the old or ne
       async recallMemory() {
         entered.resolve()
         await resume.promise
-        return { ok: true, value: 'Memória pessoal' }
+        return { ok: true, value: { text: 'Memória pessoal', references: [noteReference] } }
       },
     })
     const pending = send('Rascunho', new AbortController().signal)
@@ -396,7 +397,7 @@ test('carries completed turns and keeps history out of a different model', async
     const local = { ...record, baseUrl: `http://127.0.0.1:${address.port}/v1`, modelIds: ['test-model', 'new-model'] }
     const send = createStageChat({
       async recallMemory() {
-        return { ok: true, value: useMemory ? 'Contexto pessoal de teste' : '' }
+        return { ok: true, value: useMemory ? { text: 'Contexto pessoal de teste', references: [noteReference] } : { text: '', references: [] } }
       },
       async readProduct() {
         return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId } } } } }
@@ -422,12 +423,12 @@ test('carries completed turns and keeps history out of a different model', async
     assert.equal(requests[2]!.messages[0]!.content, requests[0]!.messages[0]!.content)
     assert.deepEqual(requests[2]!.messages.slice(1), [{ role: 'user', content: 'Novo modelo' }])
     useMemory = true
-    assert.equal((await submit('Com memória')).ok, true)
+    assert.deepEqual(await submit('Com memória'), { ok: true, text: 'Resposta', contextSources: [{ ...noteReference, mode: 'recalled' }] })
     assert.doesNotMatch(requests[3]!.messages[0]!.content, /Contexto pessoal de teste/)
     assert.deepEqual(requests[3]!.messages.at(-1), { role: 'user', content: 'Com memória\n\nContexto pessoal de teste' })
     assert.equal(requests[3]!.messages.filter(message => message.role === 'system').length, 1)
     useMemory = false
-    assert.equal((await submit('Sem memória')).ok, true)
+    assert.deepEqual(await submit('Sem memória'), { ok: true, text: 'Resposta' })
     assert.doesNotMatch(requests[4]!.messages[0]!.content, /Contexto pessoal de teste/)
     assert.deepEqual(requests[4]!.messages.slice(1).map(message => message.content), ['Novo modelo', 'Resposta', 'Sem memória'])
   }
@@ -451,12 +452,12 @@ test('sends the selected note for one local turn and never silently falls back',
     },
     async recallMemory() {
       ordinaryRecalls++
-      return { ok: true, value: '' }
+      return { ok: true, value: { text: '', references: [] } }
     },
     async recallSelectedMemory(reference) {
       uses++
       assert.deepEqual(reference, selection)
-      return valid ? { ok: true, value: { text: 'Nota selecionada da fixture' } } : { ok: false, code: 'missing' }
+      return valid ? { ok: true, value: { text: 'Nota selecionada da fixture', references: [noteReference] } } : { ok: false, code: 'missing' }
     },
     async readProduct() {
       return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
@@ -468,7 +469,8 @@ test('sends the selected note for one local turn and never silently falls back',
   const signal = new AbortController().signal
   const use = (input: unknown) => send('Podemos continuar?', signal, undefined, false, undefined, input)
   assert.deepEqual(await use({ ...selection, text: 'texto não autorizado' }), { ok: false, code: 'invalid' })
-  assert.deepEqual(await use(selection), { ok: true, text: 'Resposta da fixture', localVoiceOnly: true })
+  assert.deepEqual(await use(selection), { ok: true, text: 'Resposta da fixture', localVoiceOnly: true,
+    contextSources: [{ ...noteReference, mode: 'selected' }] })
   assert.equal(ordinaryRecalls, 0)
   assert.equal(requests[0]!.messages.at(-1)?.content, 'Podemos continuar?\n\nNota selecionada da fixture')
   assert.doesNotMatch(requests[0]!.messages[0]!.content, /Nota selecionada/)
@@ -489,7 +491,7 @@ test('rejects forged, combined or revoked Markdown selections before any network
     async prepareMarkdown(selection) {
       assert.deepEqual(selection, markdownSelection)
       prepared++
-      return { text: 'Trecho da fonte', consume: async () => false }
+      return { text: 'Trecho da fonte', source: { kind: 'markdown', path: 'fonte.md', lineStart: 2, lineEnd: 2 }, consume: async () => false }
     },
     async readProduct() {
       return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }
@@ -533,7 +535,7 @@ test('revalidates the route and expiry for each request containing an explicit n
       async recallSelectedMemory() {
         if (++recalls === 1 && changeBefore === 'route check after reading')
           removed = true
-        return { ok: true, value: { text: 'Nota da fixture', expiresAt: now + 1 } }
+        return { ok: true, value: { text: 'Nota da fixture', references: [noteReference], expiresAt: now + 1 } }
       },
       async readProduct() {
         return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } } } }

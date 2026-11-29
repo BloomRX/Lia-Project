@@ -217,6 +217,32 @@ desligado. O gate independente com HTTP sintético verificou cancelamento,
 edição, isolamento e ausência do ponto em envios comuns. Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-ponto-retomada`.
 
+## Origem do contexto no chat
+
+**Contexto enviado à IA** aparece junto à resposta quando a requisição
+incluiu notas. O painel distingue notas recuperadas automaticamente,
+notas escolhidas e pontos de retomada. O Main monta a lista a partir das
+notas que couberam no contexto enviado. A indicação descreve o envio.
+A contribuição de cada fonte à resposta depende do modelo.
+
+**Ver fonte** consulta a Memória do contexto ativo e abre a nota na
+revisão indicada. Quando essa revisão já mudou ou foi removida, o painel
+informa que a versão original está indisponível. Com o histórico ativo,
+o Stage guarda tipo, escopo, ID e revisão da nota junto à resposta.
+Apagar a resposta também remove suas referências. A pessoa pode ler
+novamente o texto da nota pela Memória enquanto a revisão existir.
+
+O gate de histórico no Electron Windows usa HTTP local sintético para
+comparar as origens da interface com o contexto recebido pelo servidor.
+Também confere reabertura, foco da nota e recusa de uma revisão substituída
+depois que a interface carregou. [Roteiros Windows](../../Tests/windows/README-completion.md#origem-do-contexto-enviado).
+
+Em um ensaio separado no Electron 43.4.1, o Qwen 3.5 9B local respondeu
+com o código de um ponto de retomada em 14,9 s. Após reiniciar o Stage, a
+referência permaneceu junto à resposta e abriu o ponto na Memória. O
+arquivo de histórico guardou a resposta e os metadados de sua fonte.
+Evidências em `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-origem-contexto`.
+
 ## Retomada por voz
 
 PASS Windows 11 x64 no Stage de desenvolvimento em `a767020b` com

@@ -12,9 +12,14 @@
       main { display: grid; gap: 1rem; padding: 1.25rem; }
       h1, p { margin: 0; }
       #messages { display: grid; align-content: start; gap: .75rem; min-height: 9rem; max-height: 45vh; overflow: auto; }
-      .message { background: var(--lia-foundation-surface); border-radius: .65rem; padding: .7rem .85rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .message { background: var(--lia-foundation-surface); border-radius: .65rem; padding: .7rem .85rem; margin-block: 1em; overflow-wrap: anywhere; white-space: pre-wrap; }
       .message-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; }
       .message-actions button { padding: .2rem .45rem; font-size: .8rem; }
+      .message-context { margin-block-start: .55rem; white-space: normal; font-size: .875rem; }
+      .message-context ul { margin-block: .35rem 0; padding-inline-start: 1.2rem; }
+      .message-context li + li { margin-block-start: .35rem; }
+      .message-context button { padding: .2rem .45rem; font-size: inherit; }
+      .message-context [role="status"]:not(:empty) { display: block; margin-block-start: .2rem; }
       #note-review { box-sizing: border-box; inline-size: min(34rem, calc(100% - 2rem)); max-block-size: calc(100% - 2rem); overflow: auto; background: var(--lia-foundation-surface); color: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .65rem; padding: 1rem; }
       #note-review::backdrop { background: rgb(0 0 0 / 65%); }
       #note-review-title { margin: 0; }

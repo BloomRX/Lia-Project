@@ -49,6 +49,13 @@ abre a revisão com referência ao último pedido guardado, cancela, salva,
 reinicia o mesmo perfil e edita. Ele verifica foco no compositor, uso
 explícito em um envio e ausência do ponto em outras requisições e projetos.
 
+### Origem do contexto enviado
+
+`check-native-history.mjs` verifica recuperação automática, seleção,
+resposta sem fonte, reabertura e acesso à revisão original na Memória.
+O relatório usa a chave `contextSources`. O gate de Markdown confere
+caminho e linhas na resposta e sua ausência após reiniciar.
+
 ### Busca Markdown pelo chat
 
 `node lia/desktop/scripts/check-native-markdown.mjs` testa o seletor de

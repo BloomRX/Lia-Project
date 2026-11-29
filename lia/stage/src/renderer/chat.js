@@ -3,7 +3,7 @@ import { maxStageImageBytes } from '../shared/chat-image.ts'
 import { createExpressionState } from './expression-state.ts'
 import { t } from './locale.js'
 import { openMarkdownSearch } from './markdown-notes.js'
-import { clearSelectedMemory, reviewNoteFromMessage, selectedMemory, setMemoryContext } from './memory.js'
+import { clearSelectedMemory, reviewNoteFromMessage, selectedMemory, setMemoryContext, showReferencedMemory } from './memory.js'
 
 const form = document.querySelector('form')
 const message = document.querySelector('#message')
@@ -247,8 +247,47 @@ const errors = {
   unavailable: t('A IA não respondeu. Verifique o serviço e tente novamente.'),
 }
 
-function appendMessage(author, text, container = messages, saved) {
-  const entry = document.createElement('p')
+function showContextSources(sources) {
+  const context = document.createElement('details')
+  context.className = 'message-context'
+  const summary = document.createElement('summary')
+  summary.textContent = `${t('Contexto enviado à IA')} · ${sources.length}`
+  const list = document.createElement('ul')
+  const scopeLabels = { global: 'Nota global', project: 'Nota do projeto', conversation: 'Nota desta conversa' }
+  for (const source of sources) {
+    const item = document.createElement('li')
+    if (source.kind === 'markdown') {
+      item.textContent = `${source.path} · ${t('Linhas')} ${source.lineStart}–${source.lineEnd}`
+    }
+    else {
+      const title = t(source.kind === 'project-resume' ? 'Ponto de retomada do projeto' : scopeLabels[source.scope])
+      const mode = t(source.mode === 'selected' ? 'Escolhido por você' : 'Recuperado da memória')
+      const open = document.createElement('button')
+      open.type = 'button'
+      open.textContent = t('Ver fonte')
+      const status = document.createElement('span')
+      status.setAttribute('role', 'status')
+      open.addEventListener('click', async () => {
+        open.disabled = true
+        const result = await showReferencedMemory(source)
+        status.textContent = result === 'shown' ? '' : result === 'missing' ? t('A versão original foi alterada ou removida.')
+          : t('Não foi possível abrir a fonte agora.')
+        open.disabled = false
+      })
+      item.append(`${title} · ${mode} `, open, status)
+    }
+    list.append(item)
+  }
+  context.append(summary, list)
+  context.addEventListener('toggle', () => {
+    if (context.open)
+      context.scrollIntoView({ block: 'nearest' })
+  })
+  return context
+}
+
+function appendMessage(author, text, container = messages, saved, contextSources) {
+  const entry = document.createElement('div')
   entry.className = 'message'
   const label = document.createElement('span')
   label.textContent = `${author}: ${text}`
@@ -304,6 +343,8 @@ function appendMessage(author, text, container = messages, saved) {
     actions.append(remove)
   }
   entry.append(actions)
+  if (contextSources?.length)
+    entry.append(showContextSources(contextSources))
   container.append(entry)
   if (container === messages)
     messages.scrollTop = messages.scrollHeight
@@ -436,7 +477,7 @@ function showConversation(state) {
     if (turn.user)
       appendMessage(t('Você'), turn.user, messages, { ...saved, side: 'user' })
     if (turn.assistant)
-      appendMessage('Lia', turn.assistant, messages, { ...saved, side: 'assistant' })
+      appendMessage('Lia', turn.assistant, messages, { ...saved, side: 'assistant' }, turn.contextSources)
   }
   unsavedMessages = false
   historyEnabled.checked = state.enabled
@@ -771,7 +812,7 @@ form.addEventListener('submit', async (event) => {
     replied = true
     expression.setConversation('responded')
     appendMessage(t('Você'), text)
-    appendMessage('Lia', result.text)
+    appendMessage('Lia', result.text, messages, undefined, result.contextSources)
     unsavedMessages ||= !historyEnabled.checked || Boolean(attachment) || Boolean(result.historyUnavailable) || Boolean(result.sessionOnly)
     if (!unsavedMessages) {
       const snapshot = await window.liaStageChat.history().catch(() => undefined)

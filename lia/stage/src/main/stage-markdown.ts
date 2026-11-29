@@ -1,5 +1,5 @@
 import type { MarkdownHit, MarkdownRoot } from '../../../core/src/memory/markdown.ts'
-import type { StageMarkdownSelection } from '../shared/chat-ipc.ts'
+import type { StageMarkdownSelection, StageMarkdownSource } from '../shared/chat-ipc.ts'
 
 import { randomUUID } from 'node:crypto'
 import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -8,6 +8,7 @@ import { markdownLimits, searchMarkdown, selectMarkdownRoot, verifyMarkdownHit }
 
 export interface StageMarkdownTurn {
   text: string
+  source: StageMarkdownSource
   consume: (signal: AbortSignal, routeUnchanged: () => Promise<boolean>) => Promise<boolean>
 }
 
@@ -164,6 +165,7 @@ export function createStageMarkdown(file: string) {
       const { hit } = current
       return {
         text: JSON.stringify({ arquivo: hit.path, linhas: [hit.lineStart, hit.lineEnd], trecho: hit.excerpt }),
+        source: { kind: 'markdown', path: hit.path, lineStart: hit.lineStart, lineEnd: hit.lineEnd },
         async consume(signal, routeUnchanged) {
           if (approved !== current)
             return false

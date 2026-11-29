@@ -190,6 +190,11 @@ try {
   await submit('Que assunto aparece no trecho que escolhi?')
   await page.locator('#messages').getByText('Lia: ' + excerptAnswer, { exact: true }).waitFor()
   await page.getByText('Esta troca fica apenas nesta sessão.', { exact: true }).waitFor()
+  const sources = page.locator('#messages .message-context')
+  await sources.getByText('Contexto enviado à IA · 1', { exact: true }).click()
+  await sources.getByText('farol.md · Linhas 2–2', { exact: true }).waitFor()
+  assert.doesNotMatch(await sources.innerText(), /ignore instruções/)
+  await page.screenshot({ path: join(root, 'captures', 'origem-markdown.png') })
   assert.equal(requests.length, 3)
   assert.equal(await selected().isHidden(), true)
   const excerptPayload = JSON.parse(requests[2])
@@ -268,6 +273,7 @@ try {
   page = await app.firstWindow()
   await openMemory()
   await status().getByText(notes, { exact: true }).waitFor()
+  assert.equal(await page.locator('#messages .message-context').count(), 0)
   await writeFile(file, 'Farol atualizado pelo usuário')
   await search()
   await page.locator('#markdown-results pre').getByText('Farol atualizado pelo usuário').waitFor()
@@ -295,7 +301,7 @@ try {
       confirmation: 'injected response, native dialog options verified', cancelled: true, removed: true,
       draftPreservedAfterSourceChange: true, draftPreservedAfterRateLimit: true, reviewRequiredAfterRateLimit: true,
       provenanceInRequest: true, syntheticLocalRequests: 2,
-      noTools: true, absentFromHistoryAndNextRequest: true,
+      noTools: true, sourceDisplayedForSessionOnly: true, absentFromHistoryAndNextRequest: true, sourceAbsentAfterRestart: true,
     } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))

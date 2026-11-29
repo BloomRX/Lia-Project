@@ -21,6 +21,16 @@ export type LiaMemoryScope
     | { kind: 'conversation', conversationId: string, projectId?: string }
 export type LiaMemoryContext = { projectId?: string, conversationId?: string }
 export interface LiaMemoryEntry { id: string, text: string, updatedAt: string, metadata?: LiaMemoryMetadata, scope?: LiaMemoryScope, projectResume?: true }
+export interface LiaMemoryReference {
+  kind: 'note' | 'project-resume'
+  id: string
+  updatedAt: string
+  scope: LiaMemoryScope['kind']
+}
+export interface LiaMemoryRead {
+  text: string
+  references: LiaMemoryReference[]
+}
 export interface LiaMemoryState { schemaVersion: 1 | 2 | 3, enabled: boolean, entries: LiaMemoryEntry[] }
 export type LiaMemoryResult<T = LiaMemoryState> = { ok: true, value: T } | { ok: false, code: 'invalid' | 'unavailable' | 'limit' | 'missing' }
 export type LiaMemoryMutation

@@ -1,5 +1,9 @@
+import type { StageMemorySource } from '../shared/chat-ipc.ts'
+
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+
+import { LIA_MEMORY_LIMITS } from '../../../core/src/memory/contracts.ts'
 
 const maxTurns = 24
 const maxText = 8_000
@@ -12,6 +16,7 @@ interface Turn {
   user: string
   assistant: string
   reusable: boolean
+  contextSources?: StageMemorySource[]
 }
 interface Conversation {
   id: string
@@ -63,6 +68,25 @@ function validTurn(value: unknown): value is Turn {
     && /^[a-f0-9]{64}$/.test(value.route) && 'reusable' in value && typeof value.reusable === 'boolean'
     && 'user' in value && typeof value.user === 'string' && value.user.length <= maxText
     && 'assistant' in value && typeof value.assistant === 'string' && value.assistant.length <= maxText
+}
+
+function storedSources(input: unknown): StageMemorySource[] | undefined {
+  if (!Array.isArray(input) || !input.length || input.length > LIA_MEMORY_LIMITS.retrieved)
+    return undefined
+  const sources: StageMemorySource[] = []
+  for (const value of input) {
+    if (!object(value) || Object.keys(value).length !== 5)
+      return undefined
+    const { id, updatedAt, kind, mode, scope } = value
+    if (typeof id !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)
+      || typeof updatedAt !== 'string' || updatedAt.length > 40 || !Number.isFinite(Date.parse(updatedAt))
+      || (kind !== 'note' && kind !== 'project-resume') || (mode !== 'selected' && mode !== 'recalled')
+      || (scope !== 'global' && scope !== 'project' && scope !== 'conversation')
+      || (kind === 'project-resume' && (scope !== 'project' || mode !== 'selected')))
+      return undefined
+    sources.push({ id, updatedAt, kind, mode, scope })
+  }
+  return sources
 }
 
 export function isStageDraftText(value: unknown): value is string {
@@ -134,7 +158,10 @@ export function createStageHistory(path: string) {
       enabled,
       hasDraft: draft !== undefined,
       revision: revisionOf(current(state)),
-      turns: turns.map(({ user, assistant }) => ({ user, assistant })),
+      turns: turns.map(({ user, assistant, contextSources }) => {
+        const sources = assistant && storedSources(contextSources)
+        return { user, assistant, ...(sources ? { contextSources: sources } : {}) }
+      }),
       activeId: state.activeId,
       projectName: current(state).project?.name,
       conversations: state.conversations.map(({ id, turns, project }) => ({
@@ -232,6 +259,8 @@ export function createStageHistory(path: string) {
         return undefined
       turn[side] = ''
       turn.reusable = false
+      if (side === 'assistant')
+        delete turn.contextSources
       if (!turn.user && !turn.assistant)
         active.turns.splice(index, 1)
       await write(state)
@@ -260,7 +289,10 @@ export function createStageHistory(path: string) {
       const state = await read()
       const active = current(state)
       if (active.enabled && validTurn(turn)) {
-        active.turns = [...active.turns, turn].slice(-maxTurns)
+        const { route, user, assistant, reusable } = turn
+        const sources = assistant && storedSources(turn.contextSources)
+        active.turns = [...active.turns, { route, user, assistant, reusable,
+          ...(sources ? { contextSources: sources } : {}) }].slice(-maxTurns)
         await write(state)
       }
     },

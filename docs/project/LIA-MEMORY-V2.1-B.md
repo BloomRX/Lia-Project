@@ -75,6 +75,9 @@ ou imagem. A resposta fica visível na sessão, fora do histórico em disco
 e do contexto de mensagens posteriores. A leitura em voz alta fica
 restrita ao caminho local. A Lia não grava alterações no arquivo original.
 
+**Contexto enviado à IA** mostra o caminho relativo e as linhas junto à
+resposta. Essa indicação segue o ciclo da troca, apenas durante a sessão.
+
 O gate passou no Electron Windows com arquivos reais de teste, servidor
 HTTP local sintético e respostas de diálogo injetadas após verificar
 as opções nativas. Confirmou cancelamento, remoção, rejeição de arquivo

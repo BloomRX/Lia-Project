@@ -601,14 +601,57 @@ try {
   await resumePanel().getByText(checkpointEdited, { exact: true }).waitFor()
   assert.equal(await resumePanel().getByText(checkpointText, { exact: true }).count(), 0)
   await page.screenshot({ path: join(root, 'captures', 'ponto-retomada.png') })
-  await submit(page, 'Pergunta comum sobre o Farol.', requests.length + 1)
+  const answerSources = index => page.locator('#messages .message')
+    .filter({ has: page.getByText(`Lia: Resposta ${index}`, { exact: true }) }).locator('.message-context')
+  const recalledIndex = requests.length + 1
+  await submit(page, 'Pergunta comum sobre o Farol.', recalledIndex)
   assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72/)
+  await page.waitForFunction(() => document.querySelector('#message').value === '')
+  await answerSources(recalledIndex).getByText('Contexto enviado à IA · 3', { exact: true }).click()
+  await answerSources(recalledIndex).getByText(/Nota do projeto · Recuperado da memória/u).waitFor()
+  assert.equal(await answerSources(recalledIndex).getByText(/cobre-/u).count(), 0)
+  await page.waitForFunction(() => {
+    const log = document.querySelector('#messages').getBoundingClientRect()
+    const list = document.querySelector('#messages .message-context[open] ul')?.getBoundingClientRect()
+    return list && list.top >= log.top && list.bottom <= log.bottom
+  })
+  await page.screenshot({ path: join(root, 'captures', 'contexto-recuperado.png') })
   await useResume().click()
   assert.equal(await page.getByLabel('Mensagem', { exact: true }).evaluate(element => element === document.activeElement), true)
-  await submit(page, 'Diga qual é a próxima amostra que registrei.', requests.length + 1)
+  const selectedIndex = requests.length + 1
+  await submit(page, 'Diga qual é a próxima amostra que registrei.', selectedIndex)
   assert.match(requests.at(-1).messages.at(-1).content, /cobre-72/)
-  await submit(page, 'Pergunta seguinte sobre o Farol.', requests.length + 1)
+  const unrelatedIndex = requests.length + 1
+  await submit(page, 'Pergunta seguinte.', unrelatedIndex)
   assert.doesNotMatch(JSON.stringify(requests.at(-1)), /cobre-54|cobre-72/)
+  assert.equal(await answerSources(unrelatedIndex).count(), 0)
+
+  await app.close()
+  app = await launch()
+  page = await app.firstWindow()
+  page.setDefaultTimeout(10_000)
+  page.on('dialog', dialog => dialog.accept())
+  const selectedSources = answerSources(selectedIndex)
+  await selectedSources.getByText('Contexto enviado à IA · 1', { exact: true }).click()
+  await selectedSources.getByText(/Ponto de retomada do projeto · Escolhido por você/u).waitFor()
+  await selectedSources.getByRole('button', { name: 'Ver fonte', exact: true }).click()
+  const row = page.locator('#memory-entries li').filter({ hasText: checkpointEdited })
+  await row.waitFor()
+  assert.equal(await row.evaluate(element => element === document.activeElement), true)
+  const historyDocument = await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8')
+  assert.doesNotMatch(historyDocument, /cobre-54|cobre-72/)
+  assert.match(historyDocument, /"kind":"project-resume"/)
+  const memoryFile = join(root, 'profile', 'lia-memory.json')
+  const memoryFixture = JSON.parse(await readFile(memoryFile, 'utf8'))
+  const editedPoint = memoryFixture.entries.find(entry => entry.projectResume)
+  assert.ok(editedPoint)
+  editedPoint.text = 'Farol: próxima revisão no módulo principal.'
+  editedPoint.updatedAt = new Date(Date.parse(editedPoint.updatedAt) + 1).toISOString()
+  await writeFile(memoryFile, JSON.stringify(memoryFixture))
+  assert.equal(await row.count(), 1)
+  await selectedSources.getByRole('button', { name: 'Ver fonte', exact: true }).click()
+  await selectedSources.getByText('A versão original foi alterada ou removida.', { exact: true }).waitFor()
+  assert.equal(await row.count(), 0)
   await openHistory(page)
   selector = page.getByLabel('Conversa ativa')
   const betaCheckpoint = await selector.locator('option').filter({ hasText: /^Beta ·/ }).getAttribute('value')
@@ -622,6 +665,8 @@ try {
   await page.getByText('Conversa limpa.', { exact: true }).waitFor()
   const projectCheckpoint = { review: true, cancelled: true, restart: true, edited: true, noAutomaticRecall: true,
     selectedForOneMessage: true, composerFocused: true, isolatedProjects: true, savedHistoryUsedAsReference: true }
+  const contextSources = { recalled: true, selected: true, absentInUnrelated: true, reopened: true,
+    opensOriginal: true, changedVersionReported: true, sourceTextExcludedFromHistory: true }
 
   const savedDraft = 'Rascunho privado da conversa Alfa.\nRever a lista de observações.'
   const composer = () => page.getByLabel('Mensagem', { exact: true })
@@ -746,6 +791,7 @@ try {
   report.singleMessageRemoved = { dialogResponse: 'injected', remainingReplyVisible: true }
   report.scopedMemory = { explicitScope: true, projectIsolation: true, conversationIsolation: true, globalsRecalled: true, restart: true, scopedExport: true }
   report.projectCheckpoint = projectCheckpoint
+  report.contextSources = contextSources
   report.memoryLifecycle = { reopened: true, lexicalRecall: true, expiredExcluded: true, edited: true, exported: true, deletionExcluded: true, dialogResponse: 'injected' }
   report.memoryClear = { dialogResponse: 'injected', cancelPreservedNote: true, clearPreservedConversation: true, focusRestored: true }
   report.hubCatalog = { source: withPublishedHub ? 'published Hub index' : 'synthetic index', listed: listedHubCapabilities, filtered: true, inspected: true }

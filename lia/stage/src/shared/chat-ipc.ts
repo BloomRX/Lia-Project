@@ -1,3 +1,16 @@
+import type { LiaMemoryReference } from '../../../core/src/memory/contracts.ts'
+
+export type StageMemorySource = LiaMemoryReference & { mode: 'selected' | 'recalled' }
+
+export interface StageMarkdownSource {
+  kind: 'markdown'
+  path: string
+  lineStart: number
+  lineEnd: number
+}
+
+export type StageContextSource = StageMarkdownSource | StageMemorySource
+
 export interface StageMemorySelection {
   id: string
   updatedAt: string
