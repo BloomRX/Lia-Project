@@ -8,7 +8,8 @@ param(
   [switch]$RequireAttribution,
   [switch]$RequireIndependent,
   [switch]$RequireBranding,
-  [switch]$RequireAvatarRig
+  [switch]$RequireAvatarRig,
+  [switch]$RequireMemoryResume
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +53,7 @@ if (($LocalModelPort -gt 0) -ne [bool]$LocalModel -or ($LocalModel -and ($Previo
 }
 
 if ($DirectStageConversation -and $PreviousInstaller) { throw 'A conversa direta exige instalação limpa.' }
+if ($RequireMemoryResume -and $PreviousInstaller) { throw 'O ensaio de memória exige instalação limpa.' }
 
 if (Get-PreviewRegistration) {
   throw 'Já existe uma instalação da prévia neste usuário. Use um perfil de teste dedicado.'
@@ -62,6 +64,7 @@ New-Item -ItemType Directory -Path $evidence | Out-Null
 Write-Output "Evidências em $evidence"
 $destination = Join-Path $evidence 'installed'
 $launcher = Join-Path $destination 'Lia.exe'
+$installedStage = Join-Path $destination 'resources/stage/LiaStage.exe'
 $stageArchive = Join-Path $destination 'resources\stage\resources\app.asar'
 $uninstaller = Join-Path $destination 'Uninstall Lia.exe'
 $upgradeProfile = Join-Path $evidence 'profile'
@@ -74,6 +77,8 @@ $report = [ordered]@{
   attributionSha256 = $null
   replacement = $null
   installedAvatarRig = if ($RequireAvatarRig) { $false } else { $null }
+  installedMemoryResume = if ($RequireMemoryResume) { $false } else { $null }
+  installedMemoryResumeSource = $null
   lifecycle = $false
   installedConversation = $null
   conversationThroughLauncher = $null
@@ -136,10 +141,22 @@ try {
     if (!$report.replacement) { throw 'O Stage instalado não mudou. Confira se os instaladores são de builds distintos.' }
   }
   if ($RequireAvatarRig) {
-    $installedStage = Join-Path $destination 'resources/stage/LiaStage.exe'
     & node (Join-Path $PSScriptRoot 'check-native-avatar-rig.mjs') "--installed-stage=$installedStage"
     if ($LASTEXITCODE -ne 0) { throw 'A animação humanoide falhou no Stage instalado.' }
     $report['installedAvatarRig'] = $true
+  }
+  if ($RequireMemoryResume) {
+    $memoryArguments = @("--installed-stage=$installedStage")
+    if ($LocalModelPort) { $memoryArguments += @("--local-port=$LocalModelPort", "--local-model=$LocalModel") }
+    $originalRunnerTemp = $env:RUNNER_TEMP
+    try {
+      $env:RUNNER_TEMP = $evidence
+      & node (Join-Path $PSScriptRoot 'check-native-memory-note.mjs') @memoryArguments
+      if ($LASTEXITCODE -ne 0) { throw 'A retomada com memória falhou no Stage instalado.' }
+      $report['installedMemoryResume'] = $true
+      $report['installedMemoryResumeSource'] = if ($LocalModelPort) { 'operator-loopback' } else { 'synthetic-loopback' }
+    }
+    finally { $env:RUNNER_TEMP = $originalRunnerTemp }
   }
   & node --experimental-strip-types (Join-Path $PSScriptRoot 'check-native-stage.mjs') @gateArguments
   if ($LASTEXITCODE -ne 0) { throw 'O Launcher instalado falhou no gate de ciclo de vida.' }
@@ -159,7 +176,8 @@ finally {
   if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
     $report['uninstallExitCode'] = $process.ExitCode
-    $report['uninstall'] = $process.ExitCode -eq 0 -and !(Test-Path -LiteralPath $launcher) -and !(Get-PreviewRegistration)
+    $report['uninstall'] = $process.ExitCode -eq 0 -and !(Test-Path -LiteralPath $launcher) -and !(Get-PreviewRegistration) -and
+       !(Test-Path -LiteralPath $installedStage) -and !(Test-Path -LiteralPath $stageArchive)
   }
   if ($report.uninstall -and $report.profilePreserved) {
     $report['testProfilePreservedAfterUninstall'] = $false

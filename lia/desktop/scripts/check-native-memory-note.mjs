@@ -1,19 +1,41 @@
 import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
 import { _electron } from 'playwright'
 
 assert.equal(process.platform, 'win32', 'O gate usa o Electron no Windows.')
+const { values } = parseArgs({ options: {
+  'installed-stage': { type: 'string' },
+  'local-port': { type: 'string' },
+  'local-model': { type: 'string' },
+} })
+const localPort = Number(values['local-port'] ?? 0)
+const localModel = values['local-model']
+assert.ok((values['local-port'] === undefined && localModel === undefined)
+  || (Number.isInteger(localPort) && localPort > 0 && localPort <= 65_535
+    && typeof localModel === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(localModel)),
+'Informe a porta e o identificador do modelo local em conjunto.')
+let installed
+if (values['installed-stage'] !== undefined) {
+  assert.ok(isAbsolute(values['installed-stage']), 'Informe o caminho absoluto do Stage instalado.')
+  const executable = await realpath(values['installed-stage'])
+  assert.equal(basename(executable).toLowerCase(), 'liastage.exe')
+  const archive = await realpath(join(dirname(executable), 'resources', 'app.asar'))
+  const asarSha256 = createHash('sha256').update(await readFile(archive)).digest('hex')
+  installed = { executable, archive, asarSha256, verifiedLaunches: 0 }
+}
 const stage = fileURLToPath(new URL('../../stage/', import.meta.url))
 const root = await mkdtemp(join(process.env.RUNNER_TEMP ?? tmpdir(), 'lia-native-memory-note-'))
 console.log('Evidências em ' + root)
 const requests = []
-const server = createServer(async (request, response) => {
+const server = localPort ? undefined : createServer(async (request, response) => {
   const chunks = []
   for await (const chunk of request)
     chunks.push(chunk)
@@ -28,20 +50,46 @@ const localVoiceNotice = 'Para ouvir uma resposta que usa uma nota, selecione um
 const longAnswer = 'Resposta longa da fixture. '.repeat(22).trim()
 const reviewedNote = 'Levar as coordenadas do farol para a próxima reunião.'
 const reply = index => index === 3 ? longAnswer : 'Resposta sintética ' + index + (index === 1 ? '. ' + note : '')
-const report = { result: 'FAIL', service: 'HTTP sintético em loopback', checks: {}, rendererErrors: 0, exitCodes: [] }
+const report = {
+  result: 'FAIL',
+  service: localPort ? 'API de chat local fornecida pelo operador' : 'HTTP sintético em loopback',
+  model: localModel ?? 'memory-note-gate',
+  installed,
+  checks: {},
+  rendererErrors: 0,
+  exitCodes: [],
+}
 let app
 let phase = 'provisionamento'
 
 async function openStage() {
+  const profile = join(root, 'profile')
+  const env = { ...process.env, LIA_USER_DATA: root, LIA_STAGE_PROFILE_DIR: profile }
+  for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'LIA_MANAGED', 'LIA_RUNTIME_STATE_DIR'])
+    delete env[key]
   app = await _electron.launch({
-    executablePath: join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    args: [join(stage, 'out', 'main', 'index.js')],
-    env: { ...process.env, LIA_USER_DATA: root, LIA_STAGE_PROFILE_DIR: join(root, 'profile') },
+    executablePath: installed?.executable ?? join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    args: installed ? [] : [join(stage, 'out', 'main', 'index.js')],
+    cwd: installed ? root : undefined,
+    env,
   })
   const page = await app.firstWindow()
   page.setDefaultTimeout(10_000)
   page.on('pageerror', () => { report.rendererErrors++ })
-  report.electron = await app.evaluate(() => process.versions.electron)
+  const runtime = await app.evaluate(({ app }) => ({
+    electron: process.versions.electron, packaged: app.isPackaged, archive: app.getAppPath(),
+    executable: process.execPath, userData: app.getPath('userData'),
+  }))
+  report.electron = runtime.electron
+  assert.equal(runtime.packaged, Boolean(installed))
+  assert.equal(await realpath(runtime.userData), await realpath(profile))
+  if (installed) {
+    assert.equal(await realpath(runtime.executable), installed.executable)
+    const archive = await realpath(runtime.archive)
+    assert.equal(archive, installed.archive)
+    assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'), installed.asarSha256)
+    installed.verifiedLaunches++
+  }
   return page
 }
 async function closeStage() {
@@ -67,35 +115,88 @@ async function selectNote(page, text = note) {
   await page.getByRole('button', { name: 'Usar no próximo envio', exact: true }).click()
   await page.getByText('Nota para o próximo envio com IA local · ' + text, { exact: true }).waitFor()
 }
-async function submit(page, text, index) {
+async function sendMessage(page, text) {
   await page.getByLabel('Mensagem', { exact: true }).fill(text)
   await page.getByRole('button', { name: 'Enviar', exact: true }).click()
+}
+async function submit(page, text, index) {
+  await sendMessage(page, text)
   await page.getByText('Lia: ' + reply(index), { exact: true }).waitFor()
 }
 
-try {
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const providerId = 'local-chat'
-  const modelId = 'memory-note-gate'
-  await Promise.all([
-    writeFile(join(root, 'lia-product.json'), JSON.stringify({
-      provider: { chat: { preferred: { providerId, modelId } } },
-      setup: { completed: true },
-      voice: { enabled: true, autoPlay: true, tts: { preferred: { providerId: 'openai-audio-speech', voiceId: 'alloy' } } },
-    })),
-    writeFile(join(root, 'lia-transports.json'), JSON.stringify({
-      schemaVersion: 1, revision: 1,
-      records: [{
-        id: providerId, providerId, definitionId: providerId, type: 'http', protocol: 'chat-completions',
-        baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
-        modelIds: [modelId], adapterOptions: { localOnly: true, allowUnauthenticated: true },
-        enabled: true, metadata: {}, credentialRef: { scope: providerId, key: 'apiKey' },
-      }],
-      tombstones: [], migration: { version: 1, imported: [] },
-    })),
-  ])
+async function verifyRealMemoryResume() {
+  const code = 'LIA-' + randomBytes(5).toString('hex').toUpperCase()
+  const checkpoint = 'Chave de retomada acordada para a iniciativa Neblina: ' + code + '.'
 
+  phase = 'conversa com o modelo local'
+  let page = await openStage()
+  await createProject(page, 'Projeto Neblina')
+  await page.getByLabel('Guardar histórico', { exact: true }).check()
+  await page.getByText('Histórico ativado.', { exact: true }).waitFor()
+  await openPanel(page, 'Avatar', '#avatar-picker')
+  await page.waitForFunction(() => !document.querySelector('#avatar-picker').disabled)
+  await page.getByLabel('Abrir avatar VRM', { exact: true }).setInputFiles(join(stage, 'test', 'fixtures', 'robo-pendulo.vrm'))
+  await page.getByText('Avatar carregado.', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Lembrar este avatar', exact: true }).click()
+  await page.getByText('Avatar salvo neste perfil.', { exact: true }).waitFor()
+
+  const start = performance.now()
+  await sendMessage(page, 'Responda apenas com a palavra PRONTO, sem pontuação.')
+  const first = page.getByText(/^Lia:.*PRONTO/i)
+  await first.waitFor({ timeout: 60_000 })
+  report.firstReplyMs = Math.round(performance.now() - start)
+  assert.equal(await page.getByText(code, { exact: false }).count(), 0)
+  report.checks.localModelRepliedBeforeCreatingNote = true
+
+  phase = 'gravação do ponto de retomada'
+  await page.getByRole('button', { name: /^Criar nota — Lia:/ }).click()
+  const review = page.getByRole('dialog', { name: 'Criar nota da conversa' })
+  await review.getByLabel('Texto da nota', { exact: true }).fill(checkpoint)
+  await review.getByLabel('Escopo da nota', { exact: true }).selectOption('project')
+  await page.screenshot({ path: join(root, 'revisao-de-nota.png') })
+  await review.getByRole('button', { name: 'Salvar nota', exact: true }).click()
+  await review.waitFor({ state: 'hidden' })
+  await page.getByText('Nota salva.', { exact: true }).waitFor()
+  await closeStage()
+
+  phase = 'retomada com o modelo local'
+  page = await openStage()
+  await page.getByText(/^Lia:.*PRONTO/i).waitFor()
+  await openPanel(page, 'Avatar', '#avatar-picker')
+  await page.getByText('Avatar carregado.', { exact: true }).waitFor()
+  report.checks.chatAndTestAvatarRestored = true
+  await openPanel(page, 'Memória', '#memory-controls')
+  await page.getByLabel('Usar minhas notas', { exact: true }).check()
+  await page.getByText('Preferência salva.', { exact: true }).waitFor()
+  await selectNote(page, checkpoint)
+  const original = await page.evaluate(async () => {
+    const state = await window.liaStageMemory.get()
+    return { id: state.value.entries[0].id, updatedAt: state.value.entries[0].updatedAt }
+  })
+  const startResume = performance.now()
+  await sendMessage(page, 'Qual é o identificador combinado para a próxima sessão? Responda só com o valor.')
+  await page.getByText(new RegExp('^Lia:.*' + code, 'is')).waitFor({ timeout: 60_000 })
+  report.resumedReplyMs = Math.round(performance.now() - startResume)
+  await page.locator('#chat-memory').waitFor({ state: 'hidden' })
+  await page.locator('#messages').scrollIntoViewIfNeeded()
+  await page.screenshot({ path: join(root, 'retomada-modelo-local.png') })
+  report.checks.modelReturnedExactCodeFromReviewedNote = true
+
+  phase = 'isolamento em outro projeto'
+  await createProject(page, 'Projeto Horizonte')
+  await page.waitForFunction(() => document.querySelector('#memory-entries').childElementCount === 0)
+  assert.equal(await page.getByText(checkpoint, { exact: true }).count(), 0)
+  const refused = await page.evaluate(async (reference) => {
+    const current = await window.liaStageChat.history()
+    return window.liaStageChat.send('Qual é o identificador?', undefined, false, {
+      ...reference, conversationId: current.activeId,
+    })
+  }, original)
+  assert.deepEqual(refused, { ok: false, code: 'memory-note-unavailable' })
+  report.checks.noteRefusedInOtherProject = true
+}
+
+async function verifySyntheticMemoryResume() {
   phase = 'criação da nota'
   let page = await openStage()
   await createProject(page, 'Projeto Antena')
@@ -245,6 +346,39 @@ try {
   await page.getByText(note, { exact: true }).waitFor()
   assert.equal(await page.getByText(reviewedNote, { exact: true }).count(), 0)
   report.checks.reviewedNoteResumesAfterRestartAndStaysInProject = true
+}
+
+try {
+  if (server) {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+  }
+  const providerId = 'local-chat'
+  const modelId = report.model
+  await Promise.all([
+    writeFile(join(root, 'lia-product.json'), JSON.stringify({
+      provider: { chat: { preferred: { providerId, modelId } } },
+      setup: { completed: true },
+      voice: localPort ? { enabled: false } : { enabled: true, autoPlay: true, tts: { preferred: { providerId: 'openai-audio-speech', voiceId: 'alloy' } } },
+    })),
+    writeFile(join(root, 'lia-transports.json'), JSON.stringify({
+      schemaVersion: 1, revision: 1,
+      records: [{
+        id: providerId, providerId, definitionId: providerId, type: 'http', protocol: 'chat-completions',
+        baseUrl: 'http://127.0.0.1:' + (localPort || server.address().port) + '/v1',
+        modelIds: [modelId], adapterOptions: { localOnly: true, allowUnauthenticated: true },
+        enabled: true, metadata: {}, credentialRef: { scope: providerId, key: 'apiKey' },
+      }],
+      tombstones: [], migration: { version: 1, imported: [] },
+    })),
+  ])
+
+  if (localPort) {
+    await verifyRealMemoryResume()
+  }
+  else {
+    await verifySyntheticMemoryResume()
+  }
 
   await closeStage()
   assert.equal(report.rendererErrors, 0)
@@ -256,8 +390,10 @@ catch (error) {
 }
 finally {
   await app?.close().catch(() => { report.result = 'FAIL' })
-  server.closeAllConnections()
-  await new Promise(resolve => server.close(resolve))
+  if (server) {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2), { flag: 'wx' })
   console.log(report.result + ' · ' + root)
 }

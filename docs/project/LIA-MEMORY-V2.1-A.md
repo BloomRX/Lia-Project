@@ -131,3 +131,33 @@ preferências. O rascunho de mensagem e o editor de Memória ficam separados.
   com quatro saídas de aplicativo em zero e nenhum erro no Renderer.
 - PASS automatizado. Oito testes de memória e quatro de histórico.
   Lint, typecheck, build do Stage e checagem do diff passaram.
+
+## Retomada no Stage instalado
+
+PASS Windows 11 x64. Pacote privado NSIS 0.0.1 da publicação `b4edac04`,
+Electron 43.4.1, llama.cpp 12424 e Qwen3.5-9B-Q4_K_M em loopback. Duas
+aberturas conferiram o executável, o mesmo ASAR e o perfil descartável.
+O Stage restaurou histórico e o VRM Robô Pêndulo. Uma nota revisada
+guardou o único código sintético usado no ensaio. Depois de reiniciar,
+o Qwen devolveu o código na resposta à pergunta que omitia seu valor.
+O Main recusou a mesma nota com o identificador da conversa de outro
+projeto. As duas saídas foram zero, sem erros do Renderer. A
+desinstalação removeu pasta, Stage, ASAR e registro da prévia. A conversa
+do gate foi executada pelo Stage instalado aberto diretamente.
+
+- Inicialização do modelo em 29,7 s. Primeira resposta em 15,0 s.
+  Resposta da retomada em 3,8 s, com prefixo recente em cache no motor.
+- RAM livre de 4.952 MiB antes para 301 MiB após carregar o modelo.
+  Working set de 5.824 MiB do processo. É uma amostra de pressão de
+  memória, sem comparação de backends ou medição de impacto em jogos.
+- SHA-256 do instalador:
+  `986fc9727d01514bb1a92ffa041d6a078feee6c3803a36d58faa3c7c45cf8339`.
+  SHA-256 do ASAR:
+  `278d9ef3fdf7e2c9808d065ee1880667ab1ea3ad46fa08529c16c47d2376418f`.
+
+O [roteiro Windows](../../Tests/windows/README-completion.md) mostra como
+repetir o gate. A variante no CI usa HTTP local sintético com o mesmo
+binário instalado. O tempo observado não estabelece desempenho geral
+para conversa, voz ou outros modelos. A evidência Windows, a configuração
+do motor e as capturas ficam em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-memoria-instalada/`.

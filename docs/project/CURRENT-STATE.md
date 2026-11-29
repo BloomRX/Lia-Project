@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Memória com modelo local no Stage instalado.** O NSIS privado de `b4edac04` confirmou gravação do texto revisado, reabertura e resposta com o código guardado pelo Qwen 3.5 9B em llama.cpp. O ensaio restaurou o Robô Pêndulo e recusou a mesma nota em outro projeto. O CI exercita o mesmo executável instalado com HTTP sintético. [Perfil de teste, medições e limites](LIA-MEMORY-V2.1-A.md#retomada-no-stage-instalado)
+
 - **Criar nota da conversa.** A ação em cada mensagem do Stage abre uma revisão editável com escopo inicial da conversa. Salvar usa o mesmo armazenamento local de Memória. O Electron Windows confirmou cancelamento, gravação apenas do texto revisado e retomada após reiniciar, com isolamento entre projetos. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#criar-uma-nota-da-conversa)
 
 - **Nota escolhida no próximo envio.** A Memória do Stage permite escolher uma nota salva, ver o trecho no compositor e retirá-lo antes de enviar. O Main confere a revisão, o escopo e a expiração e usa a nota somente com IA local. Respostas desse envio exigem voz local. O Electron Windows confirmou continuidade após reiniciar, remoção da seleção e isolamento entre projetos com HTTP local sintético. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#usar-uma-nota-no-próximo-envio)
