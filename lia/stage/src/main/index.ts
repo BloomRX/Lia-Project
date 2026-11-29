@@ -22,6 +22,7 @@ import { createTransportRepository } from '../../../core/src/transports/reposito
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
+import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceReadPackagedAvatar, stagePresenceReplace } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
@@ -186,7 +187,10 @@ async function main(): Promise<void> {
     microphoneUntil = 0
     microphoneGranted = false
   }
-  const cancel = () => active?.abort()
+  const cancel = () => {
+    send.clearProposal()
+    active?.abort()
+  }
   const cancelOperations = () => {
     releaseMicrophone()
     cancel()
@@ -651,7 +655,7 @@ async function main(): Promise<void> {
   })
 
   ipcMain.handle(stageChatSend, async (event, input: unknown, image?: unknown, allowClock?: unknown, selectedNote?: unknown) => {
-    if (!authorized(event))
+    if (closingStage || !authorized(event))
       return { ok: false, code: 'invalid' }
     if (active || imageCopy || updatingHistory)
       return { ok: false, code: 'busy' }
@@ -687,6 +691,10 @@ async function main(): Promise<void> {
   ipcMain.handle(stageChatCancel, (event) => {
     if (authorized(event))
       cancel()
+  })
+  ipcMain.handle(stageChatDismissClock, (event, id: unknown) => {
+    if (authorized(event) && typeof id === 'string' && id.length === 36)
+      send.clearProposal(id)
   })
   ipcMain.handle(stageChatSpeak, async (event, request: unknown) => {
     if (!authorized(event) || voiceBlockedForRecording())

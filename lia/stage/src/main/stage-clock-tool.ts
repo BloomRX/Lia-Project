@@ -2,6 +2,10 @@ import type { ChatRequest, ProviderConfig, ProviderRuntime } from '../../../core
 
 import { ProviderError } from '../../../core/src/providers/index.ts'
 
+export function readLocalClock(locale: string) {
+  return new Date().toLocaleString(locale, { dateStyle: 'short', timeStyle: 'long' })
+}
+
 const clock = {
   type: 'function',
   function: {
@@ -39,7 +43,7 @@ export async function chatWithLocalClock(
   if (!await authorizeFollowUp())
     throw new ProviderError('configuration')
   signal.throwIfAborted()
-  const result = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'long' })
+  const result = readLocalClock('pt-BR')
   return runtime.chat(config, {
     ...request,
     messages: [

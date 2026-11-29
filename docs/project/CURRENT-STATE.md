@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Relógio sugerido no chat.** Perguntas diretas sobre a data ou a hora oferecem consulta e envio comum. A consulta exige confirmação nativa e mostra a leitura do sistema para perguntas sem nota selecionada. O Electron Windows confirmou os dois caminhos, recusa, foco e revogação do plano após edição. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#sugestão-contextual-do-relógio)
+
 - **Rascunho local por conversa.** O Stage permite guardar e retomar o texto do compositor após reiniciar. A ação funciona com o histórico desativado e exige confirmação para substituir ou apagar a cópia. O Electron Windows confirmou retomada, isolamento, foco e ausência de envio automático em português e inglês. [Fluxo e limites](LIA-MEMORY-V2.1-A.md#guardar-e-retomar-um-rascunho)
 
 - **Fala local inicia com um trecho menor.** O Stage pode dividir a resposta em três trechos de tamanho próximo para começar a leitura mais cedo. Com o mesmo texto no Electron Windows, o início caiu de 7,74 s para 5,51 s e a maior pausa de 4,10 s para 1,96 s. É possível pedir a leitura novamente logo após Parar. [Medições e gate](LIA-MEMORY-V2.1-A.md#início-mais-cedo-com-três-trechos)

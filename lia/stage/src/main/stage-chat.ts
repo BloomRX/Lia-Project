@@ -3,11 +3,11 @@ import type { LiaProductConfigRead } from '@lia/core/product/config'
 import type { TransportSnapshot } from '../../../core/src/transports/contracts.ts'
 import type { LiaMemoryResult } from '../../../core/src/memory/contracts.ts'
 import type { LiaSelectedMemory } from '../../../core/src/memory/store.ts'
-import type { StageMemorySelection } from '../shared/chat-ipc.ts'
+import type { StageClockChoice, StageMemorySelection } from '../shared/chat-ipc.ts'
 import type { CognitiveTurn } from './stage-cognition.ts'
 import type { createStageHistory } from './stage-history.ts'
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { brainRequirementForChatTurn, createProductionBrainAutomaticPolicy, createProductionBrainCatalog, decideBrainRouteFromProductState } from '@lia/core'
 
@@ -15,8 +15,9 @@ import { credentialForDestination } from '../../../core/src/credentials/destinat
 import { LIA_MEMORY_LIMITS } from '../../../core/src/memory/contracts.ts'
 import { findLiaAiProviderByStageProviderId, ProviderError, ProviderRegistry, ProviderRuntime } from '../../../core/src/providers/index.ts'
 import { maxStageImageBytes } from '../shared/chat-image.ts'
-import { chatWithLocalClock } from './stage-clock-tool.ts'
-import { composeStageContext, decideStageTurn, defaultPersonality } from './stage-cognition.ts'
+import { stageLocale, stageText } from '../shared/locale.ts'
+import { chatWithLocalClock, readLocalClock } from './stage-clock-tool.ts'
+import { asksForLocalTime, composeStageContext, decideStageTurn, defaultPersonality } from './stage-cognition.ts'
 
 interface StageChatDependencies {
   fetch?: typeof globalThis.fetch
@@ -31,7 +32,9 @@ interface StageChatDependencies {
 
 export type StageChatResult
   = | { ok: true, text: string, historyUnavailable?: true, localVoiceOnly?: true }
-    | { ok: false, code: 'capability-suggested' | 'confirmation-required', capability: 'local-clock' }
+    | { ok: false, code: 'capability-suggested', capability: 'local-clock', proposalId: string }
+    | { ok: false, code: 'confirmation-required', capability: 'local-clock' }
+    | { ok: false, code: 'proposal-unavailable' }
     | { ok: false, code: 'invalid' | 'image-invalid' | 'image-unavailable' | 'configuration' | 'persona-unavailable' | 'memory-note-unavailable' | 'memory-note-local-only' | 'tool-unavailable' | 'unavailable' | 'cancelled' | 'busy' | 'credentials' | 'timeout' | 'rate-limit' }
 
 const historyTurns = 6
@@ -62,8 +65,20 @@ function readMemorySelection(input: unknown): StageMemorySelection | undefined {
   return { id, updatedAt, conversationId }
 }
 
+function readClockChoice(input: unknown): StageClockChoice | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 2
+    || !Object.hasOwn(input, 'proposalId') || !Object.hasOwn(input, 'choice'))
+    return undefined
+  const { proposalId, choice } = input as Partial<StageClockChoice>
+  if (typeof proposalId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(proposalId)
+    || (choice !== 'consult' && choice !== 'without-clock'))
+    return undefined
+  return { proposalId, choice }
+}
+
 export function createStageChat({ fetch, storage, recallMemory, recallSelectedMemory, readCredential, readPersona, readProduct, readTransports }: StageChatDependencies) {
   let history: { route: string, turns: CognitiveTurn[] } | undefined
+  let clockProposal: { id: string, text: string, selection?: StageMemorySelection, route: string } | undefined
 
   function unavailableConfiguration(): StageChatResult {
     history = undefined
@@ -121,10 +136,27 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
     else if (!definition.requiresApiKey || destination.protocol !== 'https:') {
       return 'configuration'
     }
-    return { providerId, modelId, requestModel, definition, transportId: record.id, destination, customCard }
+    const locale = stageLocale(product.status === 'ok' ? product.value.preferences?.language : undefined)
+    return { providerId, modelId, requestModel, definition, transportId: record.id, destination, customCard, locale }
+  }
+
+  function routeKey(route: Exclude<Awaited<ReturnType<typeof resolveRoute>>, string>) {
+    return JSON.stringify([route.transportId, route.providerId, route.modelId, route.requestModel, route.destination.href, route.customCard])
+  }
+
+  async function saveTurn(result: Extract<StageChatResult, { ok: true }>, route: string, text: string, reusable: boolean): Promise<StageChatResult> {
+    try {
+      await storage?.append({ route, user: text, assistant: result.text.slice(0, 8_000), reusable })
+      return result
+    }
+    catch {
+      return { ...result, historyUnavailable: true }
+    }
   }
 
   async function send(input: unknown, signal: AbortSignal, image?: unknown, intent?: unknown, confirmClock?: () => Promise<boolean>, selectedNote?: unknown): Promise<StageChatResult> {
+    const previousProposal = clockProposal
+    clockProposal = undefined
     if (typeof input !== 'string' || input.length > 8_000 || !input.trim())
       return { ok: false, code: 'invalid' }
     const attachment = image === undefined ? undefined : imageContent(image)
@@ -133,7 +165,12 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
     const selection = readMemorySelection(selectedNote)
     if (selectedNote !== undefined && !selection)
       return { ok: false, code: 'invalid' }
-    const decision = decideStageTurn(intent)
+    const text = input.trim()
+    const choice = readClockChoice(intent)
+    if (choice && (!previousProposal || previousProposal.id !== choice.proposalId || previousProposal.text !== text
+      || attachment || JSON.stringify(previousProposal.selection) !== JSON.stringify(selection)))
+      return { ok: false, code: 'proposal-unavailable' }
+    const decision = choice ? (choice.choice === 'consult' ? 'confirm' : 'respond') : decideStageTurn(intent)
     if (decision === 'invalid')
       return { ok: false, code: 'invalid' }
     let selectedNoteUnavailable = false
@@ -142,21 +179,24 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       const initial = await resolveRoute(Boolean(attachment))
       if (typeof initial === 'string')
         return initial === 'configuration' ? unavailableConfiguration() : { ok: false, code: initial }
-      const { providerId, modelId, requestModel, definition, destination, customCard } = initial
+      const { providerId, modelId, requestModel, definition, destination, customCard, locale } = initial
+      const initialKey = routeKey(initial)
+      if (choice && (!definition.localOnly || initialKey !== previousProposal?.route))
+        return { ok: false, code: 'proposal-unavailable' }
       if (selection && !definition.localOnly)
         return { ok: false, code: 'memory-note-local-only' }
       if (decision !== 'respond' && (!definition.localOnly || attachment))
         return { ok: false, code: 'tool-unavailable' }
       const sameRoute = async () => {
         const currentRoute = await resolveRoute(Boolean(attachment))
-        return typeof currentRoute !== 'string' && currentRoute.transportId === initial.transportId
-          && currentRoute.providerId === providerId && currentRoute.modelId === modelId
-          && currentRoute.requestModel === requestModel && currentRoute.destination.href === destination.href
-          && currentRoute.customCard === customCard
+        return typeof currentRoute !== 'string' && routeKey(currentRoute) === initialKey
       }
       signal.throwIfAborted()
-      if (decision === 'suggest')
-        return { ok: false, code: 'capability-suggested', capability: 'local-clock' }
+      if (decision === 'suggest' || (!choice && decision === 'respond' && definition.localOnly && !attachment && asksForLocalTime(text))) {
+        const id = randomUUID()
+        clockProposal = { id, text, selection, route: initialKey }
+        return { ok: false, code: 'capability-suggested', capability: 'local-clock', proposalId: id }
+      }
       if (decision === 'confirm') {
         if (!confirmClock)
           return { ok: false, code: 'confirmation-required', capability: 'local-clock' }
@@ -169,19 +209,26 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
           return unavailableConfiguration()
       }
       const useClock = decision !== 'respond'
-      const personality = customCard ? await readPersona?.(customCard) : defaultPersonality
-      if (!personality)
-        return { ok: false, code: 'persona-unavailable' }
       const scope = [providerId, modelId, destination.href]
       if (customCard)
         scope.push(customCard)
       const route = createHash('sha256').update(JSON.stringify(scope)).digest('hex')
+      if (choice?.choice === 'consult' && !selection && asksForLocalTime(text)) {
+        const result = {
+          ok: true as const,
+          text: `${stageText(locale, 'Relógio deste computador')} · ${readLocalClock(locale)}`,
+          localVoiceOnly: true as const,
+        }
+        return saveTurn(result, route, text, false)
+      }
+      const personality = customCard ? await readPersona?.(customCard) : defaultPersonality
+      if (!personality)
+        return { ok: false, code: 'persona-unavailable' }
       if (history?.route !== route) {
         const saved = await storage?.recall(route).catch(() => [])
         history = { route, turns: saved?.slice(-historyTurns) ?? [] }
       }
       const current = history
-      const text = input.trim()
       const selected = selection ? await recallSelectedMemory?.(selection) : undefined
       const recalled = !selection && definition.localOnly
         ? await recallMemory?.(text.slice(0, LIA_MEMORY_LIMITS.query))
@@ -236,15 +283,8 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       if (!context && !attachment && !useClock)
         current.turns = [...current.turns, { user: text, assistant: response.text.slice(0, 8_000) }].slice(-historyTurns)
       const result = { ok: true as const, text: response.text, ...(selection ? { localVoiceOnly: true as const } : {}) }
-      const turn = { route, user: text, assistant: response.text.slice(0, 8_000), reusable: !context && !useClock }
-      if (storage && !attachment && (!credential || !text.includes(credential))) {
-        try {
-          await storage.append(turn)
-        }
-        catch {
-          return { ...result, historyUnavailable: true }
-        }
-      }
+      if (!attachment && (!credential || !text.includes(credential)))
+        return saveTurn(result, route, text, !context && !useClock)
       return result
     }
     catch (error) {
@@ -263,5 +303,11 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       return { ok: false, code: 'unavailable' }
     }
   }
-  return Object.assign(send, { clearContext() { history = undefined } })
+  return Object.assign(send, {
+    clearProposal(id?: string) {
+      if (id === undefined || id === clockProposal?.id)
+        clockProposal = undefined
+    },
+    clearContext() { history = undefined; clockProposal = undefined },
+  })
 }
