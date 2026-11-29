@@ -11,7 +11,7 @@ import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHist
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceVisibility } from '../shared/chat-ipc.ts'
 import { stageExpressionChanged, stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
-import { stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
+import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 
 import { isExpressionPhase } from '../shared/expression-phase.ts'
 
@@ -94,7 +94,8 @@ contextBridge.exposeInMainWorld('liaStageChat', {
   changeHistory: (action: 'enable' | 'disable' | 'clear') => ipcRenderer.invoke(stageHistoryChange, action),
   send: (message: string, image?: Uint8Array, intent?: boolean | { capability: 'local-clock', mode: 'suggest' }, selection?: StageMemorySelection) => ipcRenderer.invoke(stageChatSend, message, image, intent, selection),
   cancel: () => ipcRenderer.invoke(stageChatCancel),
-  speak: () => ipcRenderer.invoke(stageChatSpeak),
+  speak: (request?: true | string) => ipcRenderer.invoke(stageChatSpeak, request),
+  authorizePlayback: (token: string) => ipcRenderer.invoke(stageChatAuthorizePlayback, token),
   stopSpeech: () => ipcRenderer.invoke(stageChatStopSpeech),
   autoPlay: (enabled?: boolean) => ipcRenderer.invoke(stageVoiceAutoPlay, enabled),
   transcribe: (bytes: Uint8Array, mimeType: string) => ipcRenderer.invoke(stageTranscribe, bytes, mimeType),

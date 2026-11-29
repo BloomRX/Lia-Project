@@ -24,7 +24,7 @@ import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHist
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceReadPackagedAvatar, stagePresenceReplace } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
-import { stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
+import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
 import { stageLocale, stageText } from '../shared/locale.ts'
 import { createStageHubContextReader, isStageHubContextMember, stageHubContextMaxBytes } from './stage-hub-context.ts'
@@ -646,9 +646,19 @@ async function main(): Promise<void> {
     if (authorized(event))
       cancel()
   })
-  ipcMain.handle(stageChatSpeak, event => authorized(event)
-    ? voice.speak(lastAnswer?.text, lastAnswer?.localVoiceOnly)
-    : { ok: false, code: 'unavailable' })
+  ipcMain.handle(stageChatSpeak, (event, request: unknown) => {
+    if (!authorized(event))
+      return { ok: false, code: 'unavailable' }
+    if (request === undefined || request === true)
+      return voice.speak(lastAnswer?.text, lastAnswer?.localVoiceOnly, request === true)
+    if (typeof request === 'string' && request.length === 36)
+      return voice.continueSpeech(request)
+    return { ok: false, code: 'unavailable' }
+  })
+  ipcMain.handle(stageChatAuthorizePlayback, async (event, token: unknown) => {
+    return authorized(event) && typeof token === 'string' && token.length === 36
+      && await voice.authorizePlayback(token) && Boolean(authorized(event))
+  })
   ipcMain.handle(stageChatStopSpeech, async (event) => {
     if (authorized(event))
       await voice.cancel().catch(() => {})

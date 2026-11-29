@@ -226,3 +226,41 @@ sintética de memória também passou separadamente. O
 [roteiro Windows](../../Tests/windows/README-completion.md#retomada-por-voz-com-serviços-locais)
 lista os pré-requisitos. Ambiente, captura, WAV e logs em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-retomada-voz/`.
+
+## Tempo até o início da fala
+
+A leitura do Stage com Kokoro pode apresentar duas partes de uma
+resposta. O Stage procura um limite de frase entre 35% e 65% do texto
+e usa o mais próximo do meio. Respostas curtas ou sem esse limite
+seguem na leitura integral. A resposta escrita, o histórico, os
+motores e o fluxo de autorização de voz remota mantêm seus contratos.
+
+O Stage prepara o restante enquanto o primeiro trecho toca. Antes
+de trocar a fonte do player, o Main reconfirma a preferência de
+voz. Uma troca de provedor, opt-out, parada, encerramento ou nova
+resposta invalida o trecho preparado que ainda não começou.
+
+PASS Electron 43.4.1 no Windows com Kokoro CPU e a voz Dora instalada.
+A mesma resposta de um serviço HTTP local sintético foi lida em duas
+aberturas independentes, com a saída silenciada.
+
+| Medição | Integral | Duas partes |
+| --- | ---: | ---: |
+| Tempo até começar a tocar | 13,17 s | 8,30 s |
+| Pausa entre partes | — | 0,42 s |
+| Duração das fontes de áudio | 10,60 s | 5,46 s + 5,08 s |
+
+O gate confirma o texto integral na conversa, o início dos dois
+trechos, a parada e o cancelamento. Houve dois encerramentos com
+código zero e nenhum erro no Renderer. A execução preliminar
+usava só a primeira frase e gerou uma pausa de cerca de oito segundos.
+O corte mais equilibrado foi escolhido para reduzir a espera entre
+os trechos. Os números representam uma única comparação local.
+Aceite audível e execução do modo com Kokoro no Stage instalado
+seguem pendentes.
+
+Testes locais de cancelamento, troca de provedor e privacidade
+passaram, assim como a suíte completa do Stage, lint, typecheck e build.
+O [roteiro Windows](../../Tests/windows/README-completion.md#tempo-até-o-início-da-fala-local)
+mostra o comando. Evidência local em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-primeira-fala/`.

@@ -131,6 +131,8 @@ const english = new Map([
   ['Aguardando resposta da Lia…', 'Waiting for Lia’s reply…'],
   ['Resposta recebida. Não foi possível salvar o histórico.', 'Reply received. Could not save chat history.'],
   ['Preparando a resposta em áudio…', 'Preparing the audio reply…'],
+  ['Preparando o restante da resposta…', 'Preparing the rest of the reply…'],
+  ['Não foi possível continuar a leitura. A resposta completa está no chat.', 'Could not continue playback. The full reply is in the chat.'],
   ['Parar áudio', 'Stop audio'],
   ['Enviar a resposta da Lia para síntese de voz?', 'Send Lia’s reply for speech synthesis?'],
   ['O texto da resposta será enviado a', 'The text of the reply will be sent to'],
