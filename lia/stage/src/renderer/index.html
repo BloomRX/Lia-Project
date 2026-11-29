@@ -154,7 +154,10 @@
         <label for="hub-skill-text" data-translate>Texto da Skill</label>
         <textarea id="hub-skill-text" rows="5" maxlength="65536"></textarea>
         <p data-translate>Selecione o trecho a validar. A validação estrutural não aprova a segurança da Skill.</p>
-        <button id="hub-skill-run" type="button" data-translate>Validar esta Skill com o Hub</button>
+        <button id="hub-skill-run" type="button" disabled data-translate>Validar esta Skill com o Hub</button>
+        <button id="hub-skill-start" type="button" hidden disabled data-translate>Iniciar validação pendente</button>
+        <button id="hub-skill-resume" type="button" hidden disabled data-translate>Retomar validação com o Hub</button>
+        <button id="hub-skill-discard" type="button" hidden disabled data-translate>Desvincular tarefa indisponível</button>
         <button id="hub-skill-cancel" type="button" disabled data-translate>Cancelar validação</button>
         <button id="hub-skill-audit" type="button" disabled data-translate>Ver auditoria</button>
         <p id="hub-skill-status" role="status"></p>

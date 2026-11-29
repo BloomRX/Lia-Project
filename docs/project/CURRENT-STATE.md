@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Retomada da validação supervisionada.** Com um Hub compatível, o Stage consulta a tarefa anterior ao abrir o painel. A retomada exige reapresentar e confirmar o trecho original. O Electron Windows com a CLI oficial recuperou a mesma tarefa depois de interromper os dois processos de ensaio. O perfil guarda apenas o identificador da solicitação. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#retomada-supervisionada-no-stage)
+
 - **Diagnóstico do gate Windows do Stage.** A automação registra a descoberta do campo de mensagem, o envio e as contagens do HTTP sintético nos relatórios existentes. Três repetições no NSIS privado passaram com a coleta final. Uma falha anterior na descoberta do campo ficou registrada com zero requisições. [Evidências e limites](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#diagnóstico-das-falhas-da-automação-do-stage)
 
 - **Piscada automática no Stage.** O preset VRM `blink` aciona pulsos curtos quando o clipe deixa o morph livre. O Electron 43.4.1 no Windows confirmou piscada na Prévia e na Presença, composição com a fala simulada, preservação da trilha autoral e pausa quando a Presença fica oculta. O ensaio usou o Robô Pêndulo MIT. [Gate e medições](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#piscada-automática-do-preset-vrm)

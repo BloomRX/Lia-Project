@@ -227,3 +227,51 @@ reutilizada depois de carregada.
 - A corrida de cancelamento durante o cálculo síncrono não foi forçada no
   Electron. O Hub decide a transição vencedora. A execução é local e o Stage
   não oferece pausa, executor genérico ou execução de scripts de Skills.
+
+### Retomada supervisionada no Stage
+
+Com uma CLI que anuncia `discoverRecovery`, o Stage grava somente a versão
+1 e o `requestId` em `lia-stage-hub-request.json`, no perfil do Stage, antes
+de enviar a seleção autorizada. O operador pode reabrir o painel com a mesma
+raiz e credencial de consumidor do Hub, mesmo sem fornecer outro grant. O
+Main consulta o pedido original e o painel mostra seu estado. Uma validação
+reencontrada na fila exige **Iniciar validação pendente**. Para uma validação
+interrompida que segue em andamento, selecione novamente o mesmo trecho e
+confirme **Retomar validação com o Hub**. Um resultado terminal é recuperado
+por consulta, sem enviar o trecho. A abertura do painel e a consulta sozinhas
+não iniciam nem retomam nenhuma execução.
+
+A segunda tentativa mantém o `taskId`, a autorização e o prazo original do
+Hub. O Hub continua decidindo expiração, conflito, reserva ativa e tentativa
+esgotada. Cancelar durante uma consulta ou envio também trata a resposta que
+chega tardiamente. No encerramento, o Main aguarda por até três segundos a
+solicitação de cancelamento. Se o Hub não responder, o vínculo permanece para
+consulta após reabrir. Uma consulta indisponível preserva o vínculo. Uma
+referência cujo pedido o Hub confirma não existir pode ser desvinculada após
+confirmação. A descoberta explícita de uma CLI antiga mantém o caminho
+original quando não há referência a restaurar.
+
+A validação Windows usou Electron 43.4.1 e a CLI real construída da `main`
+do Hub em `d668fcce3d1afc935da5ee8a03c3d6b0f0c94661`. A primeira tentativa
+foi pausada por uma barreira no validador em um processo Python separado,
+com o broker e o SQLite reais. O gate interrompeu esse processo e o Main
+do Stage. Depois de reabrir o mesmo perfil, o pedido continuou `running`.
+A seleção e uma nova confirmação injetada no diálogo real do Main produziram
+`queued → running → running → completed` para a mesma tarefa. O gate conferiu
+o arquivo de referência e o IPC sem material privado. Duas capturas do
+Electron passaram em revisão visual independente. A validação usou o build
+de desenvolvimento e um perfil descartável. Em nova abertura, o gate
+confirmou que o encerramento normal cancelou uma tarefa enfileirada.
+A suíte do Stage passou com 82 testes. Build, typecheck e lint também
+passaram. O gate anterior da CLI e o fluxo de validação original no
+Electron passaram com a mesma CLI Windows.
+
+```powershell
+.\Lia.bat -PrepareOnly
+node lia/desktop/scripts/check-native-hub-recovery.mjs '<CLI.exe>' '<python.exe>' '<checkout do Hub em d668fcc>'
+```
+
+Use caminhos absolutos. O gate preserva o `report.json` e as capturas em
+`RUNNER_TEMP` ou na pasta temporária do Windows. O teste de interrupção
+identifica o PID do Main do Stage pela instância aberta pelo gate. O processo
+reportado pelo Playwright no Windows pode ser o shell que iniciou o Electron.

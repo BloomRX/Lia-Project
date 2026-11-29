@@ -54,11 +54,16 @@ button.addEventListener('click', async () => {
 
 const skill = window.liaStageHub
 const skillText = document.querySelector('#hub-skill-text')
+const panel = skillText.closest('details')
 const validate = document.querySelector('#hub-skill-run')
+const start = document.querySelector('#hub-skill-start')
+const resume = document.querySelector('#hub-skill-resume')
+const discard = document.querySelector('#hub-skill-discard')
 const cancel = document.querySelector('#hub-skill-cancel')
 const audit = document.querySelector('#hub-skill-audit')
 const skillStatus = document.querySelector('#hub-skill-status')
 const events = document.querySelector('#hub-skill-events')
+
 const states = {
   queued: 'Validação na fila.',
   running: 'Validação em andamento.',
@@ -67,88 +72,226 @@ const states = {
   cancelled: 'Validação cancelada.',
 }
 
-function showTask(task) {
-  if (!task)
-    return
-  audit.disabled = task.state === 'queued' || task.state === 'running'
+const problems = {
+  busy: 'Aguarde a operação em andamento.',
+  conflict: 'Selecione o mesmo trecho usado na validação original.',
+  forbidden: 'Autorização do operador indisponível ou recusada.',
+  'hub-request-storage': 'Não foi possível consultar ou atualizar a tarefa salva neste perfil.',
+  'invalid-request': 'Selecione até 65.536 bytes de texto da Skill.',
+  'lease-active': 'Aguarde alguns segundos antes de tentar retomar.',
+  'not-found': 'O Hub não encontrou a tarefa salva neste perfil.',
+  'not-recoverable': 'Não é possível retomar esta validação.',
+  'recovery-exhausted': 'O limite de tentativas de retomada foi atingido.',
+  unauthorized: 'Autorização do operador indisponível ou recusada.',
+}
+
+let snapshot
+let notice
+let action
+let cancelling = false
+let auditing = false
+let reading
+let readRevision = 0
+let timer
+
+function messageForProblem(code, kind) {
+  if (code === 'declined') {
+    if (kind === 'resume')
+      return 'Retomada cancelada.'
+    if (kind === 'discard')
+      return 'Desvinculação cancelada.'
+    return states.cancelled
+  }
+  return Object.hasOwn(problems, code) ? problems[code] : 'O Hub está indisponível.'
+}
+
+function pendingTask(task) {
+  return task?.state === 'queued' || task?.state === 'running'
+}
+
+function taskMessage(task) {
   const message = t(states[task.state])
-  skillStatus.textContent = task.counts
+  return task.counts
     ? `${message} ${t('Erros')}: ${task.counts.error} · ${t('Avisos')}: ${task.counts.warning} · ${t('Informações')}: ${task.counts.info} · ${t('Revisões')}: ${task.counts.review}`
     : message
 }
 
-validate.addEventListener('click', async () => {
-  const selection = skillText.value.slice(skillText.selectionStart, skillText.selectionEnd)
-  if (!selection.trim()) {
-    skillStatus.textContent = t('Selecione o texto da Skill antes de validar.')
-    skillText.focus()
+function skillMessage(task) {
+  if (notice)
+    return t(notice)
+  if (snapshot?.problem)
+    return t(messageForProblem(snapshot.problem))
+  if (cancelling)
+    return t('Cancelando validação…')
+  if (task && (pendingTask(task) || action?.kind !== 'validate'))
+    return taskMessage(task)
+  return activeSkillRequest() ? t('Aguardando confirmação ou resposta do Hub.') : ''
+}
+
+function renderSkill() {
+  const busy = Boolean(action || cancelling || auditing || snapshot?.pending)
+  const task = snapshot?.task
+  const focused = document.activeElement
+
+  validate.disabled = busy || !snapshot?.canSubmit
+  skillText.readOnly = Boolean(action || cancelling)
+  cancel.disabled = cancelling || !snapshot?.canCancel
+  audit.disabled = busy || !task || pendingTask(task)
+
+  const actions = [
+    [start, 'start', snapshot?.canStart],
+    [resume, 'resume', snapshot?.canRecover],
+    [discard, 'discard', snapshot?.canDiscard],
+  ]
+  for (const [control, kind, available] of actions) {
+    control.hidden = action ? action.kind !== kind : !available
+    control.disabled = busy || !available
+    if (panel.open && focused === control && control.hidden)
+      skillText.focus()
+  }
+
+  const message = skillMessage(task)
+  if (skillStatus.textContent !== message)
+    skillStatus.textContent = message
+}
+
+function activeSkillRequest() {
+  return Boolean(action || cancelling || snapshot?.pending)
+}
+
+function scheduleRead() {
+  clearTimeout(timer)
+  if (panel.open && (activeSkillRequest() || pendingTask(snapshot?.task)))
+    timer = setTimeout(readSkillStatus, 800)
+}
+
+function readSkillStatus() {
+  clearTimeout(timer)
+  if (reading)
+    return reading
+
+  const revision = readRevision
+  reading = skill.skillStatus().catch(() => undefined).then((status) => {
+    if (revision !== readRevision)
+      return
+    const task = status?.task
+    if (task && !pendingTask(task) && (task.taskId !== snapshot?.task?.taskId || task.state !== snapshot?.task?.state))
+      notice = undefined
+    snapshot = status ?? { problem: 'unavailable' }
+    renderSkill()
+  }).finally(() => {
+    reading = undefined
+    scheduleRead()
+  })
+  return reading
+}
+
+async function refreshAfterAction() {
+  readRevision++
+  await reading
+  await readSkillStatus()
+}
+
+async function runSkillAction(kind, execute) {
+  if (action || cancelling || auditing)
     return
-  }
-  validate.disabled = true
-  skillText.readOnly = true
-  cancel.disabled = false
-  audit.disabled = true
-  events.replaceChildren()
-  skillStatus.textContent = t('Aguardando confirmação ou resposta do Hub.')
-  let done = false
-  let timer
-  async function poll() {
-    const state = await skill.skillStatus().catch(() => undefined)
-    if (!done) {
-      showTask(state?.task)
-      timer = setTimeout(poll, 800)
-    }
-  }
-  timer = setTimeout(poll, 800)
+  const current = { kind, cancelRequested: false }
+  action = current
+  notice = undefined
+  if (kind === 'validate' || kind === 'discard')
+    events.replaceChildren()
+  renderSkill()
   try {
-    const queued = await skill.validateSkill(selection)
-    if (queued.ok)
-      showTask(queued.value)
-    const result = queued.ok && !cancel.disabled && queued.value.state === 'queued'
-      ? await skill.startSkill()
-      : queued
-    if (result.ok) {
-      const current = await skill.skillStatus()
-      showTask(current?.task ?? result.value)
-    }
-    else {
-      if (result.code === 'declined')
-        skillStatus.textContent = t('Validação cancelada.')
-      else if (result.code === 'forbidden' || result.code === 'unauthorized')
-        skillStatus.textContent = t('Autorização do operador indisponível ou recusada.')
-      else if (result.code === 'invalid-request')
-        skillStatus.textContent = t('Selecione até 65.536 bytes de texto da Skill.')
-      else
-        skillStatus.textContent = t('O Hub está indisponível.')
+    const request = execute(current)
+    void readSkillStatus()
+    const response = await request
+    if (!current.cancelRequested) {
+      if (!response?.ok)
+        notice = messageForProblem(response?.code, kind)
+      else if (kind === 'discard')
+        notice = 'Tarefa desvinculada deste perfil.'
     }
   }
-  catch { skillStatus.textContent = t('O Hub está indisponível.') }
+  catch {
+    if (!current.cancelRequested)
+      notice = messageForProblem()
+  }
   finally {
-    done = true
-    clearTimeout(timer)
-    validate.disabled = false
-    skillText.readOnly = false
-    cancel.disabled = true
+    await refreshAfterAction()
+    action = undefined
+    renderSkill()
+    scheduleRead()
   }
+}
+
+function selectedSkillText() {
+  const selection = skillText.value.slice(skillText.selectionStart, skillText.selectionEnd)
+  if (selection.trim())
+    return selection
+  notice = 'Selecione o texto da Skill antes de validar.'
+  renderSkill()
+  skillText.focus()
+}
+
+panel.addEventListener('toggle', () => {
+  if (panel.open)
+    void readSkillStatus()
+  else
+    clearTimeout(timer)
 })
 
+validate.addEventListener('click', () => {
+  const selection = selectedSkillText()
+  if (!selection)
+    return
+  void runSkillAction('validate', async (current) => {
+    const queued = await skill.validateSkill(selection)
+    return queued?.ok && queued.value?.state === 'queued' && !current.cancelRequested
+      ? skill.startSkill()
+      : queued
+  })
+})
+
+start.addEventListener('click', () => void runSkillAction('start', () => skill.startSkill()))
+
+resume.addEventListener('click', () => {
+  const selection = selectedSkillText()
+  if (selection)
+    void runSkillAction('resume', () => skill.resumeSkill(selection))
+})
+
+discard.addEventListener('click', () => void runSkillAction('discard', () => skill.discardSkillReference()))
+
 cancel.addEventListener('click', async () => {
-  cancel.disabled = true
+  if (cancelling)
+    return
+  if (action)
+    action.cancelRequested = true
+  cancelling = true
+  notice = undefined
+  renderSkill()
   try {
     const result = await skill.cancelSkill()
     if (!result?.ok)
-      throw new Error('cancel-unavailable')
-    const current = await skill.skillStatus()
-    showTask(current?.task)
+      notice = messageForProblem(result?.code)
   }
-  catch {
-    skillStatus.textContent = t('O Hub está indisponível.')
-    cancel.disabled = false
+  catch { notice = messageForProblem() }
+  finally {
+    await refreshAfterAction()
+    cancelling = false
+    if (!notice && !snapshot?.task)
+      notice = states.cancelled
+    renderSkill()
+    scheduleRead()
   }
 })
 
 audit.addEventListener('click', async () => {
-  audit.disabled = true
+  if (auditing)
+    return
+  auditing = true
+  notice = undefined
+  renderSkill()
   try {
     const result = await skill.skillAudit()
     if (!result.ok)
@@ -159,6 +302,9 @@ audit.addEventListener('click', async () => {
       return row
     }))
   }
-  catch { skillStatus.textContent = t('O Hub está indisponível.') }
-  finally { audit.disabled = false }
+  catch { notice = messageForProblem() }
+  finally {
+    auditing = false
+    renderSkill()
+  }
 })

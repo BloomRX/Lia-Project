@@ -47,6 +47,8 @@ export function isPresenceAvatarBytes(input: unknown): input is Uint8Array {
 
 export const stageHubSkillRun = 'lia:stage:hub:skill-run'
 export const stageHubSkillStart = 'lia:stage:hub:skill-start'
+export const stageHubSkillResume = 'lia:stage:hub:skill-resume'
+export const stageHubSkillDiscard = 'lia:stage:hub:skill-discard'
 export const stageHubSkillStatus = 'lia:stage:hub:skill-status'
 export const stageHubSkillCancel = 'lia:stage:hub:skill-cancel'
 export const stageHubSkillAudit = 'lia:stage:hub:skill-audit'
