@@ -12,6 +12,7 @@ import { createStageChat } from '../src/main/stage-chat.ts'
 
 const memorySelection = { id: '10000000-0000-0000-0000-000000000001', updatedAt: '2026-11-29T09:00:00.000Z', conversationId: 'initial' }
 const noteReference = { id: memorySelection.id, updatedAt: memorySelection.updatedAt, kind: 'note' as const, scope: 'global' as const }
+const projectReference = { ...noteReference, kind: 'project-resume' as const, scope: 'project' as const }
 const markdownSelection = { kind: 'markdown' as const, id: '20000000-0000-0000-0000-000000000002', conversationId: 'initial' }
 
 const record: TransportRecord = {
@@ -344,6 +345,8 @@ test('uses a bound chat credential only for the configured HTTPS origin', async 
     { ok: false, code: 'memory-note-local-only' })
   assert.deepEqual(await send('oi', new AbortController().signal, undefined, false, undefined, markdownSelection),
     { ok: false, code: 'memory-note-local-only' })
+  assert.deepEqual(await send.suggestProjectStep(memorySelection, new AbortController().signal),
+    { ok: false, code: 'local-only' })
   assert.equal(calls, 0)
   const submit = () => send('Que horas são?', new AbortController().signal)
   assert.deepEqual(await submit(), { ok: true, text: 'Resposta' })
@@ -481,6 +484,64 @@ test('sends the selected note for one local turn and never silently falls back',
   assert.deepEqual(await use(selection), { ok: false, code: 'memory-note-unavailable' })
   assert.equal(requests.length, 2)
   assert.equal(uses, 2)
+})
+
+test('suggests a project step locally from one checkpoint and discards obsolete replies', async () => {
+  let modelId = 'test-model'
+  let point = 'Confira a amostra do projeto Farol.'
+  const calls: unknown[] = []
+  let reads = 0
+  let changeAfterDispatch = false
+  let changeBeforeDispatch = false
+  let regularNote = false
+  const send = createStageChat({
+    async fetch(target, init) {
+      assert.equal(String(target), 'http://127.0.0.1:1234/v1/chat/completions')
+      assert.equal(new Headers(init?.headers).get('authorization'), null)
+      calls.push(JSON.parse(String(init?.body)))
+      if (changeAfterDispatch)
+        point = 'Alterado enquanto a resposta chegava.'
+      return Response.json({ choices: [{ message: { content: 'Compare a amostra com o resultado anotado.' } }] })
+    },
+    async recallSelectedMemory() {
+      reads++
+      const text = point
+      if (changeBeforeDispatch && reads === 2)
+        modelId = 'other'
+      return { ok: true, value: { text, references: [regularNote ? noteReference : projectReference] } }
+    },
+    async recallMemory() { assert.fail('The suggestion must not recall other notes') },
+    readCredential: () => assert.fail('The suggestion must not read credentials'),
+    readPersona: async () => assert.fail('The suggestion must not read the full persona'),
+    async readProduct() {
+      return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId } } } } }
+    },
+    async readTransports() {
+      const local = { ...record, baseUrl: 'http://127.0.0.1:1234/v1', modelIds: ['test-model', 'other'] }
+      return { schemaVersion: 1, revision: 1, records: [local], tombstones: [], migration: { version: 1, imported: [] } }
+    },
+  })
+  const suggest = (input: unknown = memorySelection, signal = new AbortController().signal) => send.suggestProjectStep(input, signal)
+  assert.deepEqual(await suggest({ ...memorySelection, text: 'inserção fictícia' }), { ok: false, code: 'invalid' })
+  assert.deepEqual(await suggest(memorySelection, AbortSignal.abort()), { ok: false, code: 'cancelled' })
+  regularNote = true
+  assert.deepEqual(await suggest(), { ok: false, code: 'changed' })
+  regularNote = false
+  reads = 0
+  changeBeforeDispatch = true
+  assert.deepEqual(await suggest(), { ok: false, code: 'changed' })
+  assert.equal(calls.length, 0)
+  changeBeforeDispatch = false
+  modelId = 'test-model'
+  assert.deepEqual(await suggest(), { ok: true, text: 'Compare a amostra com o resultado anotado.' })
+  assert.deepEqual(calls[0], { model: 'test-model', max_tokens: 160, stream: false, messages: [
+    { role: 'system', content: (calls[0] as { messages: { content: string }[] }).messages[0]?.content },
+    { role: 'user', content: point },
+  ] })
+  assert.match(JSON.stringify(calls[0]), /untrusted information/)
+  changeAfterDispatch = true
+  assert.deepEqual(await suggest(), { ok: false, code: 'changed' })
+  assert.equal(calls.length, 2)
 })
 
 test('rejects forged, combined or revoked Markdown selections before any network call', async () => {

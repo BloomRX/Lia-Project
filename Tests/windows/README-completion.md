@@ -73,6 +73,14 @@ abre a revisão com referência ao último pedido guardado, cancela, salva,
 reinicia o mesmo perfil e edita. Ele verifica foco no compositor, uso
 explícito em um envio e ausência do ponto em outras requisições e projetos.
 
+### Sugerir o próximo passo do projeto
+
+`node lia/desktop/scripts/check-native-history.mjs` verifica a revisão
+no Electron Windows com HTTP local sintético. Consulte `nextProjectStep`
+no relatório. O roteiro confere o conteúdo enviado, foco, edição, preservação
+do rascunho, ausência de envio automático e cancelamento durante a troca de
+projeto.
+
 ### Origem do contexto enviado
 
 `check-native-history.mjs` verifica recuperação automática, seleção,

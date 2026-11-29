@@ -217,6 +217,27 @@ desligado. O gate independente com HTTP sintético verificou cancelamento,
 edição, isolamento e ausência do ponto em envios comuns. Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-ponto-retomada`.
 
+## Sugerir o próximo passo
+
+Ao abrir **Retomar projeto**, escolha **Sugerir próximo passo** para usar o
+ponto atual com a IA local. A revisão mostra o ponto utilizado e permite
+editar a sugestão. **Inserir no rascunho** acrescenta o texto ao que você já
+escreveu. A conversa continua após o envio explícito pelo compositor.
+
+A sugestão usa apenas o ponto selecionado. A preferência de uso da memória
+precisa estar ativa. O Main confere a revisão, a conversa e a rota local,
+cancela ao trocar de conversa e descarta resultados obsoletos. A etapa de
+sugestão fica fora do histórico e não disponibiliza ferramentas ao modelo.
+Fechar a revisão cancela uma solicitação ainda em andamento.
+
+No Electron 43.4.1 em Windows, o Qwen 3.5 9B local sugeriu comparar a
+amostra identificada no ponto reaberto. A sugestão apareceu em 8,39 s.
+O ensaio editou o texto, confirmou a inserção e verificou que o histórico
+e o ponto original permaneceram iguais. Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-sugestao-retomada`.
+
+[Gate Windows](../../Tests/windows/README-completion.md#sugerir-o-próximo-passo-do-projeto).
+
 ## Origem do contexto no chat
 
 **Contexto enviado à IA** aparece junto à resposta quando a requisição

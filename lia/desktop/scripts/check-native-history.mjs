@@ -18,6 +18,8 @@ const withPublishedHub = process.argv.includes('--agent-hub')
 const root = await mkdtemp(join(process.env.RUNNER_TEMP ?? tmpdir(), 'lia-native-history-'))
 console.log(`Evidências em ${root}`)
 const requests = []
+const projectStep = 'Compare a amostra cobre-72 com a observação anterior.'
+let heldSuggestion
 const server = createServer(async (request, response) => {
   const chunks = []
   for await (const chunk of request)
@@ -25,6 +27,14 @@ const server = createServer(async (request, response) => {
   requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
   const requestBody = requests.at(-1)
   response.setHeader('Content-Type', 'application/json')
+  if (requestBody.messages[0].content.startsWith('Suggest one concrete next step')) {
+    if (heldSuggestion) {
+      heldSuggestion.arrived.resolve()
+      await heldSuggestion.release.promise
+    }
+    response.end(JSON.stringify({ choices: [{ message: { content: projectStep } }] }))
+    return
+  }
   if (requestBody.tools) {
     assert.equal(requestBody.tools.length, 1)
     assert.equal(requestBody.tools[0].function.name, 'lia_local_time')
@@ -116,7 +126,18 @@ try {
   const submit = async (page, text, index) => {
     await page.getByLabel('Mensagem', { exact: true }).fill(text)
     await page.getByRole('button', { name: 'Enviar', exact: true }).click()
-    await page.getByText(`Lia: Resposta ${index}`, { exact: true }).waitFor()
+    try {
+      await page.getByText(`Lia: Resposta ${index}`, { exact: true }).waitFor()
+    }
+    catch (error) {
+      const diagnostic = await page.evaluate(() => ({
+        status: document.querySelector('#status')?.textContent,
+        sendDisabled: document.querySelector('button[type="submit"]')?.disabled,
+        messageCount: document.querySelector('#messages')?.childElementCount,
+      })).catch(() => undefined)
+      await writeFile(join(root, 'failed-submit.json'), JSON.stringify({ index, requestCount: requests.length, diagnostic }))
+      throw error
+    }
   }
   const openHistory = page => page.getByText('Histórico da conversa', { exact: true }).click()
   app = await launch()
@@ -601,6 +622,80 @@ try {
   await resumePanel().getByText(checkpointEdited, { exact: true }).waitFor()
   assert.equal(await resumePanel().getByText(checkpointText, { exact: true }).count(), 0)
   await page.screenshot({ path: join(root, 'captures', 'ponto-retomada.png') })
+  const resumeDraft = page.getByLabel('Mensagem', { exact: true })
+  const suggestionButton = resumePanel().getByRole('button', { name: 'Sugerir próximo passo', exact: true })
+  const suggestion = page.getByRole('dialog', { name: 'Próximo passo do projeto' })
+  const suggestionInput = suggestion.getByLabel('Sugestão editável')
+  const historyBeforeSuggestion = await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8')
+  const messageCount = await page.locator('#messages .message').count()
+  const sizeBeforeSuggestion = requests.length
+  await resumeDraft.fill('Rascunho original.')
+  await suggestionButton.click()
+  await suggestionInput.waitFor()
+  assert.equal(await suggestionInput.inputValue(), projectStep)
+  assert.equal(await suggestionInput.evaluate(element => element === document.activeElement), true)
+  assert.equal(await suggestionInput.evaluate(element => getComputedStyle(element).outlineStyle), 'solid')
+  assert.equal(await suggestionInput.evaluate(element => getComputedStyle(element).outlineWidth), '2px')
+  await suggestion.getByText('Ver ponto utilizado', { exact: true }).click()
+  await suggestion.getByText(checkpointEdited, { exact: true }).waitFor()
+  await suggestionInput.focus()
+  await page.screenshot({ path: join(root, 'captures', 'revisao-proximo-passo.png') })
+  assert.equal(requests.length, sizeBeforeSuggestion + 1)
+  assert.equal(requests.at(-1).messages.length, 2)
+  assert.match(requests.at(-1).messages[1].content, /cobre-72/)
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /âmbar|violeta|verde|cobre-54|Rascunho original|Organize o roteiro/)
+  assert.equal(requests.at(-1).tools, undefined)
+  const editedStep = 'Compare a amostra amanhã, após conferir a data.'
+  await suggestionInput.fill(editedStep)
+  await suggestion.getByRole('button', { name: 'Inserir no rascunho' }).click()
+  await suggestion.waitFor({ state: 'hidden' })
+  assert.equal(await resumeDraft.inputValue(), 'Rascunho original.\n\n' + editedStep)
+  assert.equal(await resumeDraft.evaluate(element => element === document.activeElement), true)
+  assert.equal(requests.length, sizeBeforeSuggestion + 1)
+  assert.equal(await page.locator('#messages .message').count(), messageCount)
+  assert.equal(await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8'), historyBeforeSuggestion)
+  heldSuggestion = { arrived: Promise.withResolvers(), release: Promise.withResolvers() }
+  try {
+    await suggestionButton.click()
+    await Promise.race([
+      heldSuggestion.arrived.promise,
+      once(AbortSignal.timeout(5_000), 'abort').then(() => { throw new Error('A sugestão não chegou ao serviço sintético.') }),
+    ])
+    await suggestion.getByRole('button', { name: 'Fechar sugestão' }).press('Escape')
+    await suggestion.waitFor({ state: 'hidden' })
+    assert.equal(await suggestionButton.evaluate(element => element === document.activeElement), true)
+  }
+  finally {
+    heldSuggestion.release.resolve()
+    heldSuggestion = undefined
+  }
+  assert.equal(await resumeDraft.inputValue(), 'Rascunho original.\n\n' + editedStep)
+  assert.equal(await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8'), historyBeforeSuggestion)
+  await resumeDraft.fill('')
+  const reference = await page.evaluate(async (conversationId) => {
+    const result = await window.liaStageMemory.get(conversationId)
+    const point = result.value.entries.find(entry => entry.projectResume)
+    return { id: point.id, updatedAt: point.updatedAt, conversationId }
+  }, firstAlfa)
+  const separateProject = await page.locator('#conversation option').filter({ hasText: /^Beta ·/ }).getAttribute('value')
+  heldSuggestion = { arrived: Promise.withResolvers(), release: Promise.withResolvers() }
+  const pendingSuggestion = page.evaluate(selection => window.liaStageChat.suggestProjectStep(selection), reference)
+  try {
+    await Promise.race([
+      heldSuggestion.arrived.promise,
+      once(AbortSignal.timeout(5_000), 'abort').then(() => { throw new Error('A sugestão da troca de projeto não chegou.') }),
+    ])
+    const switched = await page.evaluate(id => window.liaStageChat.changeConversation('select', id), separateProject)
+    assert.equal(switched.activeId, separateProject)
+    assert.deepEqual(await pendingSuggestion, { ok: false, code: 'cancelled' })
+    assert.deepEqual(await page.evaluate(selection => window.liaStageChat.suggestProjectStep(selection), reference), { ok: false, code: 'changed' })
+    assert.equal(requests.length, sizeBeforeSuggestion + 3)
+  }
+  finally {
+    heldSuggestion.release.resolve()
+    heldSuggestion = undefined
+    await page.evaluate(id => window.liaStageChat.changeConversation('select', id), firstAlfa)
+  }
   const answerSources = index => page.locator('#messages .message')
     .filter({ has: page.getByText(`Lia: Resposta ${index}`, { exact: true }) }).locator('.message-context')
   const recalledIndex = requests.length + 1
@@ -667,6 +762,8 @@ try {
     selectedForOneMessage: true, composerFocused: true, isolatedProjects: true, savedHistoryUsedAsReference: true }
   const contextSources = { recalled: true, selected: true, absentInUnrelated: true, reopened: true,
     opensOriginal: true, changedVersionReported: true, sourceTextExcludedFromHistory: true }
+  const nextProjectStep = { checkpointOnly: true, noTools: true, editedAndAppended: true, restoredComposerFocus: true,
+    cancelledPending: true, cancelledOnConversationChange: true, otherProjectDenied: true, noAutomaticSend: true, excludedFromHistory: true }
 
   const savedDraft = 'Rascunho privado da conversa Alfa.\nRever a lista de observações.'
   const composer = () => page.getByLabel('Mensagem', { exact: true })
@@ -792,6 +889,7 @@ try {
   report.scopedMemory = { explicitScope: true, projectIsolation: true, conversationIsolation: true, globalsRecalled: true, restart: true, scopedExport: true }
   report.projectCheckpoint = projectCheckpoint
   report.contextSources = contextSources
+  report.nextProjectStep = nextProjectStep
   report.memoryLifecycle = { reopened: true, lexicalRecall: true, expiredExcluded: true, edited: true, exported: true, deletionExcluded: true, dialogResponse: 'injected' }
   report.memoryClear = { dialogResponse: 'injected', cancelPreservedNote: true, clearPreservedConversation: true, focusRestored: true }
   report.hubCatalog = { source: withPublishedHub ? 'published Hub index' : 'synthetic index', listed: listedHubCapabilities, filtered: true, inspected: true }
