@@ -34,6 +34,9 @@ export type StageChatIntent = boolean | { capability: 'local-clock', mode: 'sugg
 
 export const stageChatSend = 'lia:stage:chat:send'
 export const stageChatCancel = 'lia:stage:chat:cancel'
+export const stageProjectSuggest = 'lia:stage:project:suggest'
+export const stageProjectCancelSuggestion = 'lia:stage:project:cancel-suggestion'
+export const maxProjectSuggestionChars = 500
 export const stageChatDismissClock = 'lia:stage:chat:dismiss-clock'
 export const stageChatSpeak = 'lia:stage:chat:speak'
 export const stageChatStopSpeech = 'lia:stage:chat:stop-speech'

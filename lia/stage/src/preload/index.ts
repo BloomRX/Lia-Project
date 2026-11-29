@@ -1,4 +1,4 @@
-import type { StageChatIntent, StageContextSelection } from '../shared/chat-ipc.ts'
+import type { StageChatIntent, StageContextSelection, StageMemorySelection } from '../shared/chat-ipc.ts'
 import type { ExpressionPhase } from '../shared/expression-phase.ts'
 
 import type { LiaMemoryMutation } from '../../../core/src/memory/contracts.ts'
@@ -9,6 +9,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
+import { stageProjectCancelSuggestion, stageProjectSuggest } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat, stagePresenceVisibility } from '../shared/chat-ipc.ts'
@@ -92,6 +93,8 @@ contextBridge.exposeInMainWorld('liaStageMemory', {
 
 contextBridge.exposeInMainWorld('liaStageChat', {
   history: () => ipcRenderer.invoke(stageHistoryGet),
+  suggestProjectStep: (selection: StageMemorySelection) => ipcRenderer.invoke(stageProjectSuggest, selection),
+  cancelProjectSuggestion: () => ipcRenderer.invoke(stageProjectCancelSuggestion),
   readDraft: (id: string) => ipcRenderer.invoke(stageHistoryDraft, id),
   updateDraft: (id: string, text: string | null) => ipcRenderer.invoke(stageHistoryDraft, id, text),
   removeSavedMessage: (id: string, revision: string, index: number, side: 'user' | 'assistant') =>

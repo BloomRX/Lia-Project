@@ -1,5 +1,6 @@
 import { setMarkdownContext } from './markdown-notes.js'
 import { t } from './locale.js'
+import { openProjectSuggestion } from './project-suggestion.js'
 
 const memory = window.liaStageMemory
 const controls = document.querySelector('#memory-controls')
@@ -282,7 +283,27 @@ function renderResume(state) {
           resumeHeading.focus()
       }
     })
-    item.append(text, label, use)
+    item.append(text, label)
+    if (entry.projectResume) {
+      const actions = document.createElement('div')
+      actions.id = 'project-resume-buttons'
+      const suggest = document.createElement('button')
+      suggest.type = 'button'
+      suggest.textContent = t('Sugerir próximo passo')
+      suggest.disabled = !state.enabled
+      suggest.addEventListener('click', (event) => {
+        if (!event.isTrusted)
+          return
+        const context = contextRevision
+        void openProjectSuggestion(entry, conversationId, suggest, () => context === contextRevision
+          && current?.enabled && current.entries.some(note => note.id === entry.id && note.updatedAt === entry.updatedAt))
+      })
+      actions.append(use, suggest)
+      item.append(actions)
+    }
+    else {
+      item.append(use)
+    }
     const list = entry.projectResume ? pointList : resumeNotes
     list.append(item)
   }
@@ -449,6 +470,7 @@ export function setMemoryContext(detail) {
     return
   conversationId = detail.conversationId
   contextRevision++
+  document.querySelector('#project-suggestion').close()
   resume.hidden = true
   resume.open = false
   resumeNotes.replaceChildren()

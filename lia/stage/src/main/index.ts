@@ -25,6 +25,7 @@ import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat } from '../shared/chat-ipc.ts'
+import { stageProjectCancelSuggestion, stageProjectSuggest } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
@@ -176,6 +177,7 @@ async function main(): Promise<void> {
   })
   let runtimeService: LiaRuntimeService | undefined
   let active: AbortController | undefined
+  let projectSuggestion: AbortController | undefined
   let imageCopy: AbortController | undefined
   const imageFiles = createStageImageCopy()
   let recording: AbortController | undefined
@@ -213,6 +215,7 @@ async function main(): Promise<void> {
   const cancelOperations = () => {
     releaseMicrophone()
     cancel()
+    projectSuggestion?.abort()
     recording?.abort()
     clearMarkdownContext()
     imageCopy?.abort()
@@ -527,6 +530,7 @@ async function main(): Promise<void> {
         }
         else if (kind !== undefined)
           return { ok: false, code: 'invalid' }
+        projectSuggestion?.abort()
         return await memory.mutate(request, context, scope)
       }
       catch { return { ok: false, code: 'unavailable' } }
@@ -546,6 +550,7 @@ async function main(): Promise<void> {
       })
       if (response !== 1 || !authorized(event))
         return { ok: false, code: 'cancelled' }
+      projectSuggestion?.abort()
       return active ? { ok: false, code: 'unavailable' } : await memory.mutate({ action: 'clear', confirmed: true })
     }
     catch {
@@ -684,6 +689,7 @@ async function main(): Promise<void> {
     updatingHistory = true
     try {
       clearMarkdownContext()
+      projectSuggestion?.abort()
       const state = await history.changeConversation(action, typeof id === 'string' ? id : undefined)
       if (state) {
         updateAnswer()
@@ -738,7 +744,7 @@ async function main(): Promise<void> {
   ipcMain.handle(stageChatSend, async (event, input: unknown, image?: unknown, allowClock?: unknown, selectedNote?: unknown) => {
     if (closingStage || !authorized(event))
       return { ok: false, code: 'invalid' }
-    if (active || imageCopy || updatingHistory)
+    if (active || projectSuggestion || imageCopy || updatingHistory)
       return { ok: false, code: 'busy' }
     const controller = new AbortController()
     active = controller
@@ -787,6 +793,23 @@ async function main(): Promise<void> {
   ipcMain.handle(stageChatCancel, (event) => {
     if (authorized(event))
       cancel()
+  })
+  ipcMain.handle(stageProjectSuggest, async (event, selection: unknown, ...extra: unknown[]) => {
+    if (closingStage || !authorized(event) || extra.length)
+      return { ok: false, code: 'invalid' }
+    if (projectSuggestion || active || updatingHistory || confirmingMemoryClear || voiceBlockedForRecording())
+      return { ok: false, code: 'busy' }
+    const controller = new AbortController()
+    projectSuggestion = controller
+    try {
+      const result = await send.suggestProjectStep(selection, controller.signal)
+      return controller.signal.aborted || !authorized(event) ? { ok: false, code: 'cancelled' } : result
+    }
+    finally { projectSuggestion = undefined }
+  })
+  ipcMain.handle(stageProjectCancelSuggestion, (event, ...extra: unknown[]) => {
+    if (authorized(event) && !extra.length)
+      projectSuggestion?.abort()
   })
   ipcMain.handle(stageChatDismissClock, (event, id: unknown) => {
     if (authorized(event) && typeof id === 'string' && id.length === 36)
@@ -869,7 +892,7 @@ async function main(): Promise<void> {
     }
   })
   ipcMain.handle(stageMicrophoneArm, (event) => {
-    if (!authorized(event) || voiceBlockedForRecording())
+    if (!authorized(event) || voiceBlockedForRecording() || projectSuggestion)
       return false
     microphoneUntil = Date.now() + 15_000
     void stopSpeech()
