@@ -7,7 +7,8 @@ param(
   [switch]$DirectStageConversation,
   [switch]$RequireAttribution,
   [switch]$RequireIndependent,
-  [switch]$RequireBranding
+  [switch]$RequireBranding,
+  [switch]$RequireAvatarRig
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +73,7 @@ $report = [ordered]@{
   install = $false
   attributionSha256 = $null
   replacement = $null
+  installedAvatarRig = if ($RequireAvatarRig) { $false } else { $null }
   lifecycle = $false
   installedConversation = $null
   conversationThroughLauncher = $null
@@ -132,6 +134,12 @@ try {
     }
     $report['replacement'] = $report.stageSha256 -ne $report.previousStageSha256
     if (!$report.replacement) { throw 'O Stage instalado não mudou. Confira se os instaladores são de builds distintos.' }
+  }
+  if ($RequireAvatarRig) {
+    $installedStage = Join-Path $destination 'resources/stage/LiaStage.exe'
+    & node (Join-Path $PSScriptRoot 'check-native-avatar-rig.mjs') "--installed-stage=$installedStage"
+    if ($LASTEXITCODE -ne 0) { throw 'A animação humanoide falhou no Stage instalado.' }
+    $report['installedAvatarRig'] = $true
   }
   & node --experimental-strip-types (Join-Path $PSScriptRoot 'check-native-stage.mjs') @gateArguments
   if ($LASTEXITCODE -ne 0) { throw 'O Launcher instalado falhou no gate de ciclo de vida.' }
