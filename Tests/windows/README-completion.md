@@ -124,6 +124,14 @@ as partes. O roteiro confirma a resposta completa no chat, os dois
 trechos no player, a parada e o cancelamento. A leitura em duas partes
 não exige outro motor.
 
+Para exercitar a passagem da voz para o microfone, acrescente
+`--recording-handoff` ao mesmo comando. Esse modo usa Kokoro local,
+microfone virtual, áudio silenciado e chat e transcrição sintéticos em
+loopback. Verifica o estado do player imediatamente antes de abrir o
+microfone, a parada de síntese, a preservação do rascunho e o rearme
+após cancelar uma transcrição. Também injeta uma recusa do dispositivo
+e a expiração de uma reserva de microfone ainda não usada.
+
 O roteiro legado e sua documentação podem ser reproduzidos em um checkout
 separado no commit [5cba44cc](https://github.com/BloomRX/Lia-Project/tree/5cba44ccfb721b5301c3ed3c0796c92aba30c9ef/Tests/windows).
 Os resultados e comandos históricos em relatórios anteriores se referem

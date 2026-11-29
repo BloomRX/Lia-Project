@@ -158,6 +158,7 @@ const english = new Map([
   ['Não foi possível transcrever a gravação.', 'Could not transcribe the recording.'],
   ['Parar e transcrever', 'Stop and transcribe'],
   ['Gravando…', 'Recording…'],
+  ['Encerrando a gravação…', 'Closing the recording…'],
   ['Não foi possível acessar o microfone.', 'Could not access the microphone.'],
   ['Enviar esta gravação para transcrição?', 'Send this recording for transcription?'],
   ['Enviar gravação', 'Send recording'],

@@ -264,3 +264,37 @@ passaram, assim como a suíte completa do Stage, lint, typecheck e build.
 O [roteiro Windows](../../Tests/windows/README-completion.md#tempo-até-o-início-da-fala-local)
 mostra o comando. Evidência local em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-primeira-fala/`.
+
+## Gravar enquanto a Lia fala
+
+**Gravar mensagem** toma o turno quando o Main autoriza preparar o
+microfone. O Stage retira a fonte do player antes de pedir a entrada de
+áudio e invalida a síntese ou a continuação anterior. O Main suspende
+novos pedidos de voz durante captura e transcrição. A liberação do motor
+de fala acontece em paralelo à abertura do microfone. Uma leitura pedida
+logo depois pode aguardar essa liberação e fica cancelável.
+
+O cancelamento de uma transcrição libera as trilhas e espera o Main
+encerrar a solicitação antes de oferecer nova gravação. A reserva de
+microfone que ainda não foi consumida expira no prazo existente. Uma
+captura autorizada permanece protegida além desse prazo. Depois de
+transcrever, cancelar ou falhar, o usuário pode solicitar a leitura
+novamente. O áudio anterior não recomeça sozinho. As permissões de
+origem e o consentimento para STT remoto continuam exigidos.
+
+PASS no Electron 43.4.1 no Windows com Kokoro CPU e microfone virtual.
+Antes da correção, o Player chegou à chamada de captura ativo e com
+fonte de áudio. No gate final, chegou pausado, oculto e sem fonte.
+O ensaio também confirmou síntese interrompida, rascunho preservado,
+trilhas encerradas, rearme imediato após cancelar STT pendente e
+recuperação após recusa simulada de dispositivo. O relógio do Main foi
+ajustado no ensaio para verificar separadamente expiração da reserva e
+proteção de captura já autorizada. A janela saiu com código zero,
+sem erros de Renderer. Chat e STT foram HTTP sintético em loopback.
+Microfone físico, áudio audível e esse fluxo no Stage instalado ficaram
+fora deste ensaio.
+
+Passaram 96 testes do Stage, lint, typecheck, build e checagem do diff.
+Comando e pré-requisitos no [roteiro Windows](../../Tests/windows/README-completion.md#tempo-até-o-início-da-fala-local).
+Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-gravacao-interrompe-fala/`.

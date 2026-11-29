@@ -59,6 +59,7 @@ const imageFile = document.querySelector('#image-file')
 const imageStatus = document.querySelector('#image-status')
 let audioUrl
 let nextSpeech
+let speechHeldForRecording = false
 let answerVersion = 0
 let copyingImage = false
 let imageCopyCancelled = false
@@ -176,7 +177,7 @@ imageCopyCancel.addEventListener('click', () => {
 
 function clearAudio() {
   nextSpeech = undefined
-  speak.disabled = false
+  speak.disabled = speechHeldForRecording
   speakStop.disabled = true
   audio.pause()
   audio.removeAttribute('src')
@@ -185,6 +186,21 @@ function clearAudio() {
     URL.revokeObjectURL(audioUrl)
   audioUrl = undefined
 }
+
+record.addEventListener('lia:recording-audio-hold', (event) => {
+  if (event.detail === speechHeldForRecording)
+    return
+  speechHeldForRecording = event.detail
+  if (!speechHeldForRecording) {
+    speak.disabled = false
+    return
+  }
+  const interrupted = !speakStop.disabled
+  answerVersion++
+  clearAudio()
+  if (interrupted)
+    voiceStatus.textContent = t('Áudio interrompido.')
+})
 
 const errors = {
   busy: t('Há uma mensagem em andamento.'),
@@ -296,7 +312,7 @@ function showConversation(state) {
 
 async function changeConversation(action, id) {
   conversation.value = activeConversation
-  if (send.disabled || historyEnabled.disabled || !recordCancel.disabled || id === activeConversation)
+  if (send.disabled || historyEnabled.disabled || speechHeldForRecording || !recordCancel.disabled || id === activeConversation)
     return
   const prompt = action === 'delete' ? 'Excluir esta conversa e todas as suas mensagens?'
     : (message.value || attachment || unsavedMessages) ? 'Trocar de conversa? O rascunho e as mensagens não guardadas serão descartados.' : undefined
@@ -672,6 +688,8 @@ audio.addEventListener('ended', async () => {
 })
 
 speak.addEventListener('click', async () => {
+  if (speechHeldForRecording || !recordCancel.disabled)
+    return
   const version = ++answerVersion
   const expressiveRate = expression.snapshot().phase === 'responded' ? 1.03 : 1
   clearAudio()
