@@ -68,6 +68,26 @@ resposta sintética padrão. No Windows, o pacote privado de `07dd9ef9` passou
 com llama.cpp 12424 e Qwen3.5-9B-Q4_K_M em CPU, incluindo desinstalação.
 O cenário usa uma pergunta sintética e nunca lê um perfil do usuário.
 
+Para validar a retomada com memória no executável instalado, inclua
+`-RequireMemoryResume` na instalação limpa. Exemplo com um modelo já
+carregado pelo operador em loopback:
+
+```powershell
+.\lia\desktop\scripts\check-native-install.ps1 -Installer '<instalador>' -RequireIndependent -RequireAttribution -RequireBranding -DirectStageConversation -RequireMemoryResume -LocalModelPort 19381 -LocalModel '<alias>'
+```
+
+O gate abre um perfil descartável, guarda uma nota revisada com código
+sintético, reinicia o Stage, confere o VRM Robô Pêndulo restaurado, envia
+a nota com uma pergunta que omite o código e verifica a resposta. Em outro
+projeto, o Main recusa a mesma nota. Cada abertura confere o executável,
+o ASAR e o perfil carregados. O instalador grava a origem do ensaio em
+`installedMemoryResumeSource`. O CI usa `synthetic-loopback`. A opção
+local recebe um serviço fornecido pelo operador e precisa de evidência
+separada da identidade do motor para comprovar inferência real.
+O relatório de memória e as capturas ficam dentro da pasta do gate de
+instalação. O ensaio de desinstalação confere também a retirada do Stage
+e do seu ASAR.
+
 O roteiro legado e sua documentação podem ser reproduzidos em um checkout
 separado no commit [5cba44cc](https://github.com/BloomRX/Lia-Project/tree/5cba44ccfb721b5301c3ed3c0796c92aba30c9ef/Tests/windows).
 Os resultados e comandos históricos em relatórios anteriores se referem

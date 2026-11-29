@@ -106,11 +106,6 @@ jobs:
         run: |
           Set-Location (Join-Path $env:LIA_STANDALONE 'lia/desktop')
           node scripts/check-native-history.mjs --kokoro-voice=pm_alex
-      - name: Validar retomada com uma nota escolhida
-        if: ${{ !cancelled() && steps.build-launcher.outcome == 'success' }}
-        run: |
-          Set-Location (Join-Path $env:LIA_STANDALONE 'lia/desktop')
-          node scripts/check-native-memory-note.mjs
       - name: Validar imagem e transcrição por HTTPS local
         if: ${{ !cancelled() && steps.build-launcher.outcome == 'success' }}
         run: |
@@ -150,7 +145,7 @@ jobs:
           node scripts/package-windows.mjs --internal-test
           $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
           $installer = Get-Item -LiteralPath "dist/windows-native-preview/LiaPreviewSetup-$version-x64.exe"
-          .\scripts\check-native-install.ps1 -Installer $installer.FullName -EvidenceRoot $env:RUNNER_TEMP -RequireIndependent -DirectStageConversation -RequireAttribution -RequireBranding -RequireAvatarRig
+          .\scripts\check-native-install.ps1 -Installer $installer.FullName -EvidenceRoot $env:RUNNER_TEMP -RequireIndependent -DirectStageConversation -RequireAttribution -RequireBranding -RequireAvatarRig -RequireMemoryResume
       - name: Validar atualização privada do perfil
         if: ${{ !cancelled() && steps.build-launcher.outcome == 'success' }}
         run: |
@@ -183,9 +178,9 @@ jobs:
             ${{ runner.temp }}/lia-native-history-*/personality.png
             ${{ runner.temp }}/lia-native-history-*/traits.png
             ${{ runner.temp }}/lia-native-history-*/hub-catalog.png
-            ${{ runner.temp }}/lia-native-memory-note-*/report.json
-            ${{ runner.temp }}/lia-native-memory-note-*/nota-selecionada.png
-            ${{ runner.temp }}/lia-native-memory-note-*/revisao-de-nota.png
+            ${{ runner.temp }}/lia-native-install-*/lia-native-memory-note-*/report.json
+            ${{ runner.temp }}/lia-native-install-*/lia-native-memory-note-*/nota-selecionada.png
+            ${{ runner.temp }}/lia-native-install-*/lia-native-memory-note-*/revisao-de-nota.png
             ${{ runner.temp }}/lia-native-vision-*/report.json
             ${{ runner.temp }}/lia-native-vision-*/stage.png
             ${{ runner.temp }}/lia-native-stt-*/report.json
