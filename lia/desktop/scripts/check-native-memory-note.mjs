@@ -5,6 +5,7 @@ import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
@@ -15,6 +16,8 @@ const { values } = parseArgs({ options: {
   'installed-stage': { type: 'string' },
   'local-port': { type: 'string' },
   'local-model': { type: 'string' },
+  'voice-input': { type: 'string' },
+  'stt-port': { type: 'string' },
 } })
 const localPort = Number(values['local-port'] ?? 0)
 const localModel = values['local-model']
@@ -22,6 +25,18 @@ assert.ok((values['local-port'] === undefined && localModel === undefined)
   || (Number.isInteger(localPort) && localPort > 0 && localPort <= 65_535
     && typeof localModel === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(localModel)),
 'Informe a porta e o identificador do modelo local em conjunto.')
+const sttPort = Number(values['stt-port'] ?? 0)
+const voiceInput = values['voice-input'] === undefined ? undefined : await realpath(values['voice-input'])
+assert.ok((!voiceInput && values['stt-port'] === undefined)
+  || (voiceInput && localPort && Number.isInteger(sttPort) && sttPort > 0 && sttPort <= 65_535 && sttPort !== localPort),
+'Informe o WAV de teste e uma porta de transcrição local separada, com modelo de chat local.')
+const sttProvider = 'app-local-audio-transcription'
+const sttModel = 'ggml-tiny'
+const voiceConfig = voiceInput
+  ? { enabled: true, autoPlay: false, stt: { preferred: { providerId: sttProvider, modelId: sttModel } },
+      tts: { preferred: { providerId: 'kokoro', voiceId: 'pf_dora' } } }
+  : localPort ? { enabled: false }
+    : { enabled: true, autoPlay: true, tts: { preferred: { providerId: 'openai-audio-speech', voiceId: 'alloy' } } }
 let installed
 if (values['installed-stage'] !== undefined) {
   assert.ok(isAbsolute(values['installed-stage']), 'Informe o caminho absoluto do Stage instalado.')
@@ -55,12 +70,14 @@ const report = {
   service: localPort ? 'API de chat local fornecida pelo operador' : 'HTTP sintético em loopback',
   model: localModel ?? 'memory-note-gate',
   installed,
+  audio: voiceInput ? { input: 'WAV sintético no microfone virtual', stt: sttModel, output: 'Kokoro com reprodução silenciada' } : undefined,
   checks: {},
   rendererErrors: 0,
   exitCodes: [],
 }
 let app
 let phase = 'provisionamento'
+let stagePage
 
 async function openStage() {
   const profile = join(root, 'profile')
@@ -69,11 +86,15 @@ async function openStage() {
     delete env[key]
   app = await _electron.launch({
     executablePath: installed?.executable ?? join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    args: installed ? [] : [join(stage, 'out', 'main', 'index.js')],
+    args: [
+      ...(voiceInput ? ['--mute-audio', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + voiceInput + '%noloop'] : []),
+      ...(installed ? [] : [join(stage, 'out', 'main', 'index.js')]),
+    ],
     cwd: installed ? root : undefined,
     env,
   })
   const page = await app.firstWindow()
+  stagePage = page
   page.setDefaultTimeout(10_000)
   page.on('pageerror', () => { report.rendererErrors++ })
   const runtime = await app.evaluate(({ app }) => ({
@@ -124,9 +145,77 @@ async function submit(page, text, index) {
   await page.getByText('Lia: ' + reply(index), { exact: true }).waitFor()
 }
 
+async function recordQuestion(page) {
+  await page.evaluate(() => {
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    const tracks = []
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await original(constraints)
+      tracks.push(...stream.getAudioTracks())
+      return stream
+    }
+    window.qaAudioTrackStates = () => tracks.map(track => track.readyState)
+  })
+  await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).click()
+  await page.getByText('Gravando…', { exact: true }).waitFor()
+  // Chromium plays the PCM fixture into the microphone in real time.
+  await delay(4_000)
+  const start = performance.now()
+  await page.getByRole('button', { name: 'Parar e transcrever', exact: true }).click()
+  await page.getByText('Transcrição inserida. Revise antes de enviar.', { exact: true }).waitFor({ timeout: 30_000 })
+  report.audio.transcriptionMs = Math.round(performance.now() - start)
+  const draft = page.getByLabel('Mensagem', { exact: true })
+  const transcript = await draft.inputValue()
+  const reviewed = 'Qual palavra escolhemos para identificar o projeto Neblina?'
+  report.audio.transcript = transcript
+  assert.match(transcript.normalize('NFC').replace(/\s/g, ''), /^qual[ao]?palavraescolhemosparaidentificaroprojetoneblina[?!.]?$/i)
+  assert.deepEqual(await page.evaluate(() => window.qaAudioTrackStates()), ['ended'])
+  await draft.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: join(root, 'transcricao-memoria.png') })
+  if (transcript !== reviewed)
+    await draft.fill(reviewed)
+  report.audio.reviewedTranscript = reviewed
+  report.audio.transcriptEdited = transcript !== reviewed
+  report.checks.localTranscriptionInsertedDraftAndReleasedTrack = true
+}
+
+async function playMemoryReply(page) {
+  const audio = page.locator('#voice audio')
+  const start = performance.now()
+  await page.getByRole('button', { name: 'Ouvir resposta', exact: true }).click()
+  await audio.waitFor({ timeout: 90_000 })
+  await page.waitForFunction(() => document.querySelector('#voice audio').currentTime > 0)
+  report.audio.playbackStartedMs = Math.round(performance.now() - start)
+  const playback = await audio.evaluate(async (element) => {
+    const result = await fetch(element.currentSrc)
+    const bytes = await result.arrayBuffer()
+    const context = new OfflineAudioContext(1, 1, 24_000)
+    const decoded = await context.decodeAudioData(bytes.slice(0))
+    return {
+      wav: Array.from(new Uint8Array(bytes)),
+      seconds: decoded.duration,
+      channels: decoded.numberOfChannels,
+      peak: decoded.getChannelData(0).reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0),
+    }
+  })
+  const wav = Buffer.from(playback.wav)
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(wav.toString('ascii', 8, 12), 'WAVE')
+  assert.ok(playback.peak > 0.001 && playback.seconds > 0, 'A resposta não gerou áudio utilizável.')
+  await writeFile(join(root, 'resposta-kokoro.wav'), wav, { flag: 'wx' })
+  Object.assign(report.audio, { seconds: playback.seconds, channels: playback.channels, peak: playback.peak,
+    wavSha256: createHash('sha256').update(wav).digest('hex') })
+  await page.getByRole('button', { name: 'Parar áudio', exact: true }).click()
+  await audio.waitFor({ state: 'hidden' })
+  assert.equal(await audio.evaluate(element => element.paused && !element.hasAttribute('src')), true)
+  report.checks.memoryReplySynthesizedLocallyPlayedAndStopped = true
+}
+
 async function verifyRealMemoryResume() {
   const code = 'LIA-' + randomBytes(5).toString('hex').toUpperCase()
-  const checkpoint = 'Chave de retomada acordada para a iniciativa Neblina: ' + code + '.'
+  const checkpoint = voiceInput
+    ? 'A palavra que escolhemos para identificar o projeto Neblina é ' + code + '.'
+    : 'Chave de retomada acordada para a iniciativa Neblina: ' + code + '.'
 
   phase = 'conversa com o modelo local'
   let page = await openStage()
@@ -134,8 +223,12 @@ async function verifyRealMemoryResume() {
   await page.getByLabel('Guardar histórico', { exact: true }).check()
   await page.getByText('Histórico ativado.', { exact: true }).waitFor()
   await openPanel(page, 'Avatar', '#avatar-picker')
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Abrir avatar VRM', exact: true }).click(),
+  ])
   await page.waitForFunction(() => !document.querySelector('#avatar-picker').disabled)
-  await page.getByLabel('Abrir avatar VRM', { exact: true }).setInputFiles(join(stage, 'test', 'fixtures', 'robo-pendulo.vrm'))
+  await chooser.setFiles(join(stage, 'test', 'fixtures', 'robo-pendulo.vrm'))
   await page.getByText('Avatar carregado.', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Lembrar este avatar', exact: true }).click()
   await page.getByText('Avatar salvo neste perfil.', { exact: true }).waitFor()
@@ -168,19 +261,36 @@ async function verifyRealMemoryResume() {
   await openPanel(page, 'Memória', '#memory-controls')
   await page.getByLabel('Usar minhas notas', { exact: true }).check()
   await page.getByText('Preferência salva.', { exact: true }).waitFor()
-  await selectNote(page, checkpoint)
+  if (voiceInput) {
+    const quick = page.locator('#resume-notes')
+    await page.locator('#resume-notes-heading').click()
+    await quick.getByRole('button', { name: /^Usar esta nota/ }).click()
+    await page.getByText('Nota para o próximo envio com IA local · ' + checkpoint, { exact: true }).waitFor()
+    await recordQuestion(page)
+    assert.equal(await page.getByText('Nota para o próximo envio com IA local · ' + checkpoint, { exact: true }).isVisible(), true)
+  }
+  else {
+    await selectNote(page, checkpoint)
+  }
   const original = await page.evaluate(async () => {
     const state = await window.liaStageMemory.get()
     return { id: state.value.entries[0].id, updatedAt: state.value.entries[0].updatedAt }
   })
   const startResume = performance.now()
-  await sendMessage(page, 'Qual é o identificador combinado para a próxima sessão? Responda só com o valor.')
+  if (voiceInput)
+    await page.getByRole('button', { name: 'Enviar', exact: true }).click()
+  else
+    await sendMessage(page, 'Qual é o identificador combinado para a próxima sessão? Responda só com o valor.')
   await page.getByText(new RegExp('^Lia:.*' + code, 'is')).waitFor({ timeout: 60_000 })
   report.resumedReplyMs = Math.round(performance.now() - startResume)
   await page.locator('#chat-memory').waitFor({ state: 'hidden' })
   await page.locator('#messages').scrollIntoViewIfNeeded()
   await page.screenshot({ path: join(root, 'retomada-modelo-local.png') })
   report.checks.modelReturnedExactCodeFromReviewedNote = true
+  if (voiceInput) {
+    phase = 'voz local da resposta com memória'
+    await playMemoryReply(page)
+  }
 
   phase = 'isolamento em outro projeto'
   await createProject(page, 'Projeto Horizonte')
@@ -440,7 +550,7 @@ try {
     writeFile(join(root, 'lia-product.json'), JSON.stringify({
       provider: { chat: { preferred: { providerId, modelId } } },
       setup: { completed: true },
-      voice: localPort ? { enabled: false } : { enabled: true, autoPlay: true, tts: { preferred: { providerId: 'openai-audio-speech', voiceId: 'alloy' } } },
+      voice: voiceConfig,
     })),
     writeFile(join(root, 'lia-transports.json'), JSON.stringify({
       schemaVersion: 1, revision: 1,
@@ -449,7 +559,12 @@ try {
         baseUrl: 'http://127.0.0.1:' + (localPort || server.address().port) + '/v1',
         modelIds: [modelId], adapterOptions: { localOnly: true, allowUnauthenticated: true },
         enabled: true, metadata: {}, credentialRef: { scope: providerId, key: 'apiKey' },
-      }],
+      }, ...(voiceInput ? [{
+        id: sttProvider, providerId: sttProvider, definitionId: sttProvider, type: 'http', protocol: 'audio-transcription',
+        baseUrl: 'http://127.0.0.1:' + sttPort + '/v1', modelIds: [sttModel],
+        adapterOptions: { localOnly: true, allowUnauthenticated: true },
+        enabled: true, metadata: {}, credentialRef: { scope: sttProvider, key: 'apiKey' },
+      }] : [])],
       tombstones: [], migration: { version: 1, imported: [] },
     })),
   ])
@@ -467,6 +582,15 @@ try {
 }
 catch (error) {
   report.failurePhase = phase
+  if (stagePage && !stagePage.isClosed()) {
+    report.status = await stagePage.evaluate(() => ({
+      chat: document.querySelector('#status')?.textContent,
+      avatar: document.querySelector('#avatar-status')?.textContent,
+      recording: document.querySelector('#record-status')?.textContent,
+      voice: document.querySelector('#voice-status')?.textContent,
+    })).catch(() => undefined)
+    await stagePage.screenshot({ path: join(root, 'falha.png') }).catch(() => {})
+  }
   throw error
 }
 finally {
