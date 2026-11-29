@@ -9,13 +9,16 @@ import { BrowserWindow, screen } from 'electron'
 import { defaultPresence } from '../../../core/src/presence/index.ts'
 import { createPresenceService } from '../../../core/src/presence/service.ts'
 import { isPresenceAvatarBytes, stageExpressionChanged, stagePresenceAvatarChanged, stagePresenceVisibility } from '../shared/chat-ipc.ts'
+import { containsPresencePoint, presenceActionBounds } from '../shared/presence-action.ts'
 
 export function createStagePresence(options: {
   isHostFullscreen: () => boolean
+  onClosed: () => void
   loadConfig: () => Promise<PresenceConfig | undefined>
   saveConfig: (value: PresenceConfig) => Promise<void>
 }) {
   let window: BrowserWindow | undefined
+  let actionWindow: BrowserWindow | undefined
   let service: ReturnType<typeof createPresenceService> | undefined
   let asset: Uint8Array | undefined
   let settleRender: ((rendered: boolean) => void) | undefined
@@ -28,6 +31,67 @@ export function createStagePresence(options: {
   function close() {
     generation++
     window?.destroy()
+  }
+
+  function owns(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, owner?: BrowserWindow) {
+    return owner && !owner.isDestroyed() && event.sender === owner.webContents && event.senderFrame === owner.webContents.mainFrame
+  }
+
+  function isActionPoint(point: { x: number, y: number }) {
+    const action = actionWindow
+    return Boolean(action && !action.isDestroyed() && containsPresencePoint(action.getBounds(), point))
+  }
+
+  async function attachAction(overlay: BrowserWindow) {
+    const action = new BrowserWindow({
+      parent: overlay, width: 184, height: 38, frame: false, transparent: true,
+      focusable: false, skipTaskbar: true, show: false, hasShadow: false, resizable: false,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
+        preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)) },
+    })
+    actionWindow = action
+    const align = () => {
+      if (overlay.isDestroyed() || action.isDestroyed())
+        return
+      const bounds = presenceActionBounds(overlay.getBounds())
+      if (bounds)
+        action.setBounds(bounds)
+      if (bounds && overlay.isVisible() && overlay.getOpacity() > 0) {
+        if (!action.isVisible())
+          action.showInactive()
+      }
+      else {
+        action.hide()
+      }
+    }
+    action.once('closed', () => {
+      if (actionWindow === action)
+        actionWindow = undefined
+      overlay.removeListener('move', align)
+      overlay.removeListener('resize', align)
+      overlay.removeListener('show', align)
+      overlay.removeListener('hide', align)
+    })
+    action.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    action.webContents.on('will-navigate', event => event.preventDefault())
+    action.webContents.once('render-process-gone', () => {
+      if (actionWindow === action)
+        close()
+    })
+    try {
+      await action.loadFile(fileURLToPath(new URL('../renderer/presence-action.html', import.meta.url)))
+      if (!overlay.isDestroyed() && !action.isDestroyed()) {
+        overlay.on('move', align)
+        overlay.on('resize', align)
+        overlay.on('show', align)
+        overlay.on('hide', align)
+        return align
+      }
+    }
+    catch {
+      if (!action.isDestroyed())
+        action.destroy()
+    }
   }
 
   async function open(input: unknown) {
@@ -45,6 +109,7 @@ export function createStagePresence(options: {
         frame: false,
         transparent: true,
         skipTaskbar: true,
+        focusable: false,
         show: false,
         hasShadow: false,
         webPreferences: {
@@ -57,11 +122,14 @@ export function createStagePresence(options: {
       window = overlay
       asset = input
       const rendered = new Promise<boolean>((resolve) => { settleRender = resolve })
+      let alignAction: (() => void) | undefined
       const controller = createPresenceService({
         window: overlay,
+        isActionPoint,
         onVisibilityChange(visible) {
           if (!overlay.isDestroyed() && !overlay.webContents.isDestroyed())
             overlay.webContents.send(stagePresenceVisibility, visible)
+          alignAction?.()
         },
         isHostFullscreen: options.isHostFullscreen,
         screen: {
@@ -89,6 +157,8 @@ export function createStagePresence(options: {
       })
       service = controller
       overlay.once('closed', () => {
+        if (actionWindow && !actionWindow.isDestroyed())
+          actionWindow.destroy()
         settleRender?.(false)
         settleRender = undefined
         replacement?.settle(false)
@@ -96,6 +166,7 @@ export function createStagePresence(options: {
         window = undefined
         service = undefined
         asset = undefined
+        options.onClosed()
       })
       overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       overlay.webContents.on('will-navigate', event => event.preventDefault())
@@ -107,13 +178,18 @@ export function createStagePresence(options: {
           close()
           return false
         }
+        alignAction = await attachAction(overlay)
+        if (!alignAction || overlay.isDestroyed()) {
+          close()
+          return false
+        }
       }
       finally {
         clearTimeout(watchdog)
         settleRender = undefined
       }
-      controller.setActive(true)
       overlay.setIgnoreMouseEvents(true)
+      controller.setActive(true)
       overlay.showInactive()
       return true
     }
@@ -127,7 +203,7 @@ export function createStagePresence(options: {
   }
 
   function ownsOverlay(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
-    return window && !window.isDestroyed() && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame
+    return owns(event, window)
   }
 
   async function replace(input: unknown) {
@@ -165,6 +241,15 @@ export function createStagePresence(options: {
     replace,
     close,
     ownsOverlay,
+    ownsAction: (event: Electron.IpcMainInvokeEvent) => owns(event, actionWindow),
+    canReturnToChat(event: Electron.IpcMainInvokeEvent) {
+      const overlay = window
+      const state = service?.get()
+      return Boolean(overlay && !overlay.isDestroyed() && !opening && owns(event, actionWindow) && actionWindow?.isVisible()
+        && overlay.isVisible() && overlay.getOpacity() > 0
+        && state?.ok && state.state.active && !(state.state.config.pauseOnFullscreen && state.state.fullscreen)
+        && isActionPoint(screen.getCursorScreenPoint()))
+    },
     expression: () => expression,
     setExpression(phase: ExpressionPhase) {
       if (expression === phase)

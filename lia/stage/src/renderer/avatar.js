@@ -133,6 +133,14 @@ hide.addEventListener('click', () => void operate(async () => {
   presenceOpen = false
   status.textContent = t('Avatar oculto.')
 }))
+const unsubscribePresenceClosed = window.liaStagePresence.onClosed(() => {
+  if (presenceOpen) {
+    presenceOpen = false
+    status.textContent = t('Avatar oculto.')
+    updateActions()
+  }
+})
+window.addEventListener('pagehide', unsubscribePresenceClosed, { once: true })
 for (const command of commands) {
   command.addEventListener('click', () => void operate(async () => {
     if (!await window.liaStagePresence.command(command.dataset.presence))

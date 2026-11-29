@@ -299,7 +299,7 @@ async function run() {
   }
 
   const fullscreen = value => app.evaluate(({ BrowserWindow }, next) => {
-    BrowserWindow.getAllWindows().find(window => !window.webContents.getURL().endsWith('/presence.html')).setFullScreen(next)
+    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/index.html')).setFullScreen(next)
   }, value)
 
   async function observeVisibility(overlay) {
@@ -493,7 +493,7 @@ async function run() {
     const liveWindow = await app.browserWindow(overlay)
     assert.equal(await liveWindow.evaluate(window => window.id), overlayId)
     await liveWindow.dispose()
-    assert.equal(app.windows().length, 2)
+    assert.equal(app.windows().filter(page => page.url().endsWith('/presence.html')).length, 1)
     report.avatarReplacement = { windowId: overlayId, replaced, restored }
     for (const [phase, morphIndex, weight] of [['responded', 0, 0.55], ['speaking', 2, 0.18]]) {
       await chat.evaluate(next => window.liaStagePresence.publishExpression(next), phase)

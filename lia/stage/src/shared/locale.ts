@@ -1,4 +1,5 @@
 const english = new Map([
+  ['Voltar à conversa', 'Return to conversation'],
   ['Conversa com Lia', 'Chat with Lia'],
   ['Mensagens', 'Messages'],
   ['Mensagem', 'Message'],

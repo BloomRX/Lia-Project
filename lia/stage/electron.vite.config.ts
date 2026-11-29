@@ -17,6 +17,7 @@ export default defineConfig({
         input: {
           index: fileURLToPath(new URL('./src/renderer/index.html', import.meta.url)),
           presence: fileURLToPath(new URL('./src/renderer/presence.html', import.meta.url)),
+          presenceAction: fileURLToPath(new URL('./src/renderer/presence-action.html', import.meta.url)),
         },
       },
     },

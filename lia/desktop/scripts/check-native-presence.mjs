@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -158,6 +158,19 @@ async function run() {
     await picker.setInputFiles({ name: 'incomplete-card.zip', mimeType: 'application/zip', buffer: incompleteCard })
     await chat.getByText('Não foi possível abrir este avatar. Escolha um arquivo VRM com recursos incorporados.', { exact: true }).waitFor()
     const openButton = chat.getByRole('button', { name: 'Mostrar no desktop', exact: true })
+    await app.evaluate(({ BrowserWindow }) => {
+      const loadFile = BrowserWindow.prototype.loadFile
+      BrowserWindow.prototype.loadFile = function (filename, ...args) {
+        if (filename.endsWith('presence-action.html')) {
+          BrowserWindow.prototype.loadFile = loadFile
+          return Promise.reject(new Error('Falha sintética ao abrir a ação da Presença.'))
+        }
+        return loadFile.call(this, filename, ...args)
+      }
+    })
+    await openButton.click()
+    await chat.getByText('Não foi possível alterar a presença no desktop.', { exact: true }).waitFor()
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1)
     const [overlay] = await Promise.all([app.waitForEvent('window', { timeout: 10_000 }), openButton.click()])
     await chat.getByText('Avatar aberto no desktop.', { exact: true }).waitFor()
     await overlay.waitForFunction(() => document.querySelector('canvas')?.height > 150, undefined, { timeout: 10_000 })
@@ -168,6 +181,73 @@ async function run() {
     const bounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
       .find(window => window.webContents.getURL().endsWith('/presence.html')).getBounds())
     const initial = await bounds()
+    const readActionAlignment = () => app.evaluate(({ BrowserWindow }) => {
+      const avatar = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/presence.html'))
+      const outer = avatar.getBounds()
+      const control = avatar.getChildWindows()[0].getBounds()
+      const dx = control.x + control.width / 2 - outer.x - outer.width / 2
+      const dy = control.y + control.height - outer.y - outer.height + 8
+      return { dx, dy, outer, control }
+    })
+    async function assertActionAlignment() {
+      const alignment = await readActionAlignment()
+      // Windows can round DIP coordinates when a display uses fractional scaling.
+      assert.ok(Math.abs(alignment.dx) <= 1 && Math.abs(alignment.dy) <= 1, JSON.stringify(alignment))
+    }
+    await assertActionAlignment()
+    const action = app.windows().find(page => page.url().endsWith('/presence-action.html'))
+    assert.ok(action)
+    const returnButton = action.getByRole('button', { name: 'Voltar à conversa', exact: true })
+    const draft = chat.getByLabel('Mensagem', { exact: true })
+    const before = await chat.evaluate(async () => (await window.liaStageChat.history()).activeId)
+    await draft.fill('Rascunho preservado ao voltar pela Presença.')
+    const actionRegion = await app.evaluate(({ BrowserWindow }) => {
+      const avatar = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/presence.html'))
+      const action = avatar.getChildWindows()[0].getBounds()
+      const avatarBounds = avatar.getBounds()
+      return { x: action.x - avatarBounds.x, y: action.y - avatarBounds.y, width: action.width, height: action.height }
+    })
+    const setupReturn = await app.evaluate(({ BrowserWindow, screen }, region) => {
+      const windows = BrowserWindow.getAllWindows()
+      const avatar = windows.find(window => window.webContents.getURL().endsWith('/presence.html'))
+      const stage = windows.find(window => window.webContents.getURL().endsWith('/index.html'))
+      const action = avatar.getChildWindows()[0]
+      const originalCursor = screen.getCursorScreenPoint
+      const { x, y } = avatar.getBounds()
+      screen.getCursorScreenPoint = () => ({ x: x + Math.floor(region.x + region.width / 2), y: y + Math.floor(region.y + region.height / 2) })
+      globalThis.finishReturnGate = () => { screen.getCursorScreenPoint = originalCursor }
+      stage.minimize()
+      return { minimized: stage.isMinimized(), avatarFocusable: avatar.isFocusable(), actionFocusable: action.isFocusable() }
+    }, actionRegion)
+    assert.deepEqual(setupReturn, { minimized: true, avatarFocusable: false, actionFocusable: false })
+    try {
+      assert.equal(await chat.evaluate(() => window.liaStagePresence.returnToChat()), false)
+      assert.equal(await overlay.evaluate(() => window.liaStagePresence.returnToChat()), false)
+      await returnButton.evaluate(element => element.click())
+      const remainedMinimized = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+        .find(window => window.webContents.getURL().endsWith('/index.html')).isMinimized())
+      assert.equal(remainedMinimized, true)
+      const restored = app.evaluate(async ({ BrowserWindow }) => {
+        const stage = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/index.html'))
+        if (stage.isMinimized()) {
+          await new Promise((resolve, reject) => {
+            const onRestore = () => { clearTimeout(timer); resolve() }
+            const timer = setTimeout(() => { stage.removeListener('restore', onRestore); reject(new Error('A conversa não foi restaurada.')) }, 5_000)
+            stage.once('restore', onRestore)
+          })
+        }
+        return !stage.isMinimized() && stage.isVisible()
+      })
+      await Promise.all([restored.then(result => assert.equal(result, true)), returnButton.click()])
+      assert.equal(await draft.inputValue(), 'Rascunho preservado ao voltar pela Presença.')
+      assert.equal(await chat.evaluate(async () => (await window.liaStageChat.history()).activeId), before)
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 3)
+      await mkdir(join(root, 'captures'))
+      await action.screenshot({ path: join(root, 'captures', 'voltar-a-conversa.png') })
+    }
+    finally {
+      await app.evaluate(() => globalThis.finishReturnGate())
+    }
     await chat.getByRole('button', { name: 'Salvar posição inicial', exact: true }).click()
     await chat.getByText('Presença atualizada.', { exact: true }).waitFor()
     await chat.getByRole('button', { name: 'Pausar ou retomar', exact: true }).click()
@@ -181,6 +261,7 @@ async function run() {
         await delay(100)
     } while (!moved && Date.now() < deadline)
     assert.ok(moved, 'A janela permaneceu parada depois de retomar.')
+    await assertActionAlignment()
     await chat.getByRole('button', { name: 'Fixar ou soltar', exact: true }).click()
     await chat.getByText('Presença atualizada.', { exact: true }).waitFor()
     const pinned = await bounds()
@@ -191,7 +272,7 @@ async function run() {
     assert.deepEqual(await bounds(), initial)
     await chat.getByRole('button', { name: 'Alternar ocultação ao passar o mouse', exact: true }).click()
     await chat.getByText('Presença atualizada.', { exact: true }).waitFor()
-    const hover = await app.evaluate(async ({ BrowserWindow, screen }) => {
+    const hover = await app.evaluate(async ({ BrowserWindow, screen }, region) => {
       const overlayWindow = BrowserWindow.getAllWindows()
         .find(window => window.webContents.getURL().endsWith('/presence.html'))
       const { x, y } = overlayWindow.getBounds()
@@ -200,16 +281,20 @@ async function run() {
       try {
         screen.getCursorScreenPoint = () => ({ x: x + 1, y: y + 1 })
         await wait()
-        const hidden = overlayWindow.getOpacity() === 0
+        const action = overlayWindow.getChildWindows()[0]
+        const hidden = overlayWindow.getOpacity() === 0 && !action.isVisible()
+        screen.getCursorScreenPoint = () => ({ x: x + Math.floor(region.x + region.width / 2), y: y + Math.floor(region.y + region.height / 2) })
+        await wait()
+        const actionRemainsVisible = overlayWindow.getOpacity() === 1 && action.isVisible()
         screen.getCursorScreenPoint = () => ({ x: x - 1, y: y - 1 })
         await wait()
-        return { hidden, visibleAgain: overlayWindow.getOpacity() === 1 }
+        return { hidden, actionRemainsVisible, visibleAgain: overlayWindow.getOpacity() === 1 }
       }
       finally {
         screen.getCursorScreenPoint = originalCursor
       }
-    })
-    assert.deepEqual(hover, { hidden: true, visibleAgain: true })
+    }, actionRegion)
+    assert.deepEqual(hover, { hidden: true, actionRemainsVisible: true, visibleAgain: true })
     assert.equal(JSON.parse(await readFile(join(root, 'lia-product.json'), 'utf8')).presence.hideOnHover, true)
     await chat.getByRole('button', { name: 'Alternar ocultação ao passar o mouse', exact: true }).click()
     await chat.getByText('Presença atualizada.', { exact: true }).waitFor()
@@ -232,7 +317,8 @@ async function run() {
     const fullscreenResult = await app.evaluate(async ({ BrowserWindow, app }, measure) => {
       const windows = BrowserWindow.getAllWindows()
       const overlay = windows.find(window => window.webContents.getURL().endsWith('/presence.html'))
-      const stage = windows.find(window => window !== overlay)
+      const stage = windows.find(window => window.webContents.getURL().endsWith('/index.html'))
+      const action = overlay.getChildWindows()[0]
       async function waitFor(condition) {
         const until = Date.now() + 5_000
         while (!condition() && Date.now() < until)
@@ -260,7 +346,7 @@ async function run() {
       try {
         const visibleSamples = measure ? await sampleRenderer() : undefined
         stage.setFullScreen(true)
-        const hidden = await waitFor(() => stage.isFullScreen() && overlay.getOpacity() === 0)
+        const hidden = await waitFor(() => stage.isFullScreen() && overlay.getOpacity() === 0 && !action.isVisible())
         const renderCount = () => overlay.webContents.executeJavaScript('window.fixtureRenderCount')
         await new Promise(resolve => setTimeout(resolve, 200))
         const before = await renderCount()
@@ -268,7 +354,7 @@ async function run() {
         const paused = await renderCount() === before
         const hiddenSamples = measure ? await sampleRenderer() : undefined
         stage.setFullScreen(false)
-        const visibleAgain = await waitFor(() => !stage.isFullScreen() && overlay.getOpacity() === 1)
+        const visibleAgain = await waitFor(() => !stage.isFullScreen() && overlay.getOpacity() === 1 && action.isVisible())
         await new Promise(resolve => setTimeout(resolve, 300))
         return {
           status: { hidden, visibleAgain, paused, resumed: await renderCount() > before },
@@ -296,6 +382,7 @@ async function run() {
         && placed.x + placed.width <= area.x + area.width
         && placed.y + placed.height <= area.y + area.height)
       assert.equal(JSON.parse(await readFile(join(root, 'lia-product.json'), 'utf8')).presence.monitorId, secondDisplay.id)
+      await assertActionAlignment()
     }
     const displayRecovery = await app.evaluate(({ BrowserWindow, screen }) => {
       const overlayWindow = BrowserWindow.getAllWindows()
@@ -327,6 +414,8 @@ async function run() {
     await chat.getByText('Avatar carregado.', { exact: true }).waitFor()
     const [reopened] = await Promise.all([app.waitForEvent('window', { timeout: 10_000 }), openButton.click()])
     await chat.getByText('Avatar aberto no desktop.', { exact: true }).waitFor()
+    const reopenedAction = app.windows().find(page => page.url().endsWith('/presence-action.html'))
+    assert.ok(reopenedAction)
     const neutral = await reopened.screenshot({ path: join(root, 'overlay-neutral.png') })
     async function waitForFrame(matches, message) {
       for (let attempt = 0; attempt < 20; attempt++) {
@@ -346,8 +435,11 @@ async function run() {
     await chat.getByRole('button', { name: 'Enviar', exact: true }).click()
     await chat.getByText('Lia: Resposta para expressão.', { exact: true }).waitFor()
     await waitForFrame(frame => reaction.equals(frame), 'A resposta do Stage não projetou a expressão no VRM.')
-    await Promise.all([reopened.waitForEvent('close', { timeout: 10_000 }), chat.close()])
-    const report = { syntheticVrm: true, expressionProjection: 'typed fixture phase and synthetic chat reply changed pixels; neutral restored', packagedAvatarOpened: true, live2dLimitationVisible: true, incompleteLive2dRejected: true, personaUnchanged: true, animatedFramesDiffer: true, invalidOverlayRejected: true, externalTextureRejected: true, moved, pinned: true, home: true, syntheticHover: hover, stageFullscreen, rendererMetrics: fullscreenResult.rendererMetrics, fullscreenPreferencePersisted: true, connectedDisplays: displays.displays.length, secondDisplayPlacement: secondDisplay ? 'PASS' : 'NOT RUN', syntheticDisplayRecovery: displayRecovery, hidden: true, closedWithChat: true }
+    await Promise.all([reopened.waitForEvent('close', { timeout: 10_000 }), reopenedAction.waitForEvent('close', { timeout: 10_000 }), chat.close()])
+    const report = { syntheticVrm: true, expressionProjection: 'typed fixture phase and synthetic chat reply changed pixels; neutral restored', packagedAvatarOpened: true, live2dLimitationVisible: true, incompleteLive2dRejected: true, personaUnchanged: true, animatedFramesDiffer: true, invalidOverlayRejected: true, externalTextureRejected: true, moved, pinned: true, home: true, syntheticHover: hover, stageFullscreen, rendererMetrics: fullscreenResult.rendererMetrics, fullscreenPreferencePersisted: true, connectedDisplays: displays.displays.length, secondDisplayPlacement: secondDisplay ? 'PASS' : 'NOT RUN', syntheticDisplayRecovery: displayRecovery, hidden: true, closedWithChat: true,
+      returnToChat: { actionWindowOnly: true, ignoredProgrammaticClick: true, restoredMinimizedWindow: true,
+        sameConversation: true, draftPreserved: true, nativeFocusDisabledOnOverlay: true,
+        alignmentFollowsAvatar: true, actionLoadFailureClosedBothWindows: true, input: 'trusted Chromium click and injected cursor position' } }
     await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
     console.log(JSON.stringify(report))
   }

@@ -26,6 +26,8 @@ test('packaging requires an internal test, builds, the pinned local runtime and 
   }
   file(join(inputs.launcher, 'out/preload/index.cjs'))
   file(join(inputs.stage, 'out/preload/index.cjs'))
+  assert.throws(() => validateInputs(inputs, { internalTest: true }), /Ação da Presença/)
+  file(join(inputs.stage, 'out/renderer/presence-action.html'))
   const notice = join(inputs.launcher, 'scripts/DISTRIBUTION-NOTICE.txt')
   file(notice)
   file(join(inputs.electron, '../package.json'), JSON.stringify({ version: '43.4.1' }))
@@ -73,6 +75,7 @@ test('default packaging requires no AIRI files and preserves the internal instal
     for (const name of ['out/main/index.js', 'out/preload/index.cjs', 'out/renderer/index.html', 'package.json'])
       file(join(app, name))
   }
+  file(join(inputs.stage, 'out/renderer/presence-action.html'))
   file(join(inputs.launcher, 'scripts/DISTRIBUTION-NOTICE.txt'))
   file(join(inputs.electron, '../package.json'), JSON.stringify({ version: '43.4.1' }))
   for (const name of ['electron.exe', 'icudtl.dat', 'LICENSE', 'LICENSES.chromium.html'])
