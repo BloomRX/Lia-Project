@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Retomada da validação supervisionada.** Com um Hub compatível, o Stage consulta a tarefa anterior ao abrir o painel. A retomada exige reapresentar e confirmar o trecho original. O Electron Windows com a CLI oficial recuperou a mesma tarefa depois de interromper os dois processos de ensaio. O perfil guarda apenas o identificador da solicitação. [Contrato e gate](LIA-EVOLUTION-PROGRAM-V1.md#retomada-supervisionada-no-stage)
+
 - **Memory V2.1-B.** O painel de Memória consulta Markdown local de uma pasta escolhida por projeto, em modo somente leitura. O conteúdo fica fora do chat. Veja [limites e gates](LIA-MEMORY-V2.1-B.md).
 
 - **Memory V2.1-A.** As notas podem ser globais, de projeto ou de conversa. O Main mantém os identificadores de contexto. Notas legadas permanecem globais. O [relatório de memória](LIA-MEMORY-V2.1-A.md) descreve a migração, os controles e os gates.

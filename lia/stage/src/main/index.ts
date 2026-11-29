@@ -23,10 +23,11 @@ import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMem
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceReadPackagedAvatar } from '../shared/chat-ipc.ts'
-import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
+import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatStopSpeech, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
 import { stageLocale, stageText } from '../shared/locale.ts'
+import { createStageHubRequestStore } from './stage-hub-request.ts'
 import { createStageHubSkill } from './stage-hub-skill.ts'
 import { createStageChat } from './stage-chat.ts'
 import { createStageImageCopy } from './stage-image-copy.ts'
@@ -39,8 +40,17 @@ import { createStagePresence } from './stage-presence.ts'
 import { createStageTranscription } from './stage-transcription.ts'
 import { createStageVoice } from './stage-voice.ts'
 
+async function waitForHubCancellation(work: Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, 3_000) })])
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
 async function main(): Promise<void> {
-  const hubSkill = createStageHubSkill()
   const profile = process.env.LIA_STAGE_PROFILE_DIR?.trim()
   if (profile) {
     mkdirSync(profile, { recursive: true })
@@ -50,6 +60,7 @@ async function main(): Promise<void> {
     app.exit(1)
     return
   }
+  const hubSkill = createStageHubSkill(createStageHubRequestStore(join(app.getPath('userData'), 'lia-stage-hub-request.json')))
   await app.whenReady()
   const paths = liaProductPaths()
   const repository = createTransportRepository(join(paths.userDataDir, 'lia-transports.json'))
@@ -149,35 +160,50 @@ async function main(): Promise<void> {
     cancel()
     recording?.abort()
     imageCopy?.abort()
-    void hubSkill.cancel()
+    const hubCancellation = hubSkill.cancel().catch(() => undefined)
     presence.setExpression('idle')
     void voice.cancel().catch(() => {})
+    return hubCancellation
   }
   const authorized = (event: Electron.IpcMainInvokeEvent) =>
     window && !window.isDestroyed() && event.sender === window.webContents
     && event.senderFrame === window.webContents.mainFrame
-  ipcMain.handle(stageHubSkillRun, (event, text: unknown) => {
+  let closingStage = false
+  const hubActionAllowed = (event: Electron.IpcMainInvokeEvent) => !closingStage && authorized(event)
+  const confirmHubAction = async (
+    event: Electron.IpcMainInvokeEvent,
+    signal: AbortSignal,
+    message: string,
+    confirmation: string,
+    bytes?: number,
+  ) => {
     const owner = window
-    if (!owner || !authorized(event))
-      return { ok: false, code: 'unavailable' }
-    return hubSkill.run(text, async (signal, bytes) => {
-      const locale = await readLocale()
-      if (!authorized(event) || signal.aborted)
-        return false
-      const { response } = await dialog.showMessageBox(owner, {
-        type: 'question', title: 'Lia Agent Hub',
-        message: stageText(locale, 'Enviar a seleção ao validador local do Hub?'),
-        detail: `${bytes} bytes · skill.validate`,
-        buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Validar')],
-        defaultId: 0, cancelId: 0, noLink: true, signal,
-      })
-      return response === 1 && Boolean(authorized(event)) && !signal.aborted
+    if (!owner || !hubActionAllowed(event) || signal.aborted)
+      return false
+    const locale = await readLocale()
+    if (!hubActionAllowed(event) || signal.aborted)
+      return false
+    const { response } = await dialog.showMessageBox(owner, {
+      type: 'question', title: 'Lia Agent Hub', message: stageText(locale, message),
+      detail: bytes === undefined ? stageText(locale, 'O vínculo local será removido deste perfil.') : `${bytes} bytes · skill.validate`,
+      buttons: [stageText(locale, 'Cancelar'), stageText(locale, confirmation)],
+      defaultId: 0, cancelId: 0, noLink: true, signal,
     })
-  })
-  ipcMain.handle(stageHubSkillStart, event => authorized(event) ? hubSkill.start() : { ok: false, code: 'unavailable' })
-  ipcMain.handle(stageHubSkillStatus, event => authorized(event) ? hubSkill.status() : undefined)
-  ipcMain.handle(stageHubSkillCancel, event => authorized(event) ? hubSkill.cancel() : undefined)
-  ipcMain.handle(stageHubSkillAudit, event => authorized(event) ? hubSkill.audit() : { ok: false, code: 'unavailable' })
+    return response === 1 && Boolean(hubActionAllowed(event)) && !signal.aborted
+  }
+  ipcMain.handle(stageHubSkillRun, (event, text: unknown) => hubActionAllowed(event)
+    ? hubSkill.run(text, (signal, bytes) => confirmHubAction(event, signal, 'Enviar a seleção ao validador local do Hub?', 'Validar', bytes))
+    : { ok: false, code: 'unavailable' })
+  ipcMain.handle(stageHubSkillResume, (event, text: unknown) => hubActionAllowed(event)
+    ? hubSkill.resume(text, (signal, bytes) => confirmHubAction(event, signal, 'Retomar a validação com o trecho selecionado?', 'Retomar', bytes))
+    : { ok: false, code: 'unavailable' })
+  ipcMain.handle(stageHubSkillDiscard, event => hubActionAllowed(event)
+    ? hubSkill.discard(signal => confirmHubAction(event, signal, 'Desvincular a tarefa indisponível deste perfil?', 'Desvincular'))
+    : { ok: false, code: 'unavailable' })
+  ipcMain.handle(stageHubSkillStart, event => hubActionAllowed(event) ? hubSkill.start() : { ok: false, code: 'unavailable' })
+  ipcMain.handle(stageHubSkillStatus, event => hubActionAllowed(event) ? hubSkill.status() : undefined)
+  ipcMain.handle(stageHubSkillCancel, event => hubActionAllowed(event) ? hubSkill.cancel() : undefined)
+  ipcMain.handle(stageHubSkillAudit, event => hubActionAllowed(event) ? hubSkill.audit() : { ok: false, code: 'unavailable' })
 
   let readingHubCatalog: ReturnType<typeof readPublishedHubCatalog> | undefined
   const hubHome = process.env.LIA_AGENTHUB_HOME?.trim() || undefined
@@ -661,18 +687,23 @@ async function main(): Promise<void> {
     onLog: line => console.log(`[lia-stage] ${line}`),
   })
 
-  app.on('window-all-closed', () => { void host.stop().finally(() => app.quit()) })
+  app.on('window-all-closed', () => {
+    closingStage = true
+    void host.stop().finally(() => app.quit())
+  })
   let cleaned = false
   let cleanup: Promise<unknown> | undefined
   app.on('before-quit', (event) => {
     if (cleaned)
       return
     event.preventDefault()
-    cancelOperations()
-    cleanup ??= Promise.allSettled([runtimeService?.stop(), voice.stop()]).then(() => {
+    closingStage = true
+    cleanup ??= (async () => {
+      const hubCancellation = waitForHubCancellation(cancelOperations())
+      await Promise.allSettled([runtimeService?.stop(), voice.stop(), hubCancellation])
       cleaned = true
       app.quit()
-    })
+    })()
   })
   const snapshot = await host.start()
   if (snapshot.phase !== 'running') {

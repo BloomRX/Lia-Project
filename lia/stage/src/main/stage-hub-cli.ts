@@ -12,12 +12,17 @@ const taskIdPattern = /^[0-9a-f]{32}$/
 const taskStates = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const
 const taskErrors = ['grant-expired', 'execution-timeout', 'execution-failed', 'cancelled'] as const
 const callErrors = ['invalid-request', 'unauthorized', 'forbidden', 'conflict', 'not-found', 'unavailable'] as const
+const recoveryErrors = ['not-recoverable', 'lease-active', 'recovery-exhausted'] as const
+const recoveryActions = ['lookupRequest', 'startRecoverable', 'recover'] as const
+const recoveryLeaseSeconds = 5
+const recoveryMaxAttempts = 2
 const countKeys = ['error', 'warning', 'info', 'review'] as const
 
 type TaskState = typeof taskStates[number]
 type TaskError = typeof taskErrors[number]
 type CallError = typeof callErrors[number]
-export type HubCliResult<T> = { ok: true, value: T } | { ok: false, code: CallError }
+type RecoveryError = typeof recoveryErrors[number]
+export type HubCliResult<T, ExtraCode extends string = never> = { ok: true, value: T } | { ok: false, code: CallError | ExtraCode }
 export interface HubValidationTask {
   taskId: string
   state: TaskState
@@ -105,6 +110,17 @@ function readDiscovery(value: unknown) {
   return { contextMaxBytes }
 }
 
+function readRecoveryDiscovery(value: unknown) {
+  if (!object(value) || Object.keys(value).length !== 3
+    || value.leaseSeconds !== recoveryLeaseSeconds || value.maxAttempts !== recoveryMaxAttempts)
+    return
+  const actions = value.actions
+  if (!Array.isArray(actions) || actions.length !== recoveryActions.length
+    || !recoveryActions.every((action, index) => action === actions[index]))
+    return
+  return { leaseSeconds: recoveryLeaseSeconds, maxAttempts: recoveryMaxAttempts, actions: [...recoveryActions] }
+}
+
 interface CliOptions {
   executable?: string
   home?: string
@@ -112,9 +128,11 @@ interface CliOptions {
 }
 
 type CliRequest
-  = | { action: 'discover' }
+  = | { action: 'discover' | 'discoverRecovery' }
     | { action: 'submit', requestId: string, grantId: string, capability: typeof skillValidation, context: { text: string } }
-    | { action: 'start' | 'status' | 'cancel' | 'events' | 'audit', taskId: string }
+    | { action: 'start' | 'status' | 'cancel' | 'events' | 'audit' | 'startRecoverable', taskId: string }
+    | { action: 'lookupRequest', requestId: string }
+    | { action: 'recover', taskId: string, context: { text: string } }
 
 function configuredOptions(): CliOptions {
   return {
@@ -172,18 +190,24 @@ function callCli(executable: string, home: string, input: Buffer): Promise<{ exi
 
 /** Reads the operator-provisioned consumer credential exclusively in Main. */
 export function createStageHubCli({ executable, home, token }: CliOptions = configuredOptions(), invoke = callCli) {
-  async function call<T>(request: CliRequest, read: (value: unknown) => T | undefined): Promise<HubCliResult<T>> {
+  async function call<T, ExtraCode extends string = never>(
+    request: CliRequest,
+    read: (value: unknown) => T | undefined,
+    extraCodes: readonly ExtraCode[] = [],
+  ): Promise<HubCliResult<T, ExtraCode>> {
     if (!executable || !isAbsolute(executable) || (process.platform === 'win32' && !/\.exe$/i.test(executable))
       || !home || !isAbsolute(home) || !token || !tokenPattern.test(token))
       return { ok: false, code: 'unavailable' }
-    if (request.action === 'submit' && (request.context.text.includes(token) || request.context.text.includes(request.grantId)))
+    const contextContainsToken = (request.action === 'submit' || request.action === 'recover') && request.context.text.includes(token)
+    if (contextContainsToken || (request.action === 'submit' && request.context.text.includes(request.grantId))
+      || (request.action === 'lookupRequest' && request.requestId.includes(token)))
       return { ok: false, code: 'invalid-request' }
     try {
       const input = Buffer.from(JSON.stringify({ schemaVersion: 1, token, ...request }))
       if (input.byteLength > envelopeMaxBytes)
         return { ok: false, code: 'invalid-request' }
       const response = await invoke(executable, home, input)
-      if (response) {
+      if (response && response.output.byteLength <= envelopeMaxBytes) {
         const envelope: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.output))
         if (object(envelope) && envelope.schemaVersion === 1) {
           if (response.exitCode === 0 && envelope.ok === true) {
@@ -191,8 +215,11 @@ export function createStageHubCli({ executable, home, token }: CliOptions = conf
             if (value !== undefined)
               return { ok: true, value }
           }
-          if (response.exitCode === 1 && envelope.ok === false && object(envelope.error) && member(callErrors, envelope.error.code))
-            return { ok: false, code: envelope.error.code }
+          if (response.exitCode === 1 && envelope.ok === false && object(envelope.error)) {
+            const { code } = envelope.error
+            if (member(callErrors, code) || member(extraCodes, code))
+              return { ok: false, code }
+          }
         }
       }
     }
@@ -214,6 +241,7 @@ export function createStageHubCli({ executable, home, token }: CliOptions = conf
 
   return {
     discover: () => call({ action: 'discover' }, readDiscovery),
+    discoverRecovery: () => call({ action: 'discoverRecovery' }, readRecoveryDiscovery, recoveryErrors),
     submit({ requestId, grantId, text }: { requestId: string, grantId: string, text: string }): Promise<HubCliResult<HubValidationTask>> {
       if (typeof requestId !== 'string' || !identifierPattern.test(requestId)
         || typeof grantId !== 'string' || !identifierPattern.test(grantId)
@@ -221,6 +249,22 @@ export function createStageHubCli({ executable, home, token }: CliOptions = conf
         return Promise.resolve({ ok: false, code: 'invalid-request' })
       return call({ action: 'submit', requestId, grantId, capability: skillValidation, context: { text } },
         value => readTask(value, { requestId }))
+    },
+    lookupRequest(requestId: string): Promise<HubCliResult<HubValidationTask, RecoveryError>> {
+      return typeof requestId === 'string' && identifierPattern.test(requestId)
+        ? call({ action: 'lookupRequest', requestId }, value => readTask(value, { requestId }), recoveryErrors)
+        : Promise.resolve({ ok: false, code: 'invalid-request' })
+    },
+    startRecoverable(taskId: string): Promise<HubCliResult<HubValidationTask, RecoveryError>> {
+      return typeof taskId === 'string' && taskIdPattern.test(taskId)
+        ? call({ action: 'startRecoverable', taskId }, value => readTask(value, { taskId }), recoveryErrors)
+        : Promise.resolve({ ok: false, code: 'invalid-request' })
+    },
+    recover(taskId: string, text: string): Promise<HubCliResult<HubValidationTask, RecoveryError>> {
+      if (typeof taskId !== 'string' || !taskIdPattern.test(taskId)
+        || typeof text !== 'string' || !text.length || !text.isWellFormed() || Buffer.byteLength(text) > contextMaxBytes)
+        return Promise.resolve({ ok: false, code: 'invalid-request' })
+      return call({ action: 'recover', taskId, context: { text } }, value => readTask(value, { taskId }), recoveryErrors)
     },
     start: (taskId: string) => task('start', taskId),
     status: (taskId: string) => task('status', taskId),
