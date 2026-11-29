@@ -243,6 +243,34 @@ referência permaneceu junto à resposta e abriu o ponto na Memória. O
 arquivo de histórico guardou a resposta e os metadados de sua fonte.
 Evidências em `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-origem-contexto`.
 
+## Voz pelo teclado
+
+Na janela do Stage, **Ctrl+Shift+M** inicia a gravação. Pressione novamente
+para parar e transcrever. **Esc** descarta a gravação ou a transcrição em
+curso e devolve o foco à mensagem. O texto que já estava no rascunho
+permanece disponível.
+
+Ao terminar a transcrição, o Stage devolve o foco ao campo Mensagem.
+Revise o texto e pressione **Ctrl+Enter** nesse campo para enviar.
+Enter mantém a quebra de linha. Durante a captura e a transcrição, o
+envio fica indisponível. Durante o envio, aguarde a resposta antes de
+gravar novamente. Os atalhos usam o microfone selecionado e o mesmo
+fluxo de consentimento dos botões.
+
+[Gates Windows](../../Tests/windows/README-completion.md#voz-pelo-teclado).
+
+No Electron 43.4.1 em Windows, o ensaio com WAV sintético no microfone
+virtual usou Whisper CPU, Qwen 3.5 9B local e Kokoro CPU com saída
+silenciada. O rascunho ficou disponível em 1,86 s após parar, a resposta
+chegou em 3,35 s após enviar e o player começou em 16,90 s após pedir
+a leitura. O teste confirmou interrupção da fala, cancelamento com
+rascunho preservado e continuidade no teclado. Na primeira execução o
+Qwen repetiu parte do identificador. A segunda usou um pedido explícito
+de cópia literal e passou com o mesmo critério de resposta exata.
+
+Os registros das duas execuções ficam em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-voz-teclado`.
+
 ## Retomada por voz
 
 PASS Windows 11 x64 no Stage de desenvolvimento em `a767020b` com

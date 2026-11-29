@@ -223,6 +223,43 @@ record.addEventListener('lia:recording-audio-hold', (event) => {
     voiceStatus.textContent = t('Áudio interrompido.')
 })
 
+record.addEventListener('lia:request-recording', (event) => {
+  if (send.disabled || copyingImage || draftBusy || document.querySelector('dialog[open]'))
+    event.preventDefault()
+})
+
+record.addEventListener('lia:recording-session', ({ detail: active }) => {
+  send.disabled = active
+  suggestClock.disabled = active
+  clockConsult.disabled = active
+  clockWithout.disabled = active
+  updateClearAction()
+})
+
+document.addEventListener('keydown', (event) => {
+  if (!event.isTrusted || event.defaultPrevented || event.isComposing || event.altKey || event.metaKey
+    || document.querySelector('dialog[open]'))
+    return
+  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') {
+    const field = event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')
+    if (recordCancel.disabled && field && field !== message && !field.matches('input[type="checkbox"], input[type="radio"]'))
+      return
+    event.preventDefault()
+    if (!event.repeat && !record.disabled)
+      record.click()
+  }
+  else if (!event.ctrlKey && !event.shiftKey && event.key === 'Escape' && !recordCancel.disabled) {
+    event.preventDefault()
+    if (!event.repeat)
+      recordCancel.click()
+  }
+  else if (event.target === message && event.ctrlKey && !event.shiftKey && event.key === 'Enter') {
+    event.preventDefault()
+    if (!event.repeat && !send.disabled && recordCancel.disabled && message.value.trim())
+      form.requestSubmit(send)
+  }
+})
+
 const errors = {
   busy: t('Há uma mensagem em andamento.'),
   cancelled: t('Envio cancelado.'),
@@ -727,13 +764,14 @@ catch {
 }
 finally {
   send.disabled = false
+  record.disabled = false
   updateClearAction()
 }
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault()
   const text = message.value.trim()
-  if (send.disabled || copyingImage || draftBusy || !text)
+  if (send.disabled || !recordCancel.disabled || copyingImage || draftBusy || !text)
     return
   const choice = event.submitter === clockConsult ? 'consult' : event.submitter === clockWithout ? 'without-clock' : undefined
   if (choice && (clockProposal?.text !== text || attachment)) {
@@ -749,6 +787,7 @@ form.addEventListener('submit', async (event) => {
   clearMarkdownProposal()
 
   send.disabled = true
+  record.disabled = true
   updateClearAction()
   cancelRequested = false
   const note = selectedMemory()
@@ -843,6 +882,7 @@ form.addEventListener('submit', async (event) => {
       expression.setConversation('idle')
     message.readOnly = false
     send.disabled = false
+    record.disabled = false
     updateClearAction()
     cancel.disabled = true
     allowClock.disabled = false

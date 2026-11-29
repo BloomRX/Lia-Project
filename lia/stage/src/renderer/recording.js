@@ -49,7 +49,7 @@ function release(job) {
   job.stream?.getTracks().forEach(track => track.stop())
 }
 
-async function finish(job, message, cancelMicrophone = false) {
+async function finish(job, message, cancelMicrophone = false, focusDraft = false) {
   release(job)
   if (current !== job || job.finishing)
     return
@@ -67,29 +67,34 @@ async function finish(job, message, cancelMicrophone = false) {
   microphone.disabled = false
   status.textContent = message
   record.dispatchEvent(new CustomEvent('lia:recording-audio-hold', { detail: false }))
+  record.dispatchEvent(new CustomEvent('lia:recording-session', { detail: false }))
+  if (focusDraft)
+    draft.focus()
 }
 
-function discard() {
+function discard(focusDraft = false) {
   const job = current
   if (!job || job.finishing)
     return
   if (job.recorder?.state === 'recording')
     job.recorder.stop()
-  void finish(job, t('Gravação cancelada.'), true)
+  void finish(job, t('Gravação cancelada.'), true, focusDraft)
 }
 
 record.addEventListener('click', async () => {
   if (current?.recorder?.state === 'recording') {
+    record.disabled = true
     current.recorder.stop()
     return
   }
-  if (current)
+  if (current || !record.dispatchEvent(new Event('lia:request-recording', { cancelable: true })))
     return
   const job = { chunks: [], size: 0 }
   current = job
   record.disabled = true
   cancel.disabled = false
   microphone.disabled = true
+  record.dispatchEvent(new CustomEvent('lia:recording-session', { detail: true }))
   const deviceId = microphone.value
   status.textContent = t('Aguardando acesso ao microfone…')
 
@@ -148,8 +153,7 @@ record.addEventListener('click', async () => {
         }
         draft.value = text
         draft.dispatchEvent(new Event('input'))
-        finish(job, t('Transcrição inserida. Revise antes de enviar.'))
-        draft.focus()
+        finish(job, t('Transcrição inserida. Revise antes de enviar.'), false, true)
       }
       catch {
         finish(job, t('Não foi possível transcrever a gravação.'), true)
@@ -172,5 +176,5 @@ record.addEventListener('click', async () => {
   }
 })
 
-cancel.addEventListener('click', discard)
-window.addEventListener('pagehide', discard)
+cancel.addEventListener('click', () => discard(true))
+window.addEventListener('pagehide', () => discard())

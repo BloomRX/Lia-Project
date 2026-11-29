@@ -36,6 +36,10 @@ audio.write('data', 36)
 audio.writeUInt32LE(2, 40)
 
 const requests = []
+const chatRequests = []
+let heldTranscription
+let heldReply
+let transcriptionArrived
 const server = local ? createHttpServer() : createHttpsServer({ cert: await readFile(cert), key: await readFile(key) })
 server.on('request', async (request, response) => {
   const chunks = []
@@ -43,7 +47,16 @@ server.on('request', async (request, response) => {
     chunks.push(chunk)
   const authorized = local ? request.headers.authorization === undefined : request.headers.authorization === `Bearer ${token}`
   const data = Buffer.concat(chunks)
+  if (local && request.url === '/v1/chat/completions') {
+    chatRequests.push(JSON.parse(data.toString('utf8')))
+    await heldReply?.promise
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ choices: [{ message: { content: 'Resposta ao texto revisado.' } }] }))
+    return
+  }
   requests.push({ authorized, audioMatches: data.includes(audio), webm: data.includes(Buffer.from([0x1A, 0x45, 0xDF, 0xA3])), path: request.url })
+  transcriptionArrived?.resolve()
+  await heldTranscription?.promise
   response.writeHead(authorized ? 200 : 401, { 'content-type': 'application/json' })
   response.end(JSON.stringify({ text: transcript, ignored: token }))
 })
@@ -87,6 +100,21 @@ try {
   await launcher.screenshot({ path: join(root, 'transcription-settings.png'), fullPage: true })
   await app.close()
   app = undefined
+  if (local) {
+    const productFile = join(root, 'lia-product.json')
+    const transportFile = join(root, 'lia-transports.json')
+    const product = JSON.parse(await readFile(productFile, 'utf8'))
+    const transports = JSON.parse(await readFile(transportFile, 'utf8'))
+    const providerId = 'local-chat'
+    const chatModel = 'keyboard-fixture'
+    product.provider = { ...product.provider, chat: { preferred: { providerId, modelId: chatModel } } }
+    delete product.brain
+    transports.records.push({ id: providerId, providerId, definitionId: providerId, type: 'http', protocol: 'chat-completions',
+      baseUrl: destination.href, modelIds: [chatModel], enabled: true, metadata: {},
+      adapterOptions: { localOnly: true, allowUnauthenticated: true }, credentialRef: { scope: providerId, key: 'apiKey' } })
+    await writeFile(productFile, JSON.stringify(product))
+    await writeFile(transportFile, JSON.stringify(transports))
+  }
   app = await _electron.launch({
     executablePath,
     args: [...(nativeDialog ? [] : ['--use-fake-device-for-media-stream']), join(stage, 'out', 'main', 'index.js')],
@@ -143,33 +171,136 @@ try {
     })
     const picker = page.getByLabel('Microfone', { exact: true })
     const record = page.getByRole('button', { name: 'Gravar mensagem', exact: true })
-    await record.click()
+    const draft = page.getByLabel('Mensagem', { exact: true })
+    const sendButton = page.getByRole('button', { name: 'Enviar', exact: true })
+    await page.waitForFunction(() => !document.querySelector('#record').disabled)
+    await page.getByText('Memória', { exact: true }).click()
+    const note = page.getByLabel('Nova nota', { exact: true })
+    await note.press('Control+Shift+M')
+    assert.equal(await page.evaluate(() => window.captureFixture.constraints.length), 0)
+    assert.equal(await record.isEnabled(), true)
+    await page.getByText('Memória', { exact: true }).click()
+
+    await draft.fill('Rascunho que será preservado.')
+    await draft.focus()
+    await page.keyboard.down('Control')
+    await page.keyboard.down('Shift')
+    await page.keyboard.down('M')
     await page.getByText('Gravando…', { exact: true }).waitFor()
+    await page.keyboard.down('M')
+    await page.keyboard.up('M')
+    await page.keyboard.up('Shift')
+    await page.keyboard.up('Control')
+    assert.equal(await page.getByRole('button', { name: 'Parar e transcrever' }).isVisible(), true)
+    assert.equal(await sendButton.isDisabled(), true)
+    await draft.press('Control+Enter')
+    assert.equal(chatRequests.length, 0)
     await picker.locator('option[value="lia-fixture-secondary"]').waitFor({ state: 'attached' })
-    await page.getByRole('button', { name: 'Cancelar gravação' }).click()
+    await page.locator('#allow-clock').press('Escape')
     await page.getByText('Gravação cancelada.', { exact: true }).waitFor()
     assert.equal(requests.length, 1)
+    assert.equal(await draft.inputValue(), 'Rascunho que será preservado.')
+    assert.equal(await draft.evaluate(element => element === document.activeElement), true)
     await picker.selectOption('lia-fixture-secondary')
     const deviceId = await picker.inputValue()
     assert.ok(deviceId)
-    await record.click()
+    await draft.fill('')
+    await draft.press('Control+Shift+M')
     await page.getByText('Gravando…', { exact: true }).waitFor()
     await page.waitForFunction(() => window.captureFixture.tracks.some(track => track.readyState === 'live'))
     await new Promise(resolve => setTimeout(resolve, 600))
-    await page.getByRole('button', { name: 'Parar e transcrever' }).click()
+    if (local)
+      heldTranscription = Promise.withResolvers()
+    try {
+      await page.getByRole('button', { name: 'Parar e transcrever', exact: true }).press('Control+Shift+M')
+      if (local) {
+        await page.getByText('Transcrevendo a gravação…', { exact: true }).waitFor()
+        await draft.press('Control+Enter')
+        assert.equal(await sendButton.isDisabled(), true)
+        assert.equal(chatRequests.length, 0)
+      }
+    }
+    finally {
+      heldTranscription?.resolve()
+    }
     await page.getByText('Transcrição inserida. Revise antes de enviar.', { exact: true }).waitFor()
-    assert.equal(await page.getByLabel('Mensagem', { exact: true }).inputValue(), transcript)
+    assert.equal(await draft.inputValue(), transcript)
+    assert.equal(await draft.evaluate(element => element === document.activeElement), true)
     assert.equal(await page.evaluate(id => window.captureFixture.constraints.at(-1).audio.deviceId.exact === id, deviceId), true)
     assert.equal(await page.evaluate(() => window.captureFixture.tracks.every(track => track.readyState === 'ended')), true)
     assert.deepEqual(requests[1], { authorized: true, audioMatches: false, webm: true, path: '/v1/audio/transcriptions' })
+    const draftFocus = await draft.evaluate(element => element === document.activeElement)
+    await draft.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(root, 'keyboard-review.png') })
     await page.screenshot({ path: join(root, 'microphone.png'), fullPage: true })
+    if (local) {
+      assert.equal(chatRequests.length, 0)
+      await draft.press('Enter')
+      assert.equal(chatRequests.length, 0)
+      assert.match(await draft.inputValue(), /\n/u)
+      const reviewed = 'Texto da transcrição revisado antes de enviar.'
+      await draft.fill(reviewed)
+      heldReply = Promise.withResolvers()
+      try {
+        await draft.press('Control+Enter')
+        await page.getByText('Aguardando resposta da Lia…', { exact: true }).waitFor()
+        await draft.press('Control+Shift+M')
+        assert.equal(await record.isDisabled(), true)
+        assert.equal(await page.evaluate(() => window.captureFixture.tracks.length), 2)
+      }
+      finally {
+        heldReply.resolve()
+      }
+      await page.getByText('Lia: Resposta ao texto revisado.', { exact: true }).waitFor()
+      assert.equal(chatRequests.length, 1)
+      assert.equal(chatRequests[0].messages.at(-1).content, reviewed)
+      await page.waitForFunction(() => !document.querySelector('#record').disabled)
+      await page.getByRole('button', { name: /^Criar nota — Você:/u }).click()
+      const noteDialog = page.locator('#note-review')
+      const saveNote = noteDialog.getByRole('button', { name: 'Salvar nota', exact: true })
+      await saveNote.press('Control+Shift+M')
+      assert.equal(await page.evaluate(() => window.captureFixture.tracks.length), 2)
+      assert.equal(await record.isEnabled(), true)
+      await saveNote.press('Escape')
+      await noteDialog.waitFor({ state: 'hidden' })
+
+      const nextDraft = 'Rascunho antes de cancelar a transcrição.'
+      await draft.fill(nextDraft)
+      await draft.press('Control+Shift+M')
+      await page.getByText('Gravando…', { exact: true }).waitFor()
+      await new Promise(resolve => setTimeout(resolve, 600))
+      heldTranscription = Promise.withResolvers()
+      transcriptionArrived = Promise.withResolvers()
+      try {
+        await draft.press('Control+Shift+M')
+        await Promise.race([
+          transcriptionArrived.promise,
+          once(AbortSignal.timeout(5_000), 'abort').then(() => { throw new Error('A requisição de transcrição não chegou.') }),
+        ])
+        await page.getByText('Memória', { exact: true }).click()
+        await note.press('Escape')
+        await page.getByText('Gravação cancelada.', { exact: true }).waitFor()
+      }
+      finally {
+        heldTranscription.resolve()
+        transcriptionArrived = undefined
+      }
+      assert.equal(await draft.inputValue(), nextDraft)
+      assert.equal(await draft.evaluate(element => element === document.activeElement), true)
+      assert.equal(await page.evaluate(() => window.captureFixture.tracks.every(track => track.readyState === 'ended')), true)
+      assert.equal(chatRequests.length, 1)
+    }
     await page.evaluate(() => {
       navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Fixture microphone absent', 'NotFoundError') }
     })
     await record.click()
     await page.getByText('O microfone solicitado não está disponível.', { exact: true }).waitFor()
-    assert.equal(requests.length, 2)
-    chromiumRecording = { deviceInventory: 'synthetic additional input', selectedDeviceConstraint: true, capturedWebm: true, audioTracksReleased: true, cancellationPreventedUpload: true, draftInserted: true, missingMicrophoneError: 'injected NotFoundError' }
+    assert.equal(requests.length, local ? 3 : 2)
+    chromiumRecording = { deviceInventory: 'synthetic additional input', selectedDeviceConstraint: true, capturedWebm: true, audioTracksReleased: true, cancellationPreventedUpload: true, draftInserted: true, missingMicrophoneError: 'injected NotFoundError',
+      keyboard: { toggle: true, ignoredOtherTextField: true, ignoredRepeat: true, cancelledAndPreservedDraft: true,
+        sendDisabledDuringCapture: true, sendDisabledDuringTranscription: local ? true : null,
+        recordingDisabledDuringSend: local ? true : null, draftFocus, explicitReviewedSend: local ? true : null,
+        cancelledPendingTranscription: local ? true : null, ignoredOpenDialog: local ? true : null } }
   }
   const report = { configuredByLauncher: true, dialogResponse: local ? null : nativeDialog ? 'interactive' : 'injected in test', denialPreventedUpload: local ? null : true, approvalAllowedUpload: local ? null : true, service: local ? 'synthetic HTTP loopback without credentials' : 'synthetic HTTPS loopback', syntheticAudio: true, chromiumRecording }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))

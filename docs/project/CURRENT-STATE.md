@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Voz pelo teclado no Stage.** Ctrl+Shift+M inicia a gravação ou para para transcrever. Esc cancela e preserva o rascunho. Ctrl+Enter envia o texto revisado no campo Mensagem. O Electron Windows confirmou a sequência com Whisper, Qwen e Kokoro locais, microfone virtual e saída silenciada. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#voz-pelo-teclado)
+
 - **Origem do contexto enviado.** O Stage mostra as notas que acompanharam uma requisição e abre a revisão original na Memória. O Electron Windows com Qwen local confirmou a referência após reiniciar. Respostas a trechos Markdown mostram arquivo e linhas na sessão. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#origem-do-contexto-no-chat)
 
 - **Ponto de retomada por projeto.** Registre onde parou e o próximo passo no Stage. O ponto reaparece ao reabrir e pode ser revisado e selecionado para um envio local. O Qwen local recuperou o código do ponto após reabrir o Electron Windows. O gate sintético confirmou isolamento, edição e ausência do ponto em envios comuns. [Fluxo e evidências](LIA-MEMORY-V2.1-A.md#ponto-de-retomada-do-projeto)
