@@ -31,7 +31,7 @@ O gate abre o Stage próprio em Electron 43.4.1 e Chromium 150.0.7871.224 no Win
 | Ciclo de vida | Zero quadros novos durante a pausa em tela cheia e retomada ao sair. O perfil reabre o arquivo e preserva sua animação. Após remoção, o avatar permanece ausente ao reiniciar. Stage e presença encerram normalmente, sem exceções no renderer. |
 | Regressões integradas | Launcher, presença, conversa, memória Markdown, STT e síntese em Electron Windows. A conversa usou HTTP sintético. Kokoro local reproduziu áudio silenciado, com cancelamento e leitura automática opt-in. A síntese HTTPS usou serviço local sintético, e o STT usou captação Chromium sintética. Hardware de áudio e serviços externos ficaram fora do ensaio. |
 
-A execução local retornou código 0 no build do Stage e em todos os sete gates Electron. O script de suítes retornou código 0 com 163 testes Core, 430 do Runtime, 60 do Stage, 350 do Launcher com 2 skips e 5 do empacotador. Também passaram typecheck, lint e pré-requisitos do empacotamento privado. O gate do avatar usa os artefatos de desenvolvimento. A instalação do desktop com a correção segue fora deste ensaio.
+A execução local retornou código 0 no build do Stage e em todos os sete gates Electron. O script de suítes retornou código 0 com 163 testes Core, 430 do Runtime, 60 do Stage, 350 do Launcher com 2 skips e 5 do empacotador. Também passaram typecheck, lint e pré-requisitos do empacotamento privado. Este ensaio usou os artefatos de desenvolvimento. O [gate do Stage instalado](#gate-do-stage-instalado) foi executado separadamente.
 
 A fixture em `lia/stage/test/fixtures/robo-pendulo.vrm` corresponde ao SHA-256 `3ba9d71609c70a28ee9e67727b23421f284ac0747cead73a85ea64e1e45eb0f7`. Sua [licença MIT](../../lia/stage/test/fixtures/robo-pendulo.LICENSE) acompanha o arquivo.
 
@@ -62,3 +62,21 @@ O gate do Robô Pêndulo passou no Electron 43.4.1 no Windows. Ele gera uma vari
 | Regressões | Amostras A e B mantiveram troca e restauração. O pacote do Forge com GLB do Blender preservou o VRM e sua animação. O gate separado de chat, memória e Kokoro local silenciado passou. |
 
 A verificação do novo preset cobriu o Robô Pêndulo MIT. A revisão artística do avatar oficial permanece independente.
+
+## Gate do Stage instalado
+
+Em 29/11/2026, o NSIS privado 0.0.1 do commit `14bfa81ef4a115d9e96799ba60d5ce8d052157de` foi executado no Windows 11 x64 build 26200 com a identidade *Lia Preview*. O instalador sem assinatura tem SHA-256 `3fba121b90e31f3b48939952ef46326535bdd8a5c5bf32f0ee7d86f1329eaa8d`. O ASAR encontrado na instalação tem SHA-256 `8b6795aec58a438b37b9a05cbb451c320f9df9101957fa4a8cfbd7d0f0db3866`, igual ao pacote local desempacotado.
+
+| Etapa | Resultado no Windows |
+| --- | --- |
+| Instalação e encerramento | O Launcher iniciou e encerrou o Stage instalado. Avisos de licença e ícones do pacote foram conferidos. O NSIS desinstalou a prévia e removeu seu registro. |
+| A e B | A Prévia e a mesma janela da Presença alternaram A→B e B→A. A tentativa inválida preservou B. Depois de mudar sem salvar e reiniciar, B voltou com o mesmo hash. As 12 capturas passaram na revisão visual. O gate confirmou `app.isPackaged` em Electron 43.4.1, executável dentro do diretório gerado pelo instalador e armazenamento no perfil de QA. |
+| Robô Pêndulo exportado pelo Forge | O Stage instalado mediu −60° no braço esquerdo e +30° e +60° no direito. O WebGL manteve a piscada em `0,35` enquanto a fala simulada acionou o morph de boca em `0,18`. Depois de reiniciar, o VRM conservou o SHA-256 e continuou animado. Forge, Stage e Stage reaberto saíram com código zero. |
+| Conversa sintética direta | O Stage instalado trocou uma mensagem com o serviço HTTP de teste em loopback, em execução separada da abertura pelo Launcher. |
+| Conversa pela janela aberta pelo Launcher | O gate Windows com UI Automation passou na repetição, usando o mesmo instalador e prazo. Na primeira tentativa, a automação não encontrou o texto esperado. A causa permanece indeterminada. |
+
+Para repetir o ciclo de instalação e a conversa sintética, gere o instalador com `node lia/desktop/scripts/package-windows.mjs --internal-test` e execute `lia/desktop/scripts/check-native-install.ps1` em perfil descartável. Esse runner desinstala a prévia ao terminar.
+
+O ensaio de avatares usa `check-installed-avatar-windows.ps1` e `check-installed-avatar-samples.mjs`, ambos guardados com as evidências locais. Eles executam o gate de amostras no `installed/resources/stage/LiaStage.exe` antes de desinstalar e passam a pasta do Stage instalado ao [gate do Forge](https://github.com/BloomRX/Lia-Forge/blob/3dfb1eb7386f1191eb25adcad495069820b54971/docs/RIGGED-GLB-VRM.md#gate-real-no-windows) com `--stage-empacotado`. Os perfis, capturas e modelos de amostra permanecem locais.
+
+O [CI Windows de `14bfa81e`](https://github.com/BloomRX/Lia-Project/actions/runs/46118930052) passou também no upgrade NSIS de 0.0.1 para 0.0.2 com perfil e credencial DPAPI sintética preservados. O gate hospedado do Robô Pêndulo rodou em uma etapa de desenvolvimento separada do instalador.
