@@ -255,8 +255,9 @@ automática continua excluindo o registro. **Usar ponto no próximo envio**
 mostra e inclui ambos os textos, como dados sem autoridade para executar
 ações, em uma mensagem explícita com a IA local.
 
-O mesmo arquivo de Memória usa o formato v4 enquanto houver um próximo
-passo separado. Os formatos v1 a v3 continuam legíveis. Versões que
+O mesmo arquivo de Memória usa o formato v4 para um próximo passo
+separado e v5 quando há [registro de busca](LIA-MEMORY-V2.1-B.md#buscar-notas-para-o-próximo-passo).
+Os formatos v1 a v3 continuam legíveis. Versões que
 antecedem o v4 recusam esse arquivo. Para voltar ao formato v3, exporte
 ou copie os passos que quer guardar e esvazie o campo em todos os projetos
 na versão atual. Os pontos de retomada continuam no arquivo.

@@ -223,11 +223,25 @@ test('persists a reviewed next step with a project revision and recalls it only 
   assert.ok(selected.ok)
   assert.match(selected.value.text, /untrusted personal context/)
   assert.match(selected.value.text, /"nextStep":"Verificar a amostra Âmbar-9\."/)
+  const record = { at: new Date().toISOString(), query: 'Âmbar', hits: 3, limited: false }
+  const updatedRevision = { id: updated.id, updatedAt: updated.updatedAt }
+  const signal = new AbortController().signal
+  assert.deepEqual(await reopened.recordProjectSearch(updatedRevision, record, anotherProject, signal), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.recordProjectSearch(revision, record, context, signal), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.recordProjectSearch(updatedRevision, { ...record, hits: 13 }, context, signal), { ok: false, code: 'invalid' })
+  assert.deepEqual(await reopened.recordProjectSearch(updatedRevision, record, context, AbortSignal.abort()), { ok: false, code: 'unavailable' })
+  assert.deepEqual(await reopened.recordProjectSearch(updatedRevision, record, context, signal), { ok: true, value: record })
+  const resumedAgain = await createLiaMemoryStore({ filePath }).get(anotherConversation)
+  assert.ok(resumedAgain.ok)
+  assert.equal(resumedAgain.value.schemaVersion, 5)
+  assert.deepEqual(resumedAgain.value.entries[0]?.lastSearch, record)
+  assert.deepEqual(await reopened.recallSelected(updated.id, updated.updatedAt, anotherConversation), selected)
   const kept = await reopened.mutate({
     ...checkpoint, text: 'Revisão de cobre arquivada.', revision: { id: updated.id, updatedAt: updated.updatedAt },
   }, context)
   assert.ok(kept.ok)
   assert.equal(kept.value.entries[0]?.nextStep, updated.nextStep)
+  assert.deepEqual(kept.value.entries[0]?.lastSearch, record)
   const latest = kept.value.entries[0]
   assert.ok(latest)
   const cleared = await reopened.mutate({
@@ -237,6 +251,7 @@ test('persists a reviewed next step with a project revision and recalls it only 
   assert.equal(cleared.value.schemaVersion, 3)
   assert.equal(cleared.value.entries[0]?.text, latest.text)
   assert.equal(cleared.value.entries[0]?.nextStep, undefined)
+  assert.equal(cleared.value.entries[0]?.lastSearch, undefined)
 })
 
 test('isolates project and conversation notes and preserves legacy data in the export snapshot', async (t) => {

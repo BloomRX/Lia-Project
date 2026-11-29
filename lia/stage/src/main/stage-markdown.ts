@@ -29,7 +29,7 @@ export function readMarkdownCommand(input: unknown): string | undefined {
   return undefined
 }
 
-function validMarkdownQuery(query: unknown): query is string {
+export function validMarkdownQuery(query: unknown): query is string {
   return typeof query === 'string' && query.length <= markdownLimits.query && Boolean(query.trim())
 }
 
@@ -122,14 +122,19 @@ export function createStageMarkdown(file: string) {
       await update(project)
       return { status: 'disconnected' } as const
     }),
-    async search(project: string, query: unknown, signal?: AbortSignal, conversationId?: string) {
+    async search(project: string, query: unknown, signal?: AbortSignal, conversationId?: string, confirm?: (root: MarkdownRoot) => Promise<boolean>) {
       if (!validMarkdownQuery(query))
         return { status: 'invalid' } as const
+      if (signal?.aborted)
+        return { status: 'cancelled' } as const
       const response = await exclusive(async () => {
-        reviewable = undefined
         const root = (await read())[project]
         if (!root)
           return { status: 'disconnected' } as const
+        if (confirm && !await confirm(root))
+          return { status: 'cancelled' } as const
+        signal?.throwIfAborted()
+        reviewable = undefined
         const result = await searchMarkdown(root, query, signal)
         if (!result)
           return { status: 'unavailable' } as const

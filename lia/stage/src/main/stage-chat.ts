@@ -56,7 +56,7 @@ function imageContent(input: unknown) {
   return `data:image/${png ? 'png' : 'jpeg'};base64,${Buffer.from(input).toString('base64')}`
 }
 
-function readMemorySelection(input: unknown): StageMemorySelection | undefined {
+export function readMemorySelection(input: unknown): StageMemorySelection | undefined {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 3)
     return undefined
   if (!Object.hasOwn(input, 'id') || !Object.hasOwn(input, 'updatedAt') || !Object.hasOwn(input, 'conversationId'))

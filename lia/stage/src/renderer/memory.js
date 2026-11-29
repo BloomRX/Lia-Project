@@ -1,4 +1,4 @@
-import { setMarkdownContext } from './markdown-notes.js'
+import { openProjectStepSearch, setMarkdownContext } from './markdown-notes.js'
 import { t } from './locale.js'
 import { openProjectSuggestion } from './project-suggestion.js'
 
@@ -255,6 +255,17 @@ function appendNextStep(container, entry) {
   value.textContent = entry.nextStep
   step.append(label, document.createElement('br'), value)
   container.append(step)
+  if (entry.lastSearch) {
+    const { at, query, hits, limited } = entry.lastSearch
+    const search = document.createElement('p')
+    search.className = 'project-next-step'
+    search.textContent = [
+      t('Última busca nas notas'), new Date(at).toLocaleString(document.documentElement.lang), query,
+      t(hits === 1 ? '1 trecho' : '{total} trechos').replace('{total}', String(hits)),
+      ...(limited ? [t('Resultado parcial')] : []),
+    ].join(' · ')
+    container.append(search)
+  }
 }
 
 function useEntry(entry) {
@@ -333,6 +344,19 @@ function renderResume(state) {
         void openProjectSuggestion({ entry, conversationId: expected, opener: suggest, isCurrent, saveStep, savedFocus: resumeHeading })
       })
       actions.append(use, suggest)
+      if (entry.nextStep) {
+        const search = document.createElement('button')
+        search.type = 'button'
+        search.textContent = t('Buscar notas para este passo')
+        search.addEventListener('click', (event) => {
+          if (!event.isTrusted)
+            return
+          const expected = conversationId
+          openProjectStepSearch({ id: entry.id, updatedAt: entry.updatedAt, conversationId: expected }, search,
+            () => run(() => memory.get(expected)))
+        })
+        actions.append(search)
+      }
       item.append(actions)
     }
     else {

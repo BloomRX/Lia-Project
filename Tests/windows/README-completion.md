@@ -106,6 +106,13 @@ verifica o texto e as linhas enviados ao HTTP local, a recusa de arquivo
 alterado, a remoção da seleção por HTTP 429 e a ausência da troca no
 histórico e na próxima requisição. Consulte `reviewedExcerpt` no relatório.
 
+O mesmo gate verifica a busca supervisionada a partir de um próximo
+passo guardado. Consulte `projectStepSearch`. O roteiro injeta as respostas
+ao diálogo nativo e verifica zero aberturas de arquivo ao recusar,
+cancelamento na troca de projeto, reconhecimento de uma escrita já em
+curso, nenhuma chamada ao modelo e recuperação do registro após reiniciar.
+As notas de teste são lidas no filesystem do Windows.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 
