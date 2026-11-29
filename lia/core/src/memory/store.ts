@@ -1,4 +1,4 @@
-import type { LiaMemoryContext, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryResult, LiaMemoryScope, LiaMemoryState } from './contracts.ts'
+import type { LiaMemoryContext, LiaMemoryEntry, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryResult, LiaMemoryScope, LiaMemoryState } from './contracts.ts'
 
 import { randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -68,20 +68,30 @@ function validScope(value: unknown): value is LiaMemoryScope {
 }
 
 function parseState(value: unknown): LiaMemoryState {
-  if (!object(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2) || typeof value.enabled !== 'boolean' || !Array.isArray(value.entries) || value.entries.length > LIA_MEMORY_LIMITS.entries)
+  if (!object(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3)
+    || typeof value.enabled !== 'boolean' || !Array.isArray(value.entries) || value.entries.length > LIA_MEMORY_LIMITS.entries)
     throw new Error('invalid')
-  const entries = value.entries.map((entry) => {
+  const { schemaVersion } = value
+  const points = new Set<string>()
+  const entries = value.entries.map((entry): LiaMemoryEntry => {
     if (!object(entry) || !validId(entry.id) || !validText(entry.text) || typeof entry.updatedAt !== 'string' || entry.updatedAt.length > 40 || !Number.isFinite(Date.parse(entry.updatedAt)))
       throw new Error('invalid')
     const metadata = entry.metadata === undefined ? undefined : parseMetadata(entry.metadata)
     const scope = entry.scope
-    if (scope !== undefined && (value.schemaVersion !== 2 || !validScope(scope)))
+    if (scope !== undefined && (schemaVersion === 1 || !validScope(scope)))
       throw new Error('invalid')
-    return { id: entry.id, text: entry.text, updatedAt: entry.updatedAt, ...(metadata ? { metadata } : {}), ...(scope ? { scope } : {}) }
+    const { projectResume } = entry
+    if (projectResume !== undefined) {
+      if (schemaVersion !== 3 || projectResume !== true || scope?.kind !== 'project' || points.has(scope.projectId))
+        throw new Error('invalid')
+      points.add(scope.projectId)
+    }
+    return { id: entry.id, text: entry.text, updatedAt: entry.updatedAt, ...(metadata ? { metadata } : {}),
+      ...(scope ? { scope } : {}), ...(projectResume ? { projectResume } : {}) }
   })
   if (new Set(entries.map(entry => entry.id)).size !== entries.length)
     throw new Error('invalid')
-  return { schemaVersion: value.schemaVersion, enabled: value.enabled, entries }
+  return { schemaVersion, enabled: value.enabled, entries }
 }
 
 async function readDocument(path: string): Promise<LiaMemoryState | undefined> {
@@ -164,13 +174,31 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         if (request.action === 'enable' && typeof request.enabled === 'boolean') {
           state.enabled = request.enabled
         }
-        else if (request.action === 'save' && validText(request.text) && (request.id === undefined || validId(request.id))) {
-          const existing = request.id ? state.entries.find(entry => entry.id === request.id) : undefined
-          if (request.id && (!existing || !memoryInContext(existing, context)))
+        else if ((request.action === 'save' || request.action === 'save-project-resume') && validText(request.text)) {
+          const isResume = request.action === 'save-project-resume'
+          if (isResume && (scope !== undefined || !validId(context.projectId)
+            || !Object.keys(request).every(key => ['action', 'text', 'revision'].includes(key))))
+            return fail('invalid')
+          const id = isResume ? request.revision?.id : request.id
+          if (id !== undefined && !validId(id))
+            return fail('invalid')
+          const existing = isResume
+            ? state.entries.find(entry => entry.projectResume && entry.scope?.kind === 'project' && entry.scope.projectId === context.projectId)
+            : state.entries.find(entry => entry.id === id)
+          if (isResume && request.revision !== undefined) {
+            if (!object(request.revision) || Object.keys(request.revision).length !== 2
+              || !validId(id) || !canonicalInstant(request.revision.updatedAt))
+              return fail('invalid')
+            if (existing?.id !== id || existing.updatedAt !== request.revision.updatedAt)
+              return fail('missing')
+          }
+          if ((isResume && request.revision === undefined && existing) || (id && (!existing || !memoryInContext(existing, context))))
             return fail('missing')
+          if (existing?.projectResume && !isResume)
+            return fail('invalid')
           const now = new Date().toISOString()
           let metadata = existing?.metadata
-          if (request.metadata !== undefined) {
+          if (request.action === 'save' && request.metadata !== undefined) {
             if (!validMetadataInput(request.metadata)
               || !Object.keys(request.metadata).every(key => ['kind', 'classification', 'expiresAt'].includes(key)))
               return fail('invalid')
@@ -193,14 +221,18 @@ export function createLiaMemoryStore(params: { filePath: string }) {
           else {
             if (state.entries.length >= LIA_MEMORY_LIMITS.entries)
               return fail('limit')
-            if (scope && scope.kind !== 'global')
+            const entryScope: LiaMemoryScope | undefined = isResume ? { kind: 'project', projectId: context.projectId! } : scope
+            if (isResume)
+              state.schemaVersion = 3
+            else if (state.schemaVersion === 1 && entryScope && entryScope.kind !== 'global')
               state.schemaVersion = 2
             state.entries.push({ id: randomUUID(), text: request.text.trim(), updatedAt: now, ...(metadata ? { metadata } : {}),
-              ...(scope && scope.kind !== 'global' ? { scope } : {}) })
+              ...(entryScope && entryScope.kind !== 'global' ? { scope: entryScope } : {}), ...(isResume ? { projectResume: true } : {}) })
           }
         }
         else if (request.action === 'remove' && validId(request.id)) {
-          if (!state.entries.some(entry => entry.id === request.id && memoryInContext(entry, context)))
+          const entry = state.entries.find(note => note.id === request.id && memoryInContext(note, context))
+          if (!entry || (entry.projectResume && request.updatedAt !== entry.updatedAt))
             return fail('missing')
           state.entries = state.entries.filter(entry => entry.id !== request.id)
         }
@@ -210,6 +242,8 @@ export function createLiaMemoryStore(params: { filePath: string }) {
         else {
           return fail('invalid')
         }
+        if (state.schemaVersion === 3 && !state.entries.some(entry => entry.projectResume))
+          state.schemaVersion = 2
         await write(state)
         return { ok: true, value: { ...state, entries: state.entries.filter(entry => memoryInContext(entry, context)) } }
       }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,6 +125,66 @@ test('validates typed metadata and never permits callers to supply provenance', 
   const bad = { ...entry, metadata: { ...valid, provenance: 'model', createdAt: entry.updatedAt } }
   await writeFile(filePath, JSON.stringify({ schemaVersion: 1, enabled: true, entries: [bad] }))
   assert.deepEqual(await store.get(), { ok: false, code: 'unavailable' })
+})
+
+test('restores one explicit checkpoint per project and rejects stale edits', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-resume-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'lia-memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  const projectId = randomUUID()
+  const first = { projectId, conversationId: randomUUID() }
+  const second = { projectId, conversationId: randomUUID() }
+  const other = { projectId: randomUUID(), conversationId: randomUUID() }
+  const text = 'Farol: revisar a última observação e preparar o relatório.'
+  const create = { action: 'save-project-resume' as const, text }
+  assert.deepEqual(await store.mutate(create), { ok: false, code: 'invalid' })
+  assert.ok((await store.mutate({ action: 'save', text: 'Farol azul' }, first, { kind: 'project', projectId })).ok)
+  assert.ok((await store.mutate(create, other)).ok)
+  const created = await store.mutate(create, first)
+  assert.ok(created.ok)
+  assert.equal(created.value.schemaVersion, 3)
+  const point = created.value.entries.find(entry => entry.projectResume)
+  assert.ok(point)
+  const revision = { id: point.id, updatedAt: point.updatedAt }
+  const reopened = createLiaMemoryStore({ filePath })
+  assert.deepEqual(await reopened.get(second), created)
+  assert.deepEqual(await reopened.recallSelected(point.id, point.updatedAt, second), { ok: false, code: 'missing' })
+  assert.ok((await reopened.mutate({ action: 'enable', enabled: true }, second)).ok)
+  const read = await reopened.recallSelected(point.id, point.updatedAt, second)
+  assert.ok(read.ok)
+  assert.ok(read.value.text.includes(text))
+  assert.deepEqual(await reopened.recallSelected(point.id, point.updatedAt, other), { ok: false, code: 'missing' })
+  const recalled = await reopened.recall('Farol', second)
+  assert.ok(recalled.ok)
+  assert.match(recalled.value, /Farol azul/)
+  assert.doesNotMatch(recalled.value, /preparar o relatório/)
+  assert.deepEqual(await reopened.mutate(create, second), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.mutate({ ...create, revision }, other), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.mutate({ action: 'save', id: point.id, text: 'Contorno da revisão' }, second), { ok: false, code: 'invalid' })
+  const edit = { ...create, revision, text: 'Farol: observação revisada.' }
+  const results = await Promise.all([store.mutate(edit, first), reopened.mutate(edit, second)])
+  assert.equal(results.filter(result => result.ok).length, 1)
+  assert.ok(results.some(result => !result.ok && result.code === 'missing'))
+  assert.deepEqual(await reopened.recallSelected(point.id, point.updatedAt, second), { ok: false, code: 'missing' })
+  const changed = await reopened.get(second)
+  assert.ok(changed.ok)
+  const updated = changed.value.entries.find(entry => entry.projectResume)
+  assert.ok(updated)
+  assert.equal(updated.id, point.id)
+  assert.equal(updated.text, edit.text)
+  assert.deepEqual(await reopened.mutate({ action: 'remove', ...revision }, second), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.mutate({ action: 'remove', id: point.id }, second), { ok: false, code: 'missing' })
+  assert.ok((await reopened.mutate({ action: 'remove', id: updated.id, updatedAt: updated.updatedAt }, second)).ok)
+  assert.deepEqual(await reopened.recallSelected(updated.id, updated.updatedAt, second), { ok: false, code: 'missing' })
+  const preserved = await reopened.get(other)
+  assert.ok(preserved.ok)
+  const otherPoint = preserved.value.entries.find(entry => entry.projectResume)
+  assert.ok(otherPoint)
+  assert.equal(otherPoint.text, text)
+  const removed = await reopened.mutate({ action: 'remove', id: otherPoint.id, updatedAt: otherPoint.updatedAt }, other)
+  assert.ok(removed.ok)
+  assert.equal(removed.value.schemaVersion, 2)
 })
 
 test('isolates project and conversation notes and preserves legacy data in the export snapshot', async (t) => {
