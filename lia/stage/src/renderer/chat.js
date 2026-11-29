@@ -58,6 +58,7 @@ const imageRemove = document.querySelector('#image-remove')
 const imageFile = document.querySelector('#image-file')
 const imageStatus = document.querySelector('#image-status')
 let audioUrl
+let nextSpeech
 let answerVersion = 0
 let copyingImage = false
 let imageCopyCancelled = false
@@ -174,6 +175,8 @@ imageCopyCancel.addEventListener('click', () => {
 })
 
 function clearAudio() {
+  nextSpeech = undefined
+  speak.disabled = false
   speakStop.disabled = true
   audio.pause()
   audio.removeAttribute('src')
@@ -572,6 +575,8 @@ form.addEventListener('submit', async (event) => {
       return
     }
     clearSelectedMemory(note)
+    answerVersion++
+    clearAudio()
     replied = true
     expression.setConversation('responded')
     appendMessage(t('Você'), text)
@@ -585,8 +590,6 @@ form.addEventListener('submit', async (event) => {
       else
         unsavedMessages = true
     }
-    answerVersion++
-    clearAudio()
     voice.hidden = false
     voiceStatus.textContent = ''
     message.value = ''
@@ -613,15 +616,70 @@ form.addEventListener('submit', async (event) => {
   }
 })
 
+async function playSpeech(result, version, rate) {
+  if (audioUrl)
+    URL.revokeObjectURL(audioUrl)
+  audioUrl = URL.createObjectURL(new Blob([result.audio], { type: 'audio/wav' }))
+  audio.src = audioUrl
+  audio.playbackRate = rate
+  audio.hidden = false
+  voiceStatus.textContent = ''
+  if (result.continuation) {
+    nextSpeech = {
+      version, rate,
+      result: window.liaStageChat.speak(result.continuation).catch(() => ({ ok: false })),
+    }
+  }
+  try {
+    await audio.play()
+  }
+  catch {
+    if (version === answerVersion) {
+      clearAudio()
+      voiceStatus.textContent = t('Não foi possível reproduzir o áudio. Tente novamente.')
+      void window.liaStageChat.stopSpeech().catch(() => {})
+    }
+  }
+}
+
+audio.addEventListener('ended', async () => {
+  const next = nextSpeech
+  if (!next || next.playingRest)
+    return
+  next.playingRest = true
+  voiceStatus.textContent = t('Preparando o restante da resposta…')
+  const result = await next.result
+  if (next.version !== answerVersion)
+    return
+  try {
+    if (!result.ok || !result.playbackToken || !await window.liaStageChat.authorizePlayback(result.playbackToken))
+      throw new Error('speech-continuation')
+    if (next.version === answerVersion)
+      await playSpeech(result, next.version, next.rate)
+  }
+  catch {
+    if (next.version === answerVersion) {
+      clearAudio()
+      voiceStatus.textContent = t('Não foi possível continuar a leitura. A resposta completa está no chat.')
+    }
+  }
+  finally {
+    if (next.version === answerVersion) {
+      nextSpeech = undefined
+      speak.disabled = false
+    }
+  }
+})
+
 speak.addEventListener('click', async () => {
-  const version = answerVersion
+  const version = ++answerVersion
   const expressiveRate = expression.snapshot().phase === 'responded' ? 1.03 : 1
-  speak.disabled = true
   clearAudio()
+  speak.disabled = true
   speakStop.disabled = false
   voiceStatus.textContent = t('Preparando a resposta em áudio…')
   try {
-    const result = await window.liaStageChat.speak()
+    const result = await window.liaStageChat.speak(true)
     if (version !== answerVersion)
       return
     if (!result.ok) {
@@ -632,29 +690,18 @@ speak.addEventListener('click', async () => {
           : result.code === 'cancelled' ? t('Áudio interrompido.') : t('A voz selecionada está indisponível.')
       return
     }
-    audioUrl = URL.createObjectURL(new Blob([result.audio], { type: 'audio/wav' }))
-    audio.src = audioUrl
-    audio.playbackRate = expressiveRate
-    audio.hidden = false
-    voiceStatus.textContent = ''
-    try {
-      await audio.play()
-    }
-    catch {
-      if (version === answerVersion) {
-        clearAudio()
-        voiceStatus.textContent = t('Não foi possível reproduzir o áudio. Tente novamente.')
-      }
-    }
+    await playSpeech(result, version, expressiveRate)
   }
   catch {
     if (version === answerVersion) {
-      speakStop.disabled = true
+      clearAudio()
       voiceStatus.textContent = t('Não foi possível preparar a resposta em áudio.')
+      void window.liaStageChat.stopSpeech().catch(() => {})
     }
   }
   finally {
-    speak.disabled = false
+    if (version === answerVersion && !nextSpeech)
+      speak.disabled = false
   }
 })
 

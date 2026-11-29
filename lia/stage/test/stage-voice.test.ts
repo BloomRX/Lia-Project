@@ -179,3 +179,74 @@ test('keeps explicit memory replies local even when remote speech is selected', 
   assert.deepEqual(await voice.speak('Resposta com nota', true), { ok: true, audio })
   assert.equal(local, 1)
 })
+
+const opening = 'A reunião continua na terça-feira. Leve as coordenadas do farol e a versão revisada do mapa.'
+const rest = 'Antes de sair, confirme se a pasta do projeto contém as duas imagens de referência.'
+const reply = opening + ' ' + rest
+
+test('starts on a balanced sentence boundary and consumes each continuation once', async () => {
+  const requests: string[] = []
+  const engine = engineFixture(async ({ text }) => {
+    requests.push(text)
+    return { audio, engine: 'kokoro' }
+  }, async () => {})
+  const voice = createStageVoice(engine, async () => config)
+  const first = await voice.speak(reply, true, true)
+  assert.ok(first.ok && first.continuation)
+  assert.deepEqual(requests, [opening])
+  assert.deepEqual(await voice.continueSpeech('00000000-0000-0000-0000-000000000000'), { ok: false, code: 'unavailable' })
+  const next = await voice.continueSpeech(first.continuation)
+  assert.ok(next.ok && next.playbackToken)
+  assert.equal(await voice.authorizePlayback(next.playbackToken), true)
+  assert.equal(await voice.authorizePlayback(next.playbackToken), false)
+  assert.deepEqual(requests, [opening, rest])
+  assert.deepEqual(await voice.continueSpeech(first.continuation), { ok: false, code: 'unavailable' })
+  assert.deepEqual(await voice.speak(opening, true, true), { ok: true, audio })
+  assert.deepEqual(await voice.speak(reply), { ok: true, audio })
+  assert.deepEqual(requests, [opening, rest, opening, reply])
+})
+
+test('cancellation and a provider change discard the queued local text', async () => {
+  let providerId = 'kokoro'
+  const local: string[] = []
+  const engine = engineFixture(async ({ text }) => {
+    local.push(text)
+    return { audio, engine: 'kokoro' }
+  }, async () => {})
+  const voice = createStageVoice(engine, async () => ({
+    status: 'ok', filePath: '', value: { voice: { tts: { preferred: { providerId } } } },
+  }), async (_target, text) => {
+    assert.equal(text, reply)
+    return { ok: true, audio }
+  })
+  const cancelled = await voice.speak(reply, true, true)
+  assert.ok(cancelled.ok && cancelled.continuation)
+  await voice.cancel()
+  assert.deepEqual(await voice.continueSpeech(cancelled.continuation), { ok: false, code: 'unavailable' })
+  const changed = await voice.speak(reply, false, true)
+  assert.ok(changed.ok && changed.continuation)
+  providerId = 'openai-audio-speech'
+  assert.deepEqual(await voice.continueSpeech(changed.continuation), { ok: false, code: 'unavailable' })
+  assert.deepEqual(await voice.speak(reply, false, true), { ok: true, audio })
+  assert.deepEqual(local, [opening, opening])
+})
+
+test('a voice opt-out or cancellation after preparing the remainder prevents its playback', async () => {
+  let enabled = true
+  const engine = engineFixture(async () => ({ audio, engine: 'kokoro' }), async () => {})
+  const voice = createStageVoice(engine, async () => ({
+    status: 'ok', filePath: '', value: { voice: { enabled } },
+  }))
+  for (const stop of ['opt-out', 'cancel'] as const) {
+    enabled = true
+    const start = await voice.speak(reply, true, true)
+    assert.ok(start.ok && start.continuation)
+    const next = await voice.continueSpeech(start.continuation)
+    assert.ok(next.ok && next.playbackToken)
+    if (stop === 'opt-out')
+      enabled = false
+    else
+      await voice.cancel()
+    assert.equal(await voice.authorizePlayback(next.playbackToken), false)
+  }
+})

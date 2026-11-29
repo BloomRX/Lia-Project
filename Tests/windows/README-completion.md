@@ -113,6 +113,17 @@ pelo Kokoro, o avanço da reprodução e a parada. O relatório diferencia
 esse cenário do HTTP sintético do CI. Somente dados de teste passam pelos
 serviços locais.
 
+### Tempo até o início da fala local
+
+Com o Stage compilado e o Kokoro apto a sintetizar com Dora, execute
+`node lia/desktop/scripts/check-native-first-speech.mjs`. O gate abre
+duas instâncias em sequência no mesmo perfil descartável, com texto idêntico.
+Compara a síntese integral e a leitura em duas partes, ambas com
+saída silenciada. O relatório mede o início do player e a pausa entre
+as partes. O roteiro confirma a resposta completa no chat, os dois
+trechos no player, a parada e o cancelamento. A leitura em duas partes
+não exige outro motor.
+
 O roteiro legado e sua documentação podem ser reproduzidos em um checkout
 separado no commit [5cba44cc](https://github.com/BloomRX/Lia-Project/tree/5cba44ccfb721b5301c3ed3c0796c92aba30c9ef/Tests/windows).
 Os resultados e comandos históricos em relatórios anteriores se referem
