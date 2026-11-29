@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Diagnóstico do gate Windows do Stage.** A automação registra a descoberta do campo de mensagem, o envio e as contagens do HTTP sintético nos relatórios existentes. Três repetições no NSIS privado passaram com a coleta final. Uma falha anterior na descoberta do campo ficou registrada com zero requisições. [Evidências e limites](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#diagnóstico-das-falhas-da-automação-do-stage)
+
 - **Piscada automática no Stage.** O preset VRM `blink` aciona pulsos curtos quando o clipe deixa o morph livre. O Electron 43.4.1 no Windows confirmou piscada na Prévia e na Presença, composição com a fala simulada, preservação da trilha autoral e pausa quando a Presença fica oculta. O ensaio usou o Robô Pêndulo MIT. [Gate e medições](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#piscada-automática-do-preset-vrm)
 
 - **Troca de avatar com a Presença aberta.** O Stage atualiza o modelo da janela existente ao importar outro VRM. No Electron 43.4.1 no Windows, duas amostras VRM 0 alternaram nas duas direções e a cópia escolhida foi restaurada após reiniciar o perfil isolado. O Robô Pêndulo confirmou troca com a janela visível e durante a pausa em tela cheia, retomada e expressões. Veja [relatório e comandos](../reports/LIA-DESKTOP-FORGE-HUMANOID-WINDOWS.md#troca-com-a-presença-aberta).

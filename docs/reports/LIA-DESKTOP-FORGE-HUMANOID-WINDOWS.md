@@ -88,3 +88,27 @@ $installer = '.\lia\desktop\dist\windows-native-preview\LiaPreviewSetup-0.0.1-x6
 O ensaio local complementar usa `check-installed-avatar-windows.ps1` e `check-installed-avatar-samples.mjs`, ambos guardados com as evidências locais. Ele testa A/B em `installed/resources/stage/LiaStage.exe` e executa o [percurso completo do Forge](https://github.com/BloomRX/Lia-Forge/blob/3dfb1eb7386f1191eb25adcad495069820b54971/docs/RIGGED-GLB-VRM.md#gate-real-no-windows) com `--stage-empacotado`. Os perfis, as capturas e os modelos A/B permanecem locais.
 
 O [CI Windows de `14bfa81e`](https://github.com/BloomRX/Lia-Project/actions/runs/46118930052) passou também no upgrade NSIS de 0.0.1 para 0.0.2 com perfil e credencial DPAPI sintética preservados. O gate hospedado do Robô Pêndulo rodou em uma etapa de desenvolvimento separada do instalador.
+
+## Diagnóstico das falhas da automação do Stage
+
+O gate da instalação limpa com HTTP sintético registra `uiaDiagnostics` no
+`report.json` ou, se o ciclo falhar, em `lifecycle-failure.json`. A coleta
+aproveita as buscas que o driver Windows UI Automation já executa. O
+relatório registra a observação de um identificador de janela e de uma raiz
+UIA, se o campo **Mensagem** e o botão **Enviar** foram encontrados, os
+marcos do envio e a contagem de requisições no serviço de teste. Um
+identificador observado indica somente que a leitura do processo retornou
+um valor não zero. Os prazos e o mecanismo de busca continuam iguais.
+
+Em 29/11/2026, uma execução local do NSIS `14bfa81e` confirmou a inicialização do processo e
+a publicação do registro do Stage, mas falhou ao encontrar **Mensagem**. O relatório registrou
+zero requisições HTTP e nenhum envio. O NSIS concluiu a desinstalação com
+código 0. A ocorrência anterior registrada no gate falhava na busca da
+resposta. As duas assinaturas permanecem em investigação.
+
+Com a instrumentação final, três novas execuções do mesmo NSIS passaram.
+Cada execução observou o campo, o envio, uma requisição validada e concluída,
+a resposta esperada e o encerramento dos processos. As três desinstalações
+passaram. Ao executar apenas o driver com um PID inválido, o teste retornou
+código 1 e manteve o erro do PowerShell e as flags de diagnóstico. As
+repetições comprovam a coleta dos marcos e o funcionamento naquele ensaio.

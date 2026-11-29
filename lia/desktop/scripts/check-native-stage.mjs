@@ -85,11 +85,45 @@ async function checkUpgradeProfile(executablePath, root, env) {
 
 let conversationServer
 
-async function startInstalledConversation(modelId, localPort) {
+function readUiaDiagnostics(stdout) {
+  try {
+    const source = JSON.parse(stdout ?? '')
+    if (typeof source?.invokeReturned !== 'boolean' || typeof source.replyFound !== 'boolean')
+      return null
+    const result = { invokeReturned: source.invokeReturned, replyFound: source.replyFound }
+    for (const key of ['composerWindowSeen', 'composerRootSeen', 'composerFound', 'sendFound'])
+      result[key] = typeof source[key] === 'boolean' ? source[key] : null
+    for (const key of ['invokeAtMs', 'invokeReturnedAtMs', 'replyFoundAtMs'])
+      result[key] = Number.isSafeInteger(source[key]) && source[key] >= 0 ? source[key] : null
+    return result
+  }
+  catch {
+    return null
+  }
+}
+
+async function startInstalledConversation(modelId, localPort, observeUia) {
   const message = localPort ? 'Quanto é 17 + 26? Responda somente com o número, sem pontuação.' : 'Mensagem do gate de instalação'
   const reply = localPort ? '43' : 'Resposta do serviço local'
   let confirmedRequests = 0
+  let uiaDiagnostics
+  const http = { received: 0, validated: 0, rejected: 0, finished: 0, closed: 0, closedBeforeFinish: 0, lastAtMs: {} }
+  function observeHttp(event) {
+    if (!observeUia)
+      return
+    http[event]++
+    http.lastAtMs[event] = Date.now()
+  }
   const server = localPort ? undefined : createServer(async (request, response) => {
+    if (observeUia) {
+      observeHttp('received')
+      response.once('finish', () => observeHttp('finished'))
+      response.once('close', () => {
+        observeHttp('closed')
+        if (!response.writableFinished)
+          observeHttp('closedBeforeFinish')
+      })
+    }
     try {
       const chunks = []
       for await (const chunk of request)
@@ -100,10 +134,12 @@ async function startInstalledConversation(modelId, localPort) {
       assert.equal(body.model, modelId)
       assert.equal(body.messages.at(-1).content, message)
       confirmedRequests++
+      observeHttp('validated')
       response.setHeader('Content-Type', 'application/json')
       response.end(JSON.stringify({ choices: [{ message: { content: reply } }] }))
     }
     catch {
+      observeHttp('rejected')
       response.writeHead(400).end()
     }
   })
@@ -114,19 +150,35 @@ async function startInstalledConversation(modelId, localPort) {
   }
   return {
     port: server?.address().port ?? localPort,
+    get uiaDiagnostics() { return uiaDiagnostics },
     async verify(stagePid) {
       const driver = fileURLToPath(new URL('./check-stage-window-chat.ps1', import.meta.url))
-      await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', driver], {
-        windowsHide: true,
-        timeout: localPort ? 75_000 : 25_000,
-        env: {
-          ...process.env,
-          LIA_UIA_STAGE_PID: String(stagePid),
-          LIA_UIA_MESSAGE: message,
-          LIA_UIA_REPLY: `Lia: ${reply}`,
-          LIA_UIA_REPLY_SECONDS: localPort ? '60' : '10',
-        },
-      })
+      let stdout
+      try {
+        const result = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', driver], {
+          windowsHide: true,
+          timeout: localPort ? 75_000 : 25_000,
+          env: {
+            ...process.env,
+            LIA_UIA_STAGE_PID: String(stagePid),
+            LIA_UIA_MESSAGE: message,
+            LIA_UIA_REPLY: `Lia: ${reply}`,
+            LIA_UIA_REPLY_SECONDS: localPort ? '60' : '10',
+            LIA_UIA_DIAGNOSTICS: observeUia ? '1' : '0',
+          },
+        })
+        stdout = result.stdout
+      }
+      catch (error) {
+        stdout = error.stdout
+        throw error
+      }
+      finally {
+        if (observeUia) {
+          const uia = readUiaDiagnostics(stdout)
+          uiaDiagnostics = { stagePid, uiaDiagnosticsAvailable: uia !== null, uia, http }
+        }
+      }
     },
     async verifyDirect(executablePath, env) {
       const stage = await _electron.launch({
@@ -188,7 +240,8 @@ async function run() {
   const installedConversation = !upgradeProfile && process.argv.some(argument => argument.startsWith('--installed-executable='))
   const directStageConversation = process.argv.includes('--direct-stage-conversation')
   assert.ok(!directStageConversation || installedConversation, 'A conversa direta exige uma instalação limpa.')
-  const conversation = installedConversation ? await startInstalledConversation(modelId, localPort) : undefined
+  const observeUia = installedConversation && !directStageConversation && localPort === undefined
+  const conversation = installedConversation ? await startInstalledConversation(modelId, localPort, observeUia) : undefined
   const product = JSON.stringify({
     setup: { completed: true },
     provider: { chat: { preferred: { providerId, modelId } } },
@@ -294,8 +347,10 @@ async function run() {
       assert.ok(stageProcesses.includes(target.pid), 'O processo do Stage não pertence ao pacote sob teste.')
       assert.ok(stageProcesses.some(pid => pid !== target.pid), 'A verificação não encontrou processos filhos do Stage empacotado.')
     }
-    if (!directStageConversation)
-      await conversation?.verify(target.pid)
+    if (conversation && !directStageConversation) {
+      phase = 'stage-conversation-uia'
+      await conversation.verify(target.pid)
+    }
     phase = 'launcher-stop-action'
     await page.getByRole('button', { name: 'Encerrar conversa', exact: true }).click({ timeout: 10_000 })
     await page.getByText('Conversa encerrada.', { exact: true }).waitFor({ timeout: 20_000 })
@@ -311,7 +366,8 @@ async function run() {
       }
       return { bridgeLoaded: Boolean(window.liaApi), start: state('Conversar com Lia'), stop: state('Encerrar conversa') }
     }).catch(() => null) : null
-    await writeFile(join(evidence, 'lifecycle-failure.json'), JSON.stringify({ phase, controls }, null, 2)).catch(() => {})
+    const failure = { phase, controls, uiaDiagnostics: conversation?.uiaDiagnostics }
+    await writeFile(join(evidence, 'lifecycle-failure.json'), JSON.stringify(failure, null, 2)).catch(() => {})
     throw error
   }
   finally {
@@ -340,8 +396,10 @@ async function run() {
     await checkPackagedProcessesExited(packageDirectory)
   const conversationSource = installedConversation ? (localPort ? 'operator-loopback' : 'synthetic-loopback') : null
   const lifecycle = { legacyProfileReopened: useLegacyProfile, legacyProfilePreserved: useLegacyProfile ? true : null, conversationSource, conversationThroughLauncher: installedConversation && !directStageConversation, packageProcessesExited: packaged ? true : null, installedConversation, airiDirectoryAbsent, packaged, installed: Boolean(installedExecutable), nativeWindows, registryRemoved: true, stageMainExited: true }
-  if (!upgradeProfile)
-    await writeFile(join(evidence, 'report.json'), JSON.stringify(lifecycle, null, 2), { flag: 'wx' })
+  if (!upgradeProfile) {
+    const report = { ...lifecycle, uiaDiagnostics: conversation?.uiaDiagnostics }
+    await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2), { flag: 'wx' })
+  }
   console.log(JSON.stringify(lifecycle))
   if (upgradeProfile) {
     const endpoint = new URL('https://speech-upgrade.example.invalid/v1')
