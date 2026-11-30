@@ -539,14 +539,107 @@ try {
   const reopenedPoint = reopened.entries.find(entry => entry.projectResume)
   assert.equal(reopenedPoint.completion, undefined)
   assert.deepEqual(reopenedPoint.lastSearch, lastSearch)
+  await completeButton().click()
+  await resultInput().fill(outcome)
+  await completeDialog().getByRole('button', { name: 'Marcar como concluído', exact: true }).click()
+  const advance = () => pointPanel().getByRole('button', { name: 'Avançar para novo passo', exact: true })
+  const advanceDialog = () => page.getByRole('dialog', { name: 'Avançar para novo passo', exact: true })
+  const newStepField = () => advanceDialog().getByLabel('Novo próximo passo', { exact: true })
+  const next = 'Preparar a comparação com a próxima amostra.'
+  const draftBeforeAdvance = 'Rascunho separado da mudança de passo.'
+  await composer().fill(draftBeforeAdvance)
+  await advance().click()
+  const beforeAdvance = await readFile(memoryFile, 'utf8')
+  await advanceDialog().getByText(step, { exact: true }).waitFor()
+  await newStepField().fill('Mudança cancelada.')
+  await advanceDialog().getByRole('button', { name: 'Cancelar', exact: true }).press('Escape')
+  await advance().and(page.locator(':focus')).waitFor()
+  assert.equal(await readFile(memoryFile, 'utf8'), beforeAdvance)
+  await advance().click()
+  assert.equal(await newStepField().inputValue(), '')
+  await newStepField().fill(next)
+  await page.screenshot({ path: join(root, 'captures', 'revisar-novo-passo.png') })
+  await advanceDialog().getByRole('button', { name: 'Guardar novo passo', exact: true }).click()
+  await pointPanel().locator('summary:focus').waitFor()
+  await pointPanel().getByText(next, { exact: true }).waitFor()
+  assert.equal(await composer().inputValue(), draftBeforeAdvance)
+  const v7 = JSON.parse(await readFile(memoryFile, 'utf8'))
+  assert.equal(v7.schemaVersion, 7)
+  const currentPoint = v7.entries.find(entry => entry.projectResume)
+  assert.equal(currentPoint.text, checkpoint)
+  assert.equal(currentPoint.nextStep, next)
+  assert.equal(currentPoint.completion, undefined)
+  assert.equal(currentPoint.lastSearch, undefined)
+  assert.equal(currentPoint.archivedSteps.length, 1)
+  const [archived] = currentPoint.archivedSteps
+  assert.equal(archived.text, step)
+  assert.equal(archived.completion.result, outcome)
+  assert.deepEqual(archived.lastSearch, lastSearch)
+  assert.equal(requests.length, 4)
+  assert.equal(termRequests.length, 2)
+  await app.close()
+  app = await launch()
+  page = await app.firstWindow()
+  page.setDefaultTimeout(10_000)
+  await openMemory()
+  await status().getByText(notes, { exact: true }).waitFor()
+  await pointPanel().getByText('Retomar projeto', { exact: true }).click()
+  await pointPanel().getByText(next, { exact: true }).waitFor()
+  const history = () => pointPanel().locator('.project-archived-steps')
+  const historySummary = () => history().getByText('Histórico de passos · 1', { exact: true })
+  await historySummary().click()
+  await history().getByText(step, { exact: true }).waitFor()
+  await history().getByText(/Resultado registrado · A amostra foi verificada/).waitFor()
+  await history().getByText(/Última busca nas notas.*Farol · 1 trecho/).waitFor()
+  await pointPanel().screenshot({ path: join(root, 'captures', 'historico-de-passos.png') })
   await pointPanel().getByRole('button', { name: 'Editar ponto de retomada', exact: true }).click()
   await page.getByLabel('Próximo passo', { exact: true }).fill('Preparar novo roteiro.')
   await page.getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
   await pointPanel().getByText('Preparar novo roteiro.', { exact: true }).waitFor()
-  assert.equal(await latestSearch().count(), 0)
+  assert.equal(await history().getByText(/Última busca nas notas/).count(), 1)
   const changedPoint = JSON.parse(await readFile(memoryFile, 'utf8'))
-  assert.equal(changedPoint.schemaVersion, 4)
+  assert.equal(changedPoint.schemaVersion, 7)
   assert.equal(changedPoint.entries.find(entry => entry.projectResume)?.text, checkpoint)
+  const removeHistory = () => history().getByRole('button', { name: /^Remover do histórico/ })
+  await app.evaluate(({ dialog }, plannedStep) => {
+    const original = dialog.showMessageBox
+    globalThis.historyRemoval = { response: 0, prompts: [],
+      finish: () => { dialog.showMessageBox = original } }
+    dialog.showMessageBox = async (owner, options) => {
+      if (!owner || options.defaultId !== 0 || options.cancelId !== 0 || options.buttons[0] !== 'Cancelar')
+        throw new Error('Unexpected memory removal confirmation')
+      globalThis.historyRemoval.prompts.push(options.message)
+      if (options.message === 'Remover este passo e seu resultado do histórico do projeto?') {
+        if (options.detail !== plannedStep || options.buttons[1] !== 'Remover')
+          throw new Error('Unexpected archived step removal confirmation')
+      }
+      else if (options.message === 'Apagar todas as notas salvas?') {
+        if (!options.detail.includes('histórico de passos'))
+          throw new Error('Memory clear must disclose the loss of step history')
+      }
+      else if (options.message !== 'Remover o ponto de retomada e o histórico de passos deste projeto?') {
+        throw new Error('Memory removal must disclose the project history')
+      }
+      return { response: globalThis.historyRemoval.response }
+    }
+  }, step)
+  const latestPoint = changedPoint.entries.find(entry => entry.projectResume)
+  const deletion = { id: latestPoint.id, updatedAt: latestPoint.updatedAt }
+  const reject = request => page.evaluate(({ request, first }) => window.liaStageMemory.mutate(request, undefined, first), { request, first })
+  assert.deepEqual(await reject({ action: 'clear', confirmed: true }), { ok: false, code: 'cancelled' })
+  assert.deepEqual(await reject({ action: 'remove', ...deletion }), { ok: false, code: 'cancelled' })
+  assert.deepEqual(await reject({ action: 'remove-archived-step', ...deletion, archivedId: archived.id }), { ok: false, code: 'cancelled' })
+  await removeHistory().click()
+  await removeHistory().and(page.locator(':focus')).waitFor()
+  await history().getByText(step, { exact: true }).waitFor()
+  assert.equal(await app.evaluate(() => globalThis.historyRemoval.prompts.length), 4)
+  await app.evaluate(() => { globalThis.historyRemoval.response = 1 })
+  await removeHistory().click()
+  await history().waitFor({ state: 'detached' })
+  assert.equal(await app.evaluate(() => globalThis.historyRemoval.prompts.length), 5)
+  assert.equal(JSON.parse(await readFile(memoryFile, 'utf8')).schemaVersion, 4)
+  await pointPanel().getByText('Preparar novo roteiro.', { exact: true }).waitFor()
+  await app.evaluate(() => globalThis.historyRemoval.finish())
   assert.equal(await page.locator('#messages .message-context').count(), 0)
   await writeFile(file, 'Farol atualizado pelo usuário')
   await search()
@@ -584,7 +677,11 @@ try {
       noNoteReadOrConfirmationWhileSuggesting: true, preservedEditWhilePending: true, confirmationStillRequired: true, noPersistence: true },
     stepCompletion: { reviewCancelled: true, optionalOutcomeSaved: true, noModelCalls: true, stableDraft: true, isolatedProjects: true,
       blockedCompletedSearchAndSuggestion: true, restoredAfterRestart: true, reopenedAfterConfirmation: true, retainedLastSearch: true,
-      restoredFocusAfterConcurrentSearch: true } }
+      restoredFocusAfterConcurrentSearch: true },
+    stepHistory: { cancelledAdvance: true, archivedOutcomeAndSearch: true, nextStepPending: true, stableDraft: true, noModelCalls: true,
+      restoredAfterRestart: true, preservedWhenEditingNextStep: true,
+      removalConfirmation: 'native options verified with injected response',
+      singleEntryCheckpointAndGlobalDeletionDisclosed: true, directRendererRequestDeniedWithoutApproval: true } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }

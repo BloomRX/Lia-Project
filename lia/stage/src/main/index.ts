@@ -600,9 +600,12 @@ async function main(): Promise<void> {
   let confirmingMemoryClear = false
   ipcMain.handle(stageMemoryMutate, async (event, request: LiaMemoryMutation, kind: unknown, expectedConversation: unknown) => {
     const owner = window
-    if (!owner || !authorized(event) || active || updatingHistory || confirmingMemoryClear)
+    if (!owner || closingStage || !authorized(event) || active || updatingHistory || confirmingMemoryClear)
       return { ok: false, code: 'unavailable' }
-    if (request?.action !== 'clear' || request.confirmed !== true) {
+    const clear = request?.action === 'clear' && request.confirmed === true
+    const removeArchived = request?.action === 'remove-archived-step'
+    const removePoint = request?.action === 'remove' && request.updatedAt !== undefined
+    if (!clear && !removeArchived && !removePoint) {
       updatingHistory = true
       try {
         const context = await history.memoryContext()
@@ -622,7 +625,8 @@ async function main(): Promise<void> {
         else if (kind !== undefined)
           return { ok: false, code: 'invalid' }
         if (request?.action === 'save-project-resume' || request?.action === 'remove'
-          || request?.action === 'complete-project-step' || request?.action === 'reopen-project-step')
+          || request?.action === 'complete-project-step' || request?.action === 'reopen-project-step'
+          || request?.action === 'advance-project-step')
           projectSearch?.abort()
         projectSuggestion?.controller.abort()
         return await memory.mutate(request, context, scope)
@@ -632,21 +636,53 @@ async function main(): Promise<void> {
     }
     confirmingMemoryClear = true
     try {
+      let context: LiaMemoryContext | undefined
+      let prompt = 'Apagar todas as notas salvas?'
+      let detail = 'Esta ação apaga as notas, os pontos de retomada e o histórico de passos deste perfil. O histórico das conversas será mantido.'
+      let action = 'Apagar notas'
+      if (!clear && (removeArchived || removePoint)) {
+        context = await history.memoryContext()
+        if (kind !== undefined || !context.projectId || expectedConversation !== context.conversationId)
+          return { ok: false, code: 'invalid' }
+        if (typeof request.id !== 'string' || request.id.length !== 36 || typeof request.updatedAt !== 'string'
+          || request.updatedAt.length > 40 || (removeArchived && (typeof request.archivedId !== 'string' || request.archivedId.length !== 36)))
+          return { ok: false, code: 'invalid' }
+        const snapshot = await memory.get(context)
+        const point = snapshot.ok && snapshot.value.entries.find(entry => entry.projectResume && entry.id === request.id
+          && entry.updatedAt === request.updatedAt)
+        if (!point)
+          return { ok: false, code: 'missing' }
+        if (removeArchived) {
+          const archived = point.archivedSteps?.find(step => step.id === request.archivedId)
+          if (!archived)
+            return { ok: false, code: 'missing' }
+          prompt = 'Remover este passo e seu resultado do histórico do projeto?'
+          detail = archived.text
+        }
+        else {
+          prompt = point.archivedSteps?.length ? 'Remover o ponto de retomada e o histórico de passos deste projeto?'
+            : 'Remover o ponto de retomada deste projeto?'
+          detail = point.text
+        }
+        action = 'Remover'
+      }
       const locale = await readLocale()
-      if (!authorized(event))
+      if (closingStage || !authorized(event))
         return { ok: false, code: 'cancelled' }
       const { response } = await dialog.showMessageBox(owner, {
         type: 'warning', title: 'Lia',
-        message: stageText(locale, 'Apagar todas as notas salvas?'),
-        detail: stageText(locale, 'Esta ação apaga as notas de memória deste perfil. O histórico da conversa será mantido.'),
-        buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Apagar notas')],
+        message: stageText(locale, prompt),
+        detail: clear ? stageText(locale, detail) : detail,
+        buttons: [stageText(locale, 'Cancelar'), stageText(locale, action)],
         defaultId: 0, cancelId: 0, noLink: true,
       })
-      if (response !== 1 || !authorized(event))
+      if (response !== 1 || closingStage || !authorized(event))
         return { ok: false, code: 'cancelled' }
       projectSuggestion?.controller.abort()
       projectSearch?.abort()
-      return active ? { ok: false, code: 'unavailable' } : await memory.mutate({ action: 'clear', confirmed: true })
+      if (active || updatingHistory)
+        return { ok: false, code: 'unavailable' }
+      return await memory.mutate(clear ? { action: 'clear', confirmed: true } : request, context)
     }
     catch {
       return { ok: false, code: 'unavailable' }

@@ -1,4 +1,4 @@
-import type { LiaMemoryContext, LiaMemoryEntry, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryRead, LiaMemoryResult, LiaMemoryScope, LiaMemoryState, LiaProjectSearchRecord, LiaProjectStepCompletion } from './contracts.ts'
+import type { LiaArchivedProjectStep, LiaMemoryContext, LiaMemoryEntry, LiaMemoryMetadata, LiaMemoryMetadataInput, LiaMemoryMutation, LiaMemoryRead, LiaMemoryResult, LiaMemoryScope, LiaMemoryState, LiaProjectSearchRecord, LiaProjectStepCompletion } from './contracts.ts'
 
 import { randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -54,6 +54,15 @@ function validCompletion(value: unknown): value is LiaProjectStepCompletion {
     && (value.result === undefined || validText(value.result))
 }
 
+function validArchivedSteps(value: unknown): value is LiaArchivedProjectStep[] {
+  if (!Array.isArray(value) || !value.length || value.length > LIA_MEMORY_LIMITS.archivedSteps)
+    return false
+  return value.every(step => object(step) && validId(step.id) && validText(step.text) && validCompletion(step.completion)
+    && Object.keys(step).every(key => ['id', 'text', 'completion', 'lastSearch'].includes(key))
+    && (step.lastSearch === undefined || validSearchRecord(step.lastSearch)))
+    && new Set(value.map(step => step.id)).size === value.length
+}
+
 function newRevision(previous: string, now: string) {
   const revision = new Date(Math.max(Date.parse(now), Date.parse(previous) + 1))
   return Number.isFinite(revision.getTime()) ? revision.toISOString() : now
@@ -61,7 +70,9 @@ function newRevision(previous: string, now: string) {
 
 function refreshMemoryVersion(state: LiaMemoryState) {
   // An older reader must never silently drop a saved project field on write.
-  if (state.entries.some(entry => entry.completion))
+  if (state.entries.some(entry => entry.archivedSteps))
+    state.schemaVersion = 7
+  else if (state.entries.some(entry => entry.completion))
     state.schemaVersion = 6
   else if (state.entries.some(entry => entry.lastSearch))
     state.schemaVersion = 5
@@ -102,7 +113,7 @@ function validScope(value: unknown): value is LiaMemoryScope {
 
 function parseState(value: unknown): LiaMemoryState {
   if (!object(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3
-    && value.schemaVersion !== 4 && value.schemaVersion !== 5 && value.schemaVersion !== 6)
+    && value.schemaVersion !== 4 && value.schemaVersion !== 5 && value.schemaVersion !== 6 && value.schemaVersion !== 7)
     || typeof value.enabled !== 'boolean' || !Array.isArray(value.entries) || value.entries.length > LIA_MEMORY_LIMITS.entries)
     throw new Error('invalid')
   const { schemaVersion } = value
@@ -114,7 +125,7 @@ function parseState(value: unknown): LiaMemoryState {
     const scope = entry.scope
     if (scope !== undefined && (schemaVersion === 1 || !validScope(scope)))
       throw new Error('invalid')
-    const { projectResume, nextStep, lastSearch, completion } = entry
+    const { projectResume, nextStep, lastSearch, completion, archivedSteps } = entry
     if (projectResume !== undefined) {
       if (schemaVersion < 3 || projectResume !== true || scope?.kind !== 'project' || points.has(scope.projectId))
         throw new Error('invalid')
@@ -124,11 +135,14 @@ function parseState(value: unknown): LiaMemoryState {
       throw new Error('invalid')
     if (lastSearch !== undefined && (schemaVersion < 5 || nextStep === undefined || !validSearchRecord(lastSearch)))
       throw new Error('invalid')
-    if (completion !== undefined && (schemaVersion !== 6 || nextStep === undefined || !validCompletion(completion)))
+    if (completion !== undefined && (schemaVersion < 6 || nextStep === undefined || !validCompletion(completion)))
+      throw new Error('invalid')
+    if (archivedSteps !== undefined && (schemaVersion !== 7 || !projectResume || !validArchivedSteps(archivedSteps)))
       throw new Error('invalid')
     return { id: entry.id, text: entry.text, updatedAt: entry.updatedAt, ...(metadata ? { metadata } : {}),
       ...(scope ? { scope } : {}), ...(projectResume ? { projectResume } : {}), ...(nextStep === undefined ? {} : { nextStep }),
-      ...(lastSearch === undefined ? {} : { lastSearch }), ...(completion === undefined ? {} : { completion }) }
+      ...(lastSearch === undefined ? {} : { lastSearch }), ...(completion === undefined ? {} : { completion }),
+      ...(archivedSteps === undefined ? {} : { archivedSteps }) }
   })
   if (new Set(entries.map(entry => entry.id)).size !== entries.length)
     throw new Error('invalid')
@@ -233,7 +247,7 @@ export function createLiaMemoryStore(params: { filePath: string }) {
             || !Object.keys(request).every(key => ['action', 'text', 'revision', 'nextStep'].includes(key))
             || (nextStep !== undefined && nextStep !== null && !validText(nextStep))))
             return fail('invalid')
-          if (!isResume && (Object.hasOwn(request, 'nextStep') || Object.hasOwn(request, 'lastSearch') || Object.hasOwn(request, 'completion')))
+          if (!isResume && ['nextStep', 'lastSearch', 'completion', 'archivedSteps'].some(key => Object.hasOwn(request, key)))
             return fail('invalid')
           const id = isResume ? request.revision?.id : request.id
           if (id !== undefined && !validId(id))
@@ -267,11 +281,12 @@ export function createLiaMemoryStore(params: { filePath: string }) {
             }
           }
           if (existing) {
-            existing.text = request.text.trim()
             if (nextStep !== undefined && nextStep?.trim() !== existing.nextStep) {
+              if (existing.completion)
+                return fail('invalid')
               delete existing.lastSearch
-              delete existing.completion
             }
+            existing.text = request.text.trim()
             if (nextStep === null)
               delete existing.nextStep
             else if (nextStep !== undefined)
@@ -309,6 +324,41 @@ export function createLiaMemoryStore(params: { filePath: string }) {
           else
             delete point.completion
           point.updatedAt = newRevision(point.updatedAt, at)
+        }
+        else if (request.action === 'advance-project-step' || request.action === 'remove-archived-step') {
+          const advancing = request.action === 'advance-project-step'
+          const field = advancing ? 'nextStep' : 'archivedId'
+          if (scope !== undefined || !validId(context.projectId) || !validId(request.id) || !canonicalInstant(request.updatedAt)
+            || !Object.keys(request).every(key => ['action', 'id', 'updatedAt', field].includes(key))
+            || (advancing ? !validText(request.nextStep) : !validId(request.archivedId)))
+            return fail('invalid')
+          const point = state.entries.find(entry => entry.projectResume && entry.id === request.id
+            && entry.updatedAt === request.updatedAt && memoryInContext(entry, context) && memoryIsCurrent(entry, Date.now()))
+          if (!point)
+            return fail('missing')
+          if (advancing) {
+            if (!point.completion || !point.nextStep)
+              return fail('missing')
+            const archived = point.archivedSteps ?? []
+            if (archived.length >= LIA_MEMORY_LIMITS.archivedSteps)
+              return fail('limit')
+            point.archivedSteps = [...archived, { id: randomUUID(), text: point.nextStep, completion: point.completion,
+              ...(point.lastSearch ? { lastSearch: point.lastSearch } : {}) }]
+            point.nextStep = request.nextStep.trim()
+            delete point.lastSearch
+            delete point.completion
+          }
+          else {
+            const archived = point.archivedSteps
+            if (!archived?.some(step => step.id === request.archivedId))
+              return fail('missing')
+            const remaining = archived.filter(step => step.id !== request.archivedId)
+            if (remaining.length)
+              point.archivedSteps = remaining
+            else
+              delete point.archivedSteps
+          }
+          point.updatedAt = newRevision(point.updatedAt, new Date().toISOString())
         }
         else if (request.action === 'remove' && validId(request.id)) {
           const entry = state.entries.find(note => note.id === request.id && memoryInContext(note, context))

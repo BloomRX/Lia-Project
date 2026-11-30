@@ -256,8 +256,9 @@ mostra e inclui ambos os textos, como dados sem autoridade para executar
 ações, em uma mensagem explícita com a IA local.
 
 O mesmo arquivo de Memória usa o formato v4 para um próximo passo
-separado, v5 quando há [registro de busca](LIA-MEMORY-V2.1-B.md#buscar-notas-para-o-próximo-passo)
-e v6 quando há [passo concluído](#concluir-ou-reabrir-um-passo).
+separado, v5 quando há [registro de busca](LIA-MEMORY-V2.1-B.md#buscar-notas-para-o-próximo-passo),
+v6 quando há [passo concluído](#concluir-ou-reabrir-um-passo) ou v7 quando
+há [histórico de passos](#avançar-e-consultar-o-histórico-de-passos).
 Os formatos v1 a v3 continuam legíveis. Versões que
 antecedem o v4 recusam esse arquivo. Para voltar ao formato v3, exporte
 ou copie os passos que quer guardar e esvazie o campo em todos os projetos
@@ -286,13 +287,16 @@ indicação de que o passo foi concluído. O texto do resultado fica fora
 do contexto do modelo. A conclusão remove a busca dedicada desse passo.
 **Reabrir próximo passo** pede confirmação antes de remover a data e
 o resultado da conclusão. O passo e a última busca ficam guardados.
-Editar ou remover o texto do passo descarta a conclusão e a busca desse
-passo. Alterar somente o ponto preserva ambos.
+Use **Avançar para novo passo** para preservar a conclusão e seguir.
+Editar um passo pendente descarta a última busca desse passo. Alterar
+somente o ponto preserva o passo e seus dados.
 
-A Memória usa o formato v6 enquanto houver passos concluídos. As versões
-v1 a v5 continuam legíveis. Para voltar a uma versão anterior, exporte ou
-copie os resultados que quer guardar e reabra os passos concluídos na
-versão atual. A exportação e a limpeza de Memória incluem esses registros.
+A Memória usa o formato v6 quando há passos concluídos sem histórico
+arquivado. As versões v1 a v5 continuam legíveis. Para voltar a uma
+versão anterior, exporte ou copie os resultados que quer guardar e
+reabra os passos concluídos na versão atual. Se houver histórico,
+consulte também a volta do v7 abaixo. A exportação e a limpeza de
+Memória incluem esses registros.
 
 O Electron real no Windows confirmou revisão, cancelamento por teclado,
 preservação do rascunho, isolamento entre projetos, ausência de chamadas
@@ -301,6 +305,36 @@ pendente. Os arquivos e o servidor de chat eram fixtures locais.
 [Roteiro e verificação](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
 Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-concluir-passo`.
+
+## Avançar e consultar o histórico de passos
+
+No ponto de retomada com um passo concluído, **Avançar para novo passo**
+abre a revisão. **Guardar novo passo** arquiva o anterior com data,
+resultado e última busca e inicia o novo como pendente. A gravação é
+atômica e revalida o projeto e a revisão. O texto do ponto, o rascunho
+e as conversas são preservados.
+
+**Histórico de passos** mostra os registros mais recentes primeiro,
+inclusive após reiniciar. Esses dados ficam no projeto e na exportação
+de Memória. Selecionar o ponto para o chat usa apenas o ponto e o passo
+atual. Para remover um item, a pessoa confirma no diálogo do Windows.
+Remover o ponto ou apagar a Memória inclui seu histórico de passos.
+
+São até 50 passos arquivados por projeto, dentro do limite do arquivo de
+Memória. Ao atingir o limite, o aplicativo preserva os registros e recusa
+a gravação. Depois de exportar o que deseja guardar, a pessoa pode remover
+registros individualmente. O arquivo usa formato v7 enquanto existir
+histórico de passos. Para voltar a uma versão que só lê até o v6,
+exporte o histórico e remova seus registros na versão atual.
+
+O gate no Electron Windows confirmou cancelamento pelo teclado, avanço
+atômico, reabertura e consulta, preservação ao editar o passo ativo,
+e confirmação das exclusões. O ensaio usa notas de teste, serviço HTTP
+local sintético e respostas injetadas para conferir os diálogos nativos
+de remoção. Avançar e consultar o histórico não acionaram a IA. [Roteiro
+Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-historico-de-passos`.
 
 ## Origem do contexto no chat
 
