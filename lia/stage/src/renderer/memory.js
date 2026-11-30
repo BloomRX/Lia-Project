@@ -1,6 +1,7 @@
-import { openProjectStepSearch, setMarkdownContext } from './markdown-notes.js'
+import { openProjectStepSearch, reconcileProjectStepSearch, setMarkdownContext } from './markdown-notes.js'
 import { t } from './locale.js'
 import { openProjectSuggestion } from './project-suggestion.js'
+import { closeStepCompletion, reviewStepCompletion } from './step-completion.js'
 
 const memory = window.liaStageMemory
 const controls = document.querySelector('#memory-controls')
@@ -52,13 +53,14 @@ const editProjectResume = document.querySelector('#project-resume-edit')
 const reviewMemoryUse = document.querySelector('#resume-notes-enable')
 let noteReview
 
-function openNoteReview({ opener, source, text, projectResume = false, revision, nextStep }) {
+function openNoteReview({ opener, source, text, projectResume = false, revision, nextStep, completed }) {
   if (review.open || !conversationId)
     return
   noteReview = { conversationId, opener, projectResume, revision }
   reviewTitle.textContent = t(projectResume ? 'Ponto de retomada do projeto' : 'Criar nota da conversa')
   reviewHelp.textContent = t(projectResume
-    ? 'Registre onde você parou. Deixe o próximo passo em branco para removê-lo.'
+    ? (completed ? 'Alterar ou remover o próximo passo apaga a conclusão e a última busca desse passo.'
+        : 'Registre onde você parou. Deixe o próximo passo em branco para removê-lo.')
     : 'Revise o texto e escolha onde a nota pode ser usada. Ela fica neste perfil.')
   reviewSave.textContent = t(projectResume ? 'Guardar ponto de retomada' : 'Salvar nota')
   reviewNote.value = text
@@ -95,7 +97,8 @@ async function reviewProjectResume(opener) {
       ? history.turns.findLast(turn => turn.user && turn.assistant)?.user
       : undefined
     const revision = point ? { id: point.id, updatedAt: point.updatedAt } : undefined
-    openNoteReview({ opener, projectResume: true, revision, text: point?.text ?? '', source: origin, nextStep: point?.nextStep })
+    openNoteReview({ opener, projectResume: true, revision, text: point?.text ?? '', source: origin, nextStep: point?.nextStep,
+      completed: Boolean(point?.completion) })
   }
   finally {
     editProjectResume.disabled = false
@@ -250,10 +253,20 @@ function appendNextStep(container, entry) {
   const step = document.createElement('p')
   step.className = 'project-next-step'
   const label = document.createElement('strong')
-  label.textContent = t('Próximo passo guardado')
+  label.textContent = t(entry.completion ? 'Passo concluído' : 'Próximo passo guardado')
   const value = document.createElement('span')
   value.textContent = entry.nextStep
   step.append(label, document.createElement('br'), value)
+  if (entry.completion) {
+    const date = document.createElement('small')
+    date.textContent = t('Conclusão registrada em') + ' ' + new Date(entry.completion.at).toLocaleString(document.documentElement.lang)
+    step.append(document.createElement('br'), date)
+    if (entry.completion.result) {
+      const result = document.createElement('span')
+      result.textContent = t('Resultado registrado') + ' · ' + entry.completion.result
+      step.append(document.createElement('br'), result)
+    }
+  }
   container.append(step)
   if (entry.lastSearch) {
     const { at, query, hits, limited } = entry.lastSearch
@@ -271,7 +284,8 @@ function appendNextStep(container, entry) {
 function useEntry(entry) {
   if (!current?.enabled || expired(entry))
     return false
-  const text = entry.nextStep === undefined ? entry.text : entry.text + ' · ' + t('Próximo passo') + ' — ' + entry.nextStep
+  const text = entry.nextStep === undefined ? entry.text
+    : entry.text + ' · ' + t(entry.completion ? 'Passo concluído' : 'Próximo passo') + ' — ' + entry.nextStep
   showSelection({ text, reference: { id: entry.id, updatedAt: entry.updatedAt, conversationId } })
   message.focus()
   return true
@@ -343,8 +357,10 @@ function renderResume(state) {
         }
         void openProjectSuggestion({ entry, conversationId: expected, opener: suggest, isCurrent, saveStep, savedFocus: resumeHeading })
       })
-      actions.append(use, suggest)
-      if (entry.nextStep) {
+      actions.append(use)
+      if (!entry.completion)
+        actions.append(suggest)
+      if (entry.nextStep && !entry.completion) {
         const search = document.createElement('button')
         search.type = 'button'
         search.textContent = t('Buscar notas para este passo')
@@ -356,6 +372,27 @@ function renderResume(state) {
             () => run(() => memory.get(expected)))
         })
         actions.append(search)
+      }
+      if (entry.nextStep) {
+        const completion = document.createElement('button')
+        completion.type = 'button'
+        completion.textContent = t(entry.completion ? 'Reabrir próximo passo' : 'Concluir próximo passo')
+        completion.addEventListener('click', (event) => {
+          if (!event.isTrusted || !conversationId)
+            return
+          const expected = conversationId
+          const save = async (result) => {
+            const { id, updatedAt } = entry
+            const request = entry.completion ? { action: 'reopen-project-step', id, updatedAt }
+              : { action: 'complete-project-step', id, updatedAt, ...(result === undefined ? {} : { result }) }
+            const saved = await run(() => memory.mutate(request, undefined, expected))
+            if (saved)
+              chatStatus.textContent = t(entry.completion ? 'Passo reaberto.' : 'Conclusão guardada no projeto.')
+            return saved
+          }
+          reviewStepCompletion(entry, completion, save, resumeHeading)
+        })
+        actions.append(completion)
       }
       item.append(actions)
     }
@@ -379,6 +416,7 @@ reviewMemoryUse.addEventListener('click', () => {
 
 function render(state) {
   current = state
+  reconcileProjectStepSearch(state.entries)
   enabled.checked = state.enabled
   if (selection && selection.reference.kind !== 'markdown' && (!state.enabled || !state.entries.some(entry =>
     entry.id === selection.reference.id && entry.updatedAt === selection.reference.updatedAt && !expired(entry))))
@@ -530,6 +568,7 @@ export function setMemoryContext(detail) {
   conversationId = detail.conversationId
   contextRevision++
   document.querySelector('#project-suggestion').close()
+  closeStepCompletion()
   resume.hidden = true
   resume.open = false
   resumeNotes.replaceChildren()

@@ -21,6 +21,7 @@ export type LiaMemoryScope
     | { kind: 'conversation', conversationId: string, projectId?: string }
 export type LiaMemoryContext = { projectId?: string, conversationId?: string }
 export interface LiaProjectSearchRecord { at: string, query: string, hits: number, limited: boolean }
+export interface LiaProjectStepCompletion { at: string, result?: string }
 export interface LiaMemoryEntry {
   id: string
   text: string
@@ -30,6 +31,7 @@ export interface LiaMemoryEntry {
   projectResume?: true
   nextStep?: string
   lastSearch?: LiaProjectSearchRecord
+  completion?: LiaProjectStepCompletion
 }
 export interface LiaMemoryReference {
   kind: 'note' | 'project-resume'
@@ -41,11 +43,13 @@ export interface LiaMemoryRead {
   text: string
   references: LiaMemoryReference[]
 }
-export interface LiaMemoryState { schemaVersion: 1 | 2 | 3 | 4 | 5, enabled: boolean, entries: LiaMemoryEntry[] }
+export interface LiaMemoryState { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6, enabled: boolean, entries: LiaMemoryEntry[] }
 export type LiaMemoryResult<T = LiaMemoryState> = { ok: true, value: T } | { ok: false, code: 'invalid' | 'unavailable' | 'limit' | 'missing' }
 export type LiaMemoryMutation
   = | { action: 'enable', enabled: boolean }
     | { action: 'save', id?: string, text: string, metadata?: LiaMemoryMetadataInput }
     | { action: 'save-project-resume', text: string, nextStep?: string | null, revision?: { id: string, updatedAt: string } }
+    | { action: 'complete-project-step', id: string, updatedAt: string, result?: string }
+    | { action: 'reopen-project-step', id: string, updatedAt: string }
     | { action: 'remove', id: string, updatedAt?: string }
     | { action: 'clear', confirmed: true }

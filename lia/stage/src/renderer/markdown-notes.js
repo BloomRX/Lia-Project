@@ -178,6 +178,18 @@ export function openProjectStepSearch(selection, opener, refresh) {
     query.focus()
 }
 
+export function reconcileProjectStepSearch(entries) {
+  if (!projectSearch)
+    return
+  const { selection, pending } = projectSearch
+  if (entries.some(entry => entry.id === selection.id && entry.updatedAt === selection.updatedAt
+    && entry.nextStep && !entry.completion))
+    return
+  setProjectSearch(undefined)
+  if (pending)
+    controls(false)
+}
+
 suggestQuery.addEventListener('click', async (event) => {
   const current = projectSearch
   if (!event.isTrusted || !current || suggestQuery.disabled)
