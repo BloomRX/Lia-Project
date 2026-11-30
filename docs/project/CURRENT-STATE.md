@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Sequência de passos por projeto.** O Stage guarda até cinco passos seguintes, revisados pela pessoa. O projeto continua visível nas pendências até concluir o último passo. O Electron Windows confirmou reabertura, avanço confirmado na ordem, cancelamento e preservação do resultado anterior. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#planejar-uma-sequência-de-passos)
+
 - **Projetos pendentes pela Presença.** A ação abaixo do avatar restaura o Stage e leva à lista de projetos. A pessoa escolhe se quer trocar de conversa. A Presença nunca recebe nomes nem conteúdo. O Electron Windows confirmou foco, proteção de rascunho e comportamento com diálogo aberto. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#abrir-a-lista-pela-presença)
 
 - **Projetos com passos pendentes.** O Stage lista projetos com trabalho pendente e abre o ponto na última conversa usada. A lista mostra os nomes, sem copiar notas ou resultados entre projetos. O Electron Windows confirmou a troca, a preservação do rascunho e a remoção de projetos concluídos da lista. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#retomar-projetos-pendentes)

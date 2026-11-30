@@ -581,7 +581,7 @@ async function main(): Promise<void> {
       if (!snapshot.ok || closingStage || !authorized(event) || revision !== markdownContextRevision)
         return undefined
       const points = new Map(snapshot.value.entries.flatMap(entry => entry.projectResume && entry.nextStep
-        && !entry.completion && entry.scope?.kind === 'project'
+        && (!entry.completion || entry.upcomingSteps?.length) && entry.scope?.kind === 'project'
         && (!entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > Date.now())
         ? [[entry.scope.projectId, Date.parse(entry.updatedAt)] as const]
         : []))
@@ -653,7 +653,7 @@ async function main(): Promise<void> {
           return { ok: false, code: 'invalid' }
         if (request?.action === 'save-project-resume' || request?.action === 'remove'
           || request?.action === 'complete-project-step' || request?.action === 'reopen-project-step'
-          || request?.action === 'advance-project-step')
+          || request?.action === 'advance-project-step' || request?.action === 'advance-planned-step')
           projectSearch?.abort()
         projectSuggestion?.controller.abort()
         return await memory.mutate(request, context, scope)

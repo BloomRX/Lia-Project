@@ -323,8 +323,8 @@ Remover o ponto ou apagar a Memória inclui seu histórico de passos.
 São até 50 passos arquivados por projeto, dentro do limite do arquivo de
 Memória. Ao atingir o limite, o aplicativo preserva os registros e recusa
 a gravação. Depois de exportar o que deseja guardar, a pessoa pode remover
-registros individualmente. O arquivo usa formato v7 enquanto existir
-histórico de passos. Para voltar a uma versão que só lê até o v6,
+registros individualmente. O arquivo usa formato v7 com histórico e
+sem passos planejados. Para voltar a uma versão que só lê até o v6,
 exporte o histórico e remova seus registros na versão atual.
 
 O gate no Electron Windows confirmou cancelamento pelo teclado, avanço
@@ -336,10 +336,41 @@ Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
 Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-historico-de-passos`.
 
+## Planejar uma sequência de passos
+
+No editor do ponto de retomada, escreva o **Próximo passo**, abra
+**Passos seguintes** e revise até cinco linhas, com 500 caracteres por
+passo. Guardar o ponto salva a ordem neste perfil. Para reordenar os
+passos futuros, edite as linhas e guarde novamente. Apagar as linhas
+remove os passos seguintes ao confirmar a edição.
+
+**Concluir próximo passo** registra o resultado na etapa atual. O
+projeto continua nas pendências enquanto há trabalho na lista. Use
+**Avançar para o passo planejado** e confirme o item apresentado. O
+Stage arquiva a conclusão anterior e promove a primeira linha do plano
+na mesma gravação. Ao terminar o último passo, o projeto sai das
+pendências.
+
+O plano segue o escopo do ponto e funciona com o uso de notas na IA
+desativado. O envio explícito de um ponto ao chat inclui o passo atual.
+Os passos seguintes ficam locais. A remoção do ponto também remove a
+lista de passos seguintes. O armazenamento usa formato v8 enquanto
+existir uma lista. A versão atual lê os formatos anteriores. Uma versão
+sem suporte a v8 deixa o arquivo intacto e não o abre.
+
+PASS no Electron Windows com perfil descartável e HTTP local
+sintético. O gate criou três passos em inglês, registrou a primeira
+conclusão, retomou em português e avançou mediante confirmação.
+Verificou a recusa de um sexto passo, preservação de rascunho e foco,
+histórico e zero requisições ao modelo durante o fluxo. [Roteiro
+Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-plano-de-projeto`.
+
 ## Retomar projetos pendentes
 
 Em **Projetos com passos pendentes**, o Stage reúne os projetos com
-conversa disponível e próximo passo pendente. Os pontos atualizados
+conversa disponível e próximo passo pendente ou planejado. Os pontos atualizados
 mais recentemente aparecem primeiro. **Retomar [projeto]** abre a
 última conversa usada daquele projeto e posiciona o foco no ponto de
 retomada. Para conversas anteriores ao registro de uso, a Lia escolhe
@@ -349,8 +380,8 @@ o ponto da conversa atual.
 A troca usa a proteção de rascunho da conversa. Você pode cancelar a
 troca ou guardar o rascunho antes de abrir outro projeto. A lista
 continua disponível com o uso de notas na IA desativado e apresenta
-nomes, sem enviar conteúdo ao modelo. Projetos sem passo ou com o passo
-concluído saem da lista. As notas, o histórico de passos e os resultados
+nomes, sem enviar conteúdo ao modelo. Projetos sem passo pendente ou
+planejado saem da lista. As notas, o histórico de passos e os resultados
 só aparecem no ponto do projeto selecionado.
 
 PASS no Electron Windows com perfil descartável. O gate confirmou

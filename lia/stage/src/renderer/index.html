@@ -34,6 +34,8 @@
       .project-archived-steps { margin-block-start: .6rem; }
       .project-archived-steps li + li { margin-block-start: .5rem; }
       #note-review-next-step-fields:not([hidden]) { display: grid; gap: .35rem; }
+      #note-review-plan-fields { display: grid; gap: .35rem; margin-block-start: .35rem; }
+      #note-review:has(#note-review-plan[open]) form { gap: .35rem; }
       form { display: grid; gap: .65rem; }
       textarea, button, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { font: inherit; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .6rem; }
       textarea, select, input:where([type='search'], [type='date'], [type='number']), #hub-context-member { background: var(--lia-foundation-input); color: inherit; max-inline-size: 100%; }
@@ -336,6 +338,14 @@
         <div id="note-review-next-step-fields" hidden>
           <label for="note-review-next-step" data-translate>Próximo passo</label>
           <textarea id="note-review-next-step" rows="2" maxlength="500"></textarea>
+          <details id="note-review-plan">
+            <summary data-translate>Passos seguintes</summary>
+            <div id="note-review-plan-fields">
+              <p id="note-review-plan-help" data-translate>Até cinco passos, um por linha. Conclua o passo atual para avançar.</p>
+              <label for="note-review-upcoming-steps" data-translate>Passos na ordem planejada</label>
+              <textarea id="note-review-upcoming-steps" rows="3" aria-describedby="note-review-plan-help"></textarea>
+            </div>
+          </details>
         </div>
         <p id="note-review-limit" hidden data-translate>A mensagem tem mais de 500 caracteres. Escreva um resumo ou copie um trecho.</p>
         <div id="note-review-scope-controls">
