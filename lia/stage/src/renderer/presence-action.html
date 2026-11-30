@@ -4,20 +4,23 @@
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title data-translate>Voltar à conversa</title>
+    <title data-translate>Ações da Presença</title>
     <link rel="stylesheet" href="../../../assets/styles/lia-foundation.css">
     <style>
-      body { margin: 0; }
-      button { box-sizing: border-box; width: 100vw; height: 100vh;
-        border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: 0 .35rem;
+      body { margin: 0; height: 100vh; display: grid; grid-template-rows: repeat(2, minmax(0, 1fr));
+        border-radius: .5rem; overflow: hidden; }
+      button { box-sizing: border-box; min-width: 0;
+        border: 1px solid var(--lia-foundation-outline); padding: 0 .25rem;
         background: var(--lia-foundation-surface); color: var(--lia-foundation-text);
-        font: 600 .875rem var(--lia-foundation-font); cursor: pointer; overflow: hidden; }
+        font: 600 .875rem/1.15 var(--lia-foundation-font); cursor: pointer; }
+      button + button { border-top: 0; }
       button:hover { background: var(--lia-foundation-action); color: var(--lia-foundation-on-action); }
       button:focus-visible { outline: 2px solid var(--lia-foundation-focus); outline-offset: -3px; }
     </style>
   </head>
   <body>
-    <button type="button" data-translate>Voltar à conversa</button>
+    <button id="open-projects" type="button" data-translate>Projetos pendentes</button>
+    <button id="return-to-chat" type="button" data-translate>Voltar à conversa</button>
     <script type="module" src="./presence-action.js"></script>
   </body>
 </html>

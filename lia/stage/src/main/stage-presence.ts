@@ -1,4 +1,5 @@
 import type { ExpressionPhase } from '../shared/expression-phase.ts'
+import type { PresenceAction } from '../shared/presence-action.ts'
 
 import type { PresenceConfig } from '../../../core/src/presence/index.ts'
 
@@ -9,7 +10,7 @@ import { BrowserWindow, screen } from 'electron'
 import { defaultPresence } from '../../../core/src/presence/index.ts'
 import { createPresenceService } from '../../../core/src/presence/service.ts'
 import { isPresenceAvatarBytes, stageExpressionChanged, stagePresenceAvatarChanged, stagePresenceVisibility } from '../shared/chat-ipc.ts'
-import { containsPresencePoint, presenceActionBounds } from '../shared/presence-action.ts'
+import { containsPresencePoint, presenceActionAt, presenceActionBounds, presenceActionSize } from '../shared/presence-action.ts'
 
 export function createStagePresence(options: {
   isHostFullscreen: () => boolean
@@ -44,7 +45,7 @@ export function createStagePresence(options: {
 
   async function attachAction(overlay: BrowserWindow) {
     const action = new BrowserWindow({
-      parent: overlay, width: 184, height: 38, frame: false, transparent: true,
+      parent: overlay, ...presenceActionSize, frame: false, transparent: true,
       focusable: false, skipTaskbar: true, show: false, hasShadow: false, resizable: false,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false,
         preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)) },
@@ -242,13 +243,14 @@ export function createStagePresence(options: {
     close,
     ownsOverlay,
     ownsAction: (event: Electron.IpcMainInvokeEvent) => owns(event, actionWindow),
-    canReturnToChat(event: Electron.IpcMainInvokeEvent) {
+    canOpenStage(event: Electron.IpcMainInvokeEvent, action: PresenceAction) {
       const overlay = window
+      const control = actionWindow
       const state = service?.get()
-      return Boolean(overlay && !overlay.isDestroyed() && !opening && owns(event, actionWindow) && actionWindow?.isVisible()
+      return Boolean(overlay && !overlay.isDestroyed() && !opening && control && owns(event, control) && control.isVisible()
         && overlay.isVisible() && overlay.getOpacity() > 0
         && state?.ok && state.state.active && !(state.state.config.pauseOnFullscreen && state.state.fullscreen)
-        && isActionPoint(screen.getCursorScreenPoint()))
+        && presenceActionAt(control.getBounds(), screen.getCursorScreenPoint()) === action)
     },
     expression: () => expression,
     setExpression(phase: ExpressionPhase) {

@@ -1,6 +1,11 @@
 import './locale.js'
 
-document.querySelector('button').addEventListener('click', (event) => {
-  if (event.isTrusted)
-    void window.liaStagePresence.returnToChat().catch(() => {})
-})
+function bindAction(selector, invoke) {
+  document.querySelector(selector).addEventListener('click', (event) => {
+    if (event.isTrusted)
+      void invoke().catch(() => {})
+  })
+}
+
+bindAction('#open-projects', window.liaStagePresence.openProjects)
+bindAction('#return-to-chat', window.liaStagePresence.returnToChat)

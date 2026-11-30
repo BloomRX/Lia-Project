@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Projetos pendentes pela Presença.** A ação abaixo do avatar restaura o Stage e leva à lista de projetos. A pessoa escolhe se quer trocar de conversa. A Presença nunca recebe nomes nem conteúdo. O Electron Windows confirmou foco, proteção de rascunho e comportamento com diálogo aberto. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#abrir-a-lista-pela-presença)
+
 - **Projetos com passos pendentes.** O Stage lista projetos com trabalho pendente e abre o ponto na última conversa usada. A lista mostra os nomes, sem copiar notas ou resultados entre projetos. O Electron Windows confirmou a troca, a preservação do rascunho e a remoção de projetos concluídos da lista. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#retomar-projetos-pendentes)
 
 - **Histórico de passos por projeto.** Ao avançar de um passo concluído, a Lia guarda sua data, resultado e última busca no histórico do ponto de retomada. O novo passo fica pendente. O Electron Windows confirmou persistência, preservação do rascunho e confirmação antes de remover registros. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#avançar-e-consultar-o-histórico-de-passos)

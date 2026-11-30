@@ -1,6 +1,7 @@
 import type { LiaRuntimeService } from '../../../core/src/runtime/index.ts'
 import type { LiaMemoryContext, LiaMemoryMutation, LiaMemoryScope } from '../../../core/src/memory/contracts.ts'
 import type { StageMemorySelection, StagePendingProject } from '../shared/chat-ipc.ts'
+import type { PresenceAction } from '../shared/presence-action.ts'
 
 import { mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -25,8 +26,8 @@ import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHist
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
-import { stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat } from '../shared/chat-ipc.ts'
-import { stagePendingProjects, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
+import { stagePresenceClosed, stagePresenceOpenProjects, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat } from '../shared/chat-ipc.ts'
+import { stagePendingProjects, stagePendingProjectsRequested, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
@@ -726,14 +727,22 @@ async function main(): Promise<void> {
   ipcMain.handle(stagePresenceCommand, (event, action: unknown) => Boolean(authorized(event)) && presence.command(action))
   ipcMain.handle(stagePresenceDisplays, event => authorized(event) ? presence.displays() : undefined)
   ipcMain.handle(stagePresenceRead, presence.takeAsset)
-  ipcMain.handle(stagePresenceReturnToChat, (event, ...args: unknown[]) => {
+  function openStageFromPresence(event: Electron.IpcMainInvokeEvent, action: PresenceAction, args: unknown[]) {
     const chat = window
-    if (args.length || closingStage || !chat || chat.isDestroyed() || !presence.canReturnToChat(event))
-      return false
+    if (args.length || closingStage || !chat || chat.isDestroyed() || !presence.canOpenStage(event, action))
+      return undefined
     if (chat.isMinimized())
       chat.restore()
     chat.show()
     chat.focus()
+    return chat.webContents
+  }
+  ipcMain.handle(stagePresenceReturnToChat, (event, ...args: unknown[]) => Boolean(openStageFromPresence(event, 'chat', args)))
+  ipcMain.handle(stagePresenceOpenProjects, (event, ...args: unknown[]) => {
+    const contents = openStageFromPresence(event, 'projects', args)
+    if (!contents || contents.isDestroyed())
+      return false
+    contents.send(stagePendingProjectsRequested)
     return true
   })
   ipcMain.on(stagePresenceRendered, presence.reportRender)
