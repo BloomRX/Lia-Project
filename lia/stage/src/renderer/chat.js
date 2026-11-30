@@ -3,7 +3,8 @@ import { maxStageImageBytes } from '../shared/chat-image.ts'
 import { createExpressionState } from './expression-state.ts'
 import { t } from './locale.js'
 import { openMarkdownSearch } from './markdown-notes.js'
-import { clearSelectedMemory, reviewNoteFromMessage, selectedMemory, setMemoryContext, showReferencedMemory } from './memory.js'
+import { clearSelectedMemory, revealProjectResume, reviewNoteFromMessage, selectedMemory, setMemoryContext, showReferencedMemory } from './memory.js'
+import { bindPendingProjects } from './pending-projects.js'
 
 const form = document.querySelector('form')
 const message = document.querySelector('#message')
@@ -548,6 +549,7 @@ async function changeConversation(action, id) {
     voice.hidden = true
     status.textContent = ''
     historyStatus.textContent = ''
+    return true
   }
   catch {
     historyStatus.textContent = t('Não foi possível mudar de conversa. O limite é de 12 conversas.')
@@ -559,6 +561,12 @@ async function changeConversation(action, id) {
     updateClearAction()
   }
 }
+
+bindPendingProjects(async (expected) => {
+  if (expected === activeConversation || await changeConversation('select', expected))
+    return revealProjectResume(expected)
+  return false
+})
 
 conversation.addEventListener('change', () => void changeConversation('select', conversation.value))
 newProject.addEventListener('click', () => {

@@ -24,6 +24,7 @@ interface Conversation {
   project?: { id: string, name: string }
   turns: Turn[]
   draft?: string
+  openedAt?: number
 }
 interface History {
   version: 2
@@ -117,6 +118,7 @@ export function createStageHistory(path: string) {
       && value.turns.length <= maxTurns && value.turns.every(validTurn)
       && (value.enabled || value.turns.length === 0)
       && (value.draft === undefined || isStageDraftText(value.draft))
+      && (value.openedAt === undefined || (typeof value.openedAt === 'number' && Number.isSafeInteger(value.openedAt) && value.openedAt >= 0))
   }
 
   async function read(): Promise<History> {
@@ -209,6 +211,20 @@ export function createStageHistory(path: string) {
       const state = await read()
       return { conversationId: state.activeId, projectId: current(state).project?.id }
     },
+    async projectConversations() {
+      const state = await read()
+      const targets = new Map<string, { name: string, conversationId: string, current: boolean, openedAt: number }>()
+      for (const item of state.conversations) {
+        if (!item.project)
+          continue
+        const existing = targets.get(item.project.id)
+        const current = item.id === state.activeId
+        const openedAt = item.openedAt ?? 0
+        if (current || (!existing?.current && (!existing || openedAt >= existing.openedAt)))
+          targets.set(item.project.id, { name: item.project.name, conversationId: item.id, current, openedAt })
+      }
+      return Array.from(targets, ([projectId, { name, conversationId, current }]) => ({ projectId, name, conversationId, current }))
+    },
     async changeConversation(action: 'create' | 'create-project' | 'select' | 'delete', id?: string) {
       const state = await read()
       if (action === 'create' || action === 'create-project') {
@@ -232,6 +248,10 @@ export function createStageHistory(path: string) {
           return undefined
         state.activeId = id
       }
+      const selected = current(state)
+      if (selected.project)
+        selected.openedAt = Math.max(Date.now(), ...state.conversations.filter(item => item.project?.id === selected.project?.id)
+          .map(item => (item.openedAt ?? 0) + 1).filter(Number.isSafeInteger))
       await write(state)
       return view(state)
     },

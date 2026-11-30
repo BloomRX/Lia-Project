@@ -336,6 +336,31 @@ Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
 Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-historico-de-passos`.
 
+## Retomar projetos pendentes
+
+Em **Projetos com passos pendentes**, o Stage reúne os projetos com
+conversa disponível e próximo passo pendente. Os pontos atualizados
+mais recentemente aparecem primeiro. **Retomar [projeto]** abre a
+última conversa usada daquele projeto e posiciona o foco no ponto de
+retomada. Para conversas anteriores ao registro de uso, a Lia escolhe
+a mais recente pela ordem de criação. **Ver passo de [projeto]** abre
+o ponto da conversa atual.
+
+A troca usa a proteção de rascunho da conversa. Você pode cancelar a
+troca ou guardar o rascunho antes de abrir outro projeto. A lista
+continua disponível com o uso de notas na IA desativado e apresenta
+nomes, sem enviar conteúdo ao modelo. Projetos sem passo ou com o passo
+concluído saem da lista. As notas, o histórico de passos e os resultados
+só aparecem no ponto do projeto selecionado.
+
+PASS no Electron Windows com perfil descartável. O gate confirmou
+troca para a última conversa usada, cancelamento, recuperação de
+rascunho, foco, desaparecimento do projeto concluído, tela vazia
+após reiniciar e rótulos em pt-BR e en-US. A navegação fez zero
+requisições ao modelo. [Roteiro Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-projetos-pendentes`.
+
 ## Origem do contexto no chat
 
 **Contexto enviado à IA** aparece junto à resposta quando a requisição

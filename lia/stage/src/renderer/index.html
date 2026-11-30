@@ -59,7 +59,11 @@
       #chat-memory-summary { overflow-wrap: anywhere; margin-block-end: .4rem; }
       .chat-proposal { border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; overflow-wrap: anywhere; }
       .proposal-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block-start: .45rem; }
-      #resume-notes { min-inline-size: 0; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
+      :is(#resume-notes, #pending-projects) { min-inline-size: 0; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
+      #pending-projects-list { display: grid; gap: .3rem; list-style: none; margin: .4rem 0 0; padding: 0; }
+      #pending-projects-list button { inline-size: 100%; text-align: start; overflow-wrap: anywhere; }
+      #pending-projects-list button[aria-disabled="true"] { opacity: .55; }
+      #pending-projects-list button small { display: block; }
       #resume-notes-controls { min-inline-size: 0; margin: 0; border: 0; padding: 0; }
       #resume-notes-list, #project-resume-entry { list-style: none; margin: .55rem 0 0; padding: 0 .3rem .3rem; }
       #resume-notes-list { display: grid; gap: .55rem; max-block-size: 12rem; overflow: auto; }
@@ -91,6 +95,11 @@
           </span>
         </div>
         <div id="draft-status" role="status"></div>
+        <details id="pending-projects">
+          <summary data-translate>Projetos com passos pendentes</summary>
+          <p id="pending-projects-status" role="status"></p>
+          <ul id="pending-projects-list"></ul>
+        </details>
         <details id="resume-notes" hidden>
           <summary id="resume-notes-heading" data-translate>Notas para retomar</summary>
           <fieldset id="resume-notes-controls" disabled>

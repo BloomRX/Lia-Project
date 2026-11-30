@@ -697,6 +697,15 @@ try {
     heldSuggestion = undefined
     await page.evaluate(id => window.liaStageChat.changeConversation('select', id), firstAlfa)
   }
+  const historyAfterNavigation = await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8')
+  const withoutOpenedAt = (json) => {
+    const document = JSON.parse(json)
+    for (const item of document.conversations)
+      delete item.openedAt
+    return document
+  }
+  assert.deepEqual(withoutOpenedAt(historyAfterNavigation), withoutOpenedAt(historyBeforeSuggestion))
+  assert.notEqual(historyAfterNavigation, historyBeforeSuggestion)
   const savedStep = 'Confirme a amostra rubi-209 na próxima revisão.'
   const reopenResume = async () => {
     const summary = resumePanel().getByText('Retomar projeto', { exact: true })
@@ -718,7 +727,7 @@ try {
   await resumePanel().locator('summary:focus').waitFor()
   assert.equal(await resumeDraft.inputValue(), 'Rascunho preservado ao guardar.')
   assert.equal(requests.length, requestsBeforeSave + 1)
-  assert.equal(await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8'), historyBeforeSuggestion)
+  assert.equal(await readFile(join(root, 'profile', 'lia-chat-history.json'), 'utf8'), historyAfterNavigation)
   assert.deepEqual(await page.evaluate(({ selection, text }) => window.liaStageMemory.mutate({
     action: 'save-project-resume', text, nextStep: 'Revisão obsoleta.',
     revision: { id: selection.id, updatedAt: selection.updatedAt },
