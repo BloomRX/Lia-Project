@@ -73,11 +73,12 @@ Se a gravação atômica já tiver sido publicada, a interface reconhece o
 resultado guardado. Alterar ou remover o próximo passo descarta o
 registro correspondente.
 
-A Memória usa o formato v5 para registros de busca e v6 quando há
-[passos concluídos](LIA-MEMORY-V2.1-A.md#concluir-ou-reabrir-um-passo).
+A Memória usa formato v5 para registros de busca na ausência de
+[passos concluídos ou arquivados](LIA-MEMORY-V2.1-A.md#avançar-e-consultar-o-histórico-de-passos).
 Para voltar ao v4, exporte ou copie os passos e registros que deseja reter.
-Reabra os passos concluídos e edite os passos que tenham busca registrada
-para descartar esses registros antes de usar a versão antiga.
+Remova os registros de histórico, reabra os passos concluídos e edite os
+passos que tenham busca registrada para descartar esses registros antes
+de usar a versão antiga.
 
 O gate Windows executou a busca no Electron com notas sintéticas em
 arquivos reais. Com as respostas ao diálogo injetadas, confirmou a

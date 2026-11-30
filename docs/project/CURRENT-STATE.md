@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Histórico de passos por projeto.** Ao avançar de um passo concluído, a Lia guarda sua data, resultado e última busca no histórico do ponto de retomada. O novo passo fica pendente. O Electron Windows confirmou persistência, preservação do rascunho e confirmação antes de remover registros. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#avançar-e-consultar-o-histórico-de-passos)
+
 - **Conclusão do próximo passo.** A pessoa revisa e confirma a conclusão no Stage, com resultado opcional. O projeto mostra a decisão e a última busca após reiniciar. O Electron Windows confirmou cancelamento, isolamento e reabertura do passo. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#concluir-ou-reabrir-um-passo)
 
 - **Termo sugerido para as notas do próximo passo.** A pedido da pessoa, o Stage usa a IA local para preencher um termo editável a partir do passo guardado. A busca continua exigindo confirmação. O Electron Windows confirmou o opt-in, a preservação de edições e a separação entre sugestão e leitura. [Fluxo e gates](LIA-MEMORY-V2.1-B.md#sugerir-um-termo-de-busca)

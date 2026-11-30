@@ -1,4 +1,4 @@
-export const LIA_MEMORY_LIMITS = { entries: 100, text: 500, query: 4000, context: 2000, retrieved: 4 } as const
+export const LIA_MEMORY_LIMITS = { entries: 100, text: 500, query: 4000, context: 2000, retrieved: 4, archivedSteps: 50 } as const
 export const LIA_MEMORY_KINDS = ['episodic', 'semantic', 'procedural', 'autobiographical', 'project', 'user'] as const
 export const LIA_MEMORY_CLASSIFICATIONS = ['fact', 'inference', 'hypothesis'] as const
 export type LiaMemoryKind = typeof LIA_MEMORY_KINDS[number]
@@ -22,6 +22,12 @@ export type LiaMemoryScope
 export type LiaMemoryContext = { projectId?: string, conversationId?: string }
 export interface LiaProjectSearchRecord { at: string, query: string, hits: number, limited: boolean }
 export interface LiaProjectStepCompletion { at: string, result?: string }
+export interface LiaArchivedProjectStep {
+  id: string
+  text: string
+  completion: LiaProjectStepCompletion
+  lastSearch?: LiaProjectSearchRecord
+}
 export interface LiaMemoryEntry {
   id: string
   text: string
@@ -32,6 +38,7 @@ export interface LiaMemoryEntry {
   nextStep?: string
   lastSearch?: LiaProjectSearchRecord
   completion?: LiaProjectStepCompletion
+  archivedSteps?: LiaArchivedProjectStep[]
 }
 export interface LiaMemoryReference {
   kind: 'note' | 'project-resume'
@@ -43,7 +50,7 @@ export interface LiaMemoryRead {
   text: string
   references: LiaMemoryReference[]
 }
-export interface LiaMemoryState { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6, enabled: boolean, entries: LiaMemoryEntry[] }
+export interface LiaMemoryState { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7, enabled: boolean, entries: LiaMemoryEntry[] }
 export type LiaMemoryResult<T = LiaMemoryState> = { ok: true, value: T } | { ok: false, code: 'invalid' | 'unavailable' | 'limit' | 'missing' }
 export type LiaMemoryMutation
   = | { action: 'enable', enabled: boolean }
@@ -51,5 +58,7 @@ export type LiaMemoryMutation
     | { action: 'save-project-resume', text: string, nextStep?: string | null, revision?: { id: string, updatedAt: string } }
     | { action: 'complete-project-step', id: string, updatedAt: string, result?: string }
     | { action: 'reopen-project-step', id: string, updatedAt: string }
+    | { action: 'advance-project-step', id: string, updatedAt: string, nextStep: string }
+    | { action: 'remove-archived-step', id: string, updatedAt: string, archivedId: string }
     | { action: 'remove', id: string, updatedAt?: string }
     | { action: 'clear', confirmed: true }

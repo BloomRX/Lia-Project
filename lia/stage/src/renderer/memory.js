@@ -56,16 +56,17 @@ let noteReview
 function openNoteReview({ opener, source, text, projectResume = false, revision, nextStep, completed }) {
   if (review.open || !conversationId)
     return
-  noteReview = { conversationId, opener, projectResume, revision }
+  noteReview = { conversationId, opener, projectResume, revision, completed }
   reviewTitle.textContent = t(projectResume ? 'Ponto de retomada do projeto' : 'Criar nota da conversa')
   reviewHelp.textContent = t(projectResume
-    ? (completed ? 'Alterar ou remover o próximo passo apaga a conclusão e a última busca desse passo.'
+    ? (completed ? 'Para substituir o passo concluído, use Avançar para novo passo no ponto de retomada.'
         : 'Registre onde você parou. Deixe o próximo passo em branco para removê-lo.')
     : 'Revise o texto e escolha onde a nota pode ser usada. Ela fica neste perfil.')
   reviewSave.textContent = t(projectResume ? 'Guardar ponto de retomada' : 'Salvar nota')
   reviewNote.value = text
   reviewNextStepFields.hidden = !projectResume
   reviewNextStep.value = nextStep ?? ''
+  reviewNextStep.readOnly = Boolean(completed)
   reviewOriginal.hidden = !source
   reviewOriginalLabel.textContent = t(projectResume ? 'Ver último pedido salvo' : 'Ver mensagem de origem')
   reviewOriginal.open = false
@@ -140,9 +141,9 @@ reviewForm.addEventListener('submit', async (event) => {
     reviewStatus.textContent = t('A conversa mudou. Reabra a nota na conversa desejada.')
     return
   }
-  const { projectResume, revision } = noteReview
+  const { projectResume, revision, completed } = noteReview
   const request = projectResume
-    ? { action: 'save-project-resume', text, revision, nextStep: reviewNextStep.value.trim() || null }
+    ? { action: 'save-project-resume', text, revision, ...(completed ? {} : { nextStep: reviewNextStep.value.trim() || null }) }
     : { action: 'save', text }
   const kind = projectResume ? undefined : reviewScope.value
   reviewSave.disabled = true
@@ -156,7 +157,7 @@ reviewForm.addEventListener('submit', async (event) => {
   reviewCancel.disabled = false
   reviewScope.disabled = false
   reviewNote.readOnly = false
-  reviewNextStep.readOnly = false
+  reviewNextStep.readOnly = Boolean(completed)
   if (saved) {
     review.close()
     chatStatus.textContent = t(projectResume ? 'Ponto de retomada guardado.' : 'Nota salva.')
@@ -247,29 +248,29 @@ function expired(entry) {
   return Boolean(entry.metadata?.expiresAt && Date.parse(entry.metadata.expiresAt) <= Date.now())
 }
 
-function appendNextStep(container, entry) {
-  if (entry.nextStep === undefined)
+function appendNextStep(container, { nextStep, completion, lastSearch }) {
+  if (nextStep === undefined)
     return
   const step = document.createElement('p')
   step.className = 'project-next-step'
   const label = document.createElement('strong')
-  label.textContent = t(entry.completion ? 'Passo concluído' : 'Próximo passo guardado')
+  label.textContent = t(completion ? 'Passo concluído' : 'Próximo passo guardado')
   const value = document.createElement('span')
-  value.textContent = entry.nextStep
+  value.textContent = nextStep
   step.append(label, document.createElement('br'), value)
-  if (entry.completion) {
+  if (completion) {
     const date = document.createElement('small')
-    date.textContent = t('Conclusão registrada em') + ' ' + new Date(entry.completion.at).toLocaleString(document.documentElement.lang)
+    date.textContent = t('Conclusão registrada em') + ' ' + new Date(completion.at).toLocaleString(document.documentElement.lang)
     step.append(document.createElement('br'), date)
-    if (entry.completion.result) {
+    if (completion.result) {
       const result = document.createElement('span')
-      result.textContent = t('Resultado registrado') + ' · ' + entry.completion.result
+      result.textContent = t('Resultado registrado') + ' · ' + completion.result
       step.append(document.createElement('br'), result)
     }
   }
   container.append(step)
-  if (entry.lastSearch) {
-    const { at, query, hits, limited } = entry.lastSearch
+  if (lastSearch) {
+    const { at, query, hits, limited } = lastSearch
     const search = document.createElement('p')
     search.className = 'project-next-step'
     search.textContent = [
@@ -279,6 +280,45 @@ function appendNextStep(container, entry) {
     ].join(' · ')
     container.append(search)
   }
+}
+
+function appendArchivedSteps(container, entry, wasOpen) {
+  if (!entry.archivedSteps?.length)
+    return
+  const details = document.createElement('details')
+  details.className = 'project-archived-steps'
+  details.open = wasOpen
+  const summary = document.createElement('summary')
+  summary.textContent = t('Histórico de passos') + ' · ' + entry.archivedSteps.length
+  const list = document.createElement('ul')
+  for (const step of [...entry.archivedSteps].reverse()) {
+    const row = document.createElement('li')
+    appendNextStep(row, { nextStep: step.text, completion: step.completion, lastSearch: step.lastSearch })
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = t('Remover do histórico')
+    remove.setAttribute('aria-label', remove.textContent + ' — ' + step.text)
+    remove.addEventListener('click', async (event) => {
+      if (!event.isTrusted || !conversationId)
+        return
+      const expected = conversationId
+      const request = { action: 'remove-archived-step', id: entry.id, updatedAt: entry.updatedAt, archivedId: step.id }
+      const saved = await run(() => memory.mutate(request, undefined, expected), t('Passo removido do histórico.'))
+      if (conversationId !== expected)
+        return
+      if (saved) {
+        const target = pointList.querySelector('.project-archived-steps summary') ?? resumeHeading
+        target.focus()
+      }
+      else if (remove.isConnected) {
+        remove.focus()
+      }
+    })
+    row.append(remove)
+    list.append(row)
+  }
+  details.append(summary, list)
+  container.append(details)
 }
 
 function useEntry(entry) {
@@ -302,6 +342,7 @@ function renderResume(state) {
   editProjectResume.textContent = t(point ? 'Editar ponto de retomada' : 'Criar ponto de retomada')
   reviewMemoryUse.hidden = state.enabled || eligible.length === 0
   resumeNotes.replaceChildren()
+  const historyOpen = Boolean(pointList.querySelector('.project-archived-steps[open]'))
   pointList.replaceChildren()
   pointList.hidden = !point || expired(point)
   if (!resume.open)
@@ -394,7 +435,34 @@ function renderResume(state) {
         })
         actions.append(completion)
       }
+      if (entry.completion) {
+        const advance = document.createElement('button')
+        advance.type = 'button'
+        advance.textContent = t('Avançar para novo passo')
+        advance.addEventListener('click', (event) => {
+          if (!event.isTrusted || !conversationId)
+            return
+          const expected = conversationId
+          const save = async (nextStep) => {
+            const { id, updatedAt } = entry
+            const request = { action: 'advance-project-step', id, updatedAt, nextStep }
+            let failure
+            const saved = await run(async () => {
+              const response = await memory.mutate(request, undefined, expected)
+              if (!response.ok)
+                failure = response.code
+              return response
+            })
+            if (saved)
+              chatStatus.textContent = t('Novo passo guardado. O anterior ficou no histórico.')
+            return failure === 'limit' ? 'limit' : saved
+          }
+          reviewStepCompletion(entry, advance, save, resumeHeading, true)
+        })
+        actions.append(advance)
+      }
       item.append(actions)
+      appendArchivedSteps(item, entry, historyOpen)
     }
     else {
       item.append(use)
@@ -465,7 +533,7 @@ function render(state) {
     remove.type = 'button'
     remove.textContent = t(entry.projectResume ? 'Remover ponto de retomada' : 'Remover')
     remove.addEventListener('click', async () => {
-      if (!window.confirm(t(entry.projectResume ? 'Remover o ponto de retomada deste projeto?' : 'Remover esta nota?')))
+      if (!entry.projectResume && !window.confirm(t('Remover esta nota?')))
         return
       await run(() => memory.mutate({
         action: 'remove', id: entry.id, ...(entry.projectResume ? { updatedAt: entry.updatedAt } : {}),

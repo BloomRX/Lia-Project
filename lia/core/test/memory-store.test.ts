@@ -312,6 +312,93 @@ test('completes and reopens a project step by revision without losing search or 
   assert.deepEqual(reopened.value.entries[0]?.lastSearch, search)
 })
 
+test('advances a completed step atomically and keeps the archived data local to its project', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-archived-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  const context = { projectId: randomUUID(), conversationId: randomUUID() }
+  const foreign = { projectId: randomUUID(), conversationId: randomUUID() }
+  const original = { action: 'save-project-resume' as const, text: 'Ponto intacto.', nextStep: 'Conferir Cobre-55.' }
+  const created = await store.mutate(original, context)
+  assert.ok(created.ok)
+  const [step] = created.value.entries
+  assert.ok(step)
+  const reference = { id: step.id, updatedAt: step.updatedAt }
+  const advance = { action: 'advance-project-step' as const, ...reference, nextStep: 'Organizar a amostra. ' }
+  assert.deepEqual(await store.mutate(advance, context), { ok: false, code: 'missing' })
+  const search = { at: new Date().toISOString(), query: 'Cobre-55', hits: 1, limited: false }
+  assert.ok((await store.recordProjectSearch(reference, search, context, new AbortController().signal)).ok)
+  const completed = await store.mutate({ action: 'complete-project-step', ...reference, result: 'Resultado Rubi-89.' }, context)
+  assert.ok(completed.ok)
+  const finished = completed.value.entries[0]
+  assert.ok(finished?.completion)
+  const currentAdvance = { ...advance, updatedAt: finished.updatedAt }
+  const finishedRevision = { id: finished.id, updatedAt: finished.updatedAt }
+  assert.deepEqual(await store.mutate({ ...original, revision: finishedRevision, nextStep: 'Outro passo' }, context), { ok: false, code: 'invalid' })
+  assert.deepEqual(await store.mutate(currentAdvance, foreign), { ok: false, code: 'missing' })
+  assert.deepEqual(await store.mutate(advance, context), { ok: false, code: 'missing' })
+  assert.deepEqual(await store.mutate({ ...currentAdvance, nextStep: ' ' }, context), { ok: false, code: 'invalid' })
+  const restored = createLiaMemoryStore({ filePath })
+  const writes = await Promise.all([store.mutate(currentAdvance, context), restored.mutate(currentAdvance, context)])
+  assert.equal(writes.filter(result => result.ok).length, 1)
+  assert.ok(writes.some(result => !result.ok && result.code === 'missing'))
+  const after = await restored.get(context)
+  assert.ok(after.ok)
+  assert.equal(after.value.schemaVersion, 7)
+  const [point] = after.value.entries
+  const archived = point?.archivedSteps?.[0]
+  assert.ok(point && archived)
+  assert.equal(point.text, original.text)
+  assert.equal(point.nextStep, advance.nextStep.trim())
+  assert.equal(point.lastSearch, undefined)
+  assert.equal(point.completion, undefined)
+  assert.deepEqual(archived, { id: archived.id, text: original.nextStep, completion: finished.completion, lastSearch: search })
+  assert.deepEqual(await restored.get(foreign), { ok: true, value: { schemaVersion: 7, enabled: false, entries: [] } })
+  assert.ok((await store.mutate({ action: 'enable', enabled: true })).ok)
+  const selection = await store.recallSelected(point.id, point.updatedAt, context)
+  assert.ok(selection.ok)
+  assert.match(selection.value.text, /Organizar a amostra/)
+  assert.doesNotMatch(selection.value.text, /Cobre-55|Rubi-89/)
+  assert.deepEqual(await store.recall('Cobre-55 Rubi-89', context), { ok: true, value: '' })
+  const remove = { action: 'remove-archived-step' as const, id: point.id, updatedAt: point.updatedAt, archivedId: archived.id }
+  assert.deepEqual(await store.mutate(remove, foreign), { ok: false, code: 'missing' })
+  const removed = await store.mutate(remove, context)
+  assert.ok(removed.ok)
+  assert.equal(removed.value.schemaVersion, 4)
+  assert.equal(removed.value.entries[0]?.archivedSteps, undefined)
+  assert.equal(removed.value.entries[0]?.nextStep, advance.nextStep.trim())
+})
+
+test('keeps a completed step and every archived result when the project history reaches capacity', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-archived-limit-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  const context = { projectId: randomUUID() }
+  const at = '2026-11-29T09:00:00.000Z'
+  const history = Array.from({ length: 50 }, (_, index) => ({
+    id: randomUUID(), text: 'Etapa ' + index, completion: { at, result: 'Resultado ' + index },
+  }))
+  const id = randomUUID()
+  const document = JSON.stringify({ schemaVersion: 7, enabled: false, entries: [{
+    id, text: 'Ponto intacto.', projectResume: true, nextStep: 'Passo atual.', completion: { at }, updatedAt: at,
+    scope: { kind: 'project', projectId: context.projectId }, archivedSteps: history,
+  }] })
+  await writeFile(filePath, document)
+  assert.deepEqual(await store.mutate({ action: 'advance-project-step', id, updatedAt: at, nextStep: 'Outro passo' }, context),
+    { ok: false, code: 'limit' })
+  assert.equal(await readFile(filePath, 'utf8'), document)
+  const removed = await store.mutate({ action: 'remove-archived-step', id, updatedAt: at, archivedId: history[0]!.id }, context)
+  assert.ok(removed.ok)
+  const advanced = await store.mutate({
+    action: 'advance-project-step', id, updatedAt: removed.value.entries[0]!.updatedAt, nextStep: 'Outro passo',
+  }, context)
+  assert.ok(advanced.ok)
+  assert.deepEqual(advanced.value.entries[0]?.archivedSteps?.slice(0, -1), history.slice(1))
+  assert.equal(advanced.value.entries[0]?.archivedSteps?.at(-1)?.text, 'Passo atual.')
+})
+
 test('isolates project and conversation notes and preserves legacy data in the export snapshot', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lia-memory-scopes-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

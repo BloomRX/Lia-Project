@@ -123,6 +123,12 @@ do próximo passo. O roteiro revisa, cancela, salva o resultado, sai do
 projeto, reinicia o Stage e reabre o passo após confirmação. A última
 busca fica disponível. A conclusão não aciona o provedor.
 
+A chave `stepHistory` registra o avanço e a persistência de passos
+arquivados. O roteiro confirma cancelamento, gravação sem chamada ao
+modelo, preservação do rascunho e do histórico ao editar o passo atual.
+As respostas aos diálogos nativos de remoção são injetadas depois de
+verificar a consequência anunciada e o botão de cancelamento.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 
