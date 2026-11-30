@@ -90,6 +90,16 @@ function createFixture(externalTexture = false, expressive = false) {
   return Buffer.concat([header, json, binaryChunk, binary])
 }
 
+async function openAvatarPanel(page) {
+  const details = page.locator('#avatar')
+  await details.evaluate((panel) => {
+    panel.addEventListener('toggle', () => { panel.dataset.openedForGate = 'true' }, { once: true })
+  })
+  await details.locator('summary').click()
+  await page.waitForFunction(() => document.querySelector('#avatar')?.dataset.openedForGate === 'true'
+    && !document.querySelector('#avatar-picker').disabled && !document.querySelector('#avatar-file').disabled)
+}
+
 async function run() {
   assert.equal(process.platform, 'win32', 'Este gate usa o Electron para Windows.')
   const stage = fileURLToPath(new URL('../../stage/', import.meta.url))
@@ -141,8 +151,7 @@ async function run() {
     const rejectedOverlay = await chat.evaluate(() => window.liaStagePresence.open(new Uint8Array(20)))
     assert.equal(rejectedOverlay, false)
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1)
-    await chat.getByText('Avatar', { exact: true }).click()
-    await chat.waitForFunction(() => !document.querySelector('#avatar-picker').disabled)
+    await openAvatarPanel(chat)
     const picker = chat.getByLabel('Abrir avatar VRM')
     await picker.setInputFiles(invalid)
     await chat.getByText('Não foi possível abrir este avatar.', { exact: false }).waitFor()
@@ -287,6 +296,17 @@ async function run() {
       await chat.waitForFunction(async id => (await window.liaStageChat.history()).activeId === id, before)
       const protectedDraft = 'Texto ainda não guardado.'
       await draft.fill(protectedDraft)
+      await pending.evaluate((panel) => {
+        // A ação da Presença deve iniciar a leitura mesmo sem o evento DOM
+        // que é enfileirado quando o Stage volta à tela.
+        const intercept = (event) => {
+          if (panel.open) {
+            panel.removeEventListener('toggle', intercept, true)
+            event.stopImmediatePropagation()
+          }
+        }
+        panel.addEventListener('toggle', intercept, true)
+      })
       await app.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/index.html')).minimize()
       })
@@ -294,7 +314,19 @@ async function run() {
       await pending.locator('summary:focus').waitFor()
       assert.equal(await draft.inputValue(), protectedDraft)
       const resume = pending.getByRole('button', { name: 'Retomar Jardim de teste', exact: true })
-      await resume.waitFor()
+      try {
+        await resume.waitFor()
+      }
+      catch (error) {
+        const state = await pending.evaluate(async panel => ({
+          open: panel.open,
+          status: panel.querySelector('[role="status"]').textContent,
+          visibleOptions: panel.querySelectorAll('li').length,
+          availableOptions: (await window.liaStageMemory.pendingProjects())?.length,
+        })).catch(() => undefined)
+        console.error('Estado da lista após voltar da Presença', JSON.stringify(state))
+        throw error
+      }
       assert.equal(await action.getByText('Jardim de teste', { exact: false }).count(), 0)
       await chat.screenshot({ path: join(root, 'captures', 'projetos-abertos-pela-presenca.png') })
       chat.once('dialog', dialog => dialog.dismiss())
@@ -519,8 +551,7 @@ async function run() {
     app = await launch()
     const englishChat = await app.firstWindow()
     englishChat.setDefaultTimeout(10_000)
-    await englishChat.getByText('Avatar', { exact: true }).click()
-    await englishChat.waitForFunction(() => !document.querySelector('#avatar-picker').disabled && !document.querySelector('#avatar-file').disabled)
+    await openAvatarPanel(englishChat)
     await englishChat.getByLabel('Open VRM avatar').setInputFiles(fixture)
     await englishChat.getByText('Avatar loaded.', { exact: true }).waitFor()
     await englishChat.getByRole('button', { name: 'Show on desktop', exact: true }).click()
@@ -537,7 +568,7 @@ async function run() {
         sameConversation: true, draftPreserved: true, nativeFocusDisabledOnOverlay: true,
         alignmentFollowsAvatar: true, actionLoadFailureClosedBothWindows: true, input: 'trusted Chromium click and injected cursor position' },
       pendingProjects: { actionWindowOnly: true, noProjectDataInPresence: true, ignoredProgrammaticClick: true,
-        distinctHitAreas: true, emptyState: true, restoresStageAndFocusesList: true, noAutomaticSwitch: true,
+        distinctHitAreas: true, emptyState: true, restoresStageAndFocusesList: true, opensWithoutToggleEvent: true, noAutomaticSwitch: true,
         defersUntilDialogCloses: true, canceledSwitchPreservesDraft: true,
         opensChosenProject: true, zeroModelRequests: true, englishLabelsAfterRestart: true,
         input: 'trusted Chromium click and injected cursor position' } }
