@@ -361,6 +361,26 @@ requisições ao modelo. [Roteiro Windows](../../Tests/windows/README-completion
 Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-projetos-pendentes`.
 
+### Abrir a lista pela Presença
+
+Selecione **Projetos pendentes** abaixo do avatar. O Stage volta ao
+primeiro plano, abre a lista e foca seu título. Se houver um diálogo
+aberto, a lista recebe o foco ao fechar o diálogo. A conversa e o
+rascunho permanecem na sessão até a pessoa escolher um projeto.
+**Voltar à conversa** continua exibindo o Stage sem abrir a lista.
+
+A janela de Presença pede a abertura do painel por um canal sem
+argumentos. O Main verifica a janela, o frame e a área do botão. A
+lista e a escolha do projeto ficam no Stage, com a proteção de rascunho
+já usada pelo seletor de conversas.
+
+O gate de Presença no Electron Windows confirmou lista vazia, foco,
+decisão pendente preservada, recusa de troca, abertura do projeto
+escolhido e zero chamadas ao modelo durante a navegação. A faixa de
+ações foi conferida em pt-BR e en-US. [Roteiro Windows](../../Tests/windows/README-completion.md#voltar-à-conversa-pela-presença).
+As evidências ficam em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-projetos-pela-presenca`.
+
 ## Origem do contexto no chat
 
 **Contexto enviado à IA** aparece junto à resposta quando a requisição

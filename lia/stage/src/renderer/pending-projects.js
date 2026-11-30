@@ -68,4 +68,19 @@ export function bindPendingProjects(openProject) {
     if (panel.open)
       void refresh()
   })
+  function openFromPresence() {
+    const dialog = document.querySelector('dialog:modal')
+    if (dialog) {
+      dialog.addEventListener('close', openFromPresence, { once: true })
+      return
+    }
+    if (panel.open)
+      void refresh()
+    else
+      panel.open = true
+    heading.focus()
+  }
+
+  const unsubscribe = window.liaStageMemory.onPendingProjectsRequested(openFromPresence)
+  window.addEventListener('pagehide', unsubscribe, { once: true })
 }

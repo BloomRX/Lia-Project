@@ -104,10 +104,17 @@ async function run() {
       presence: { ...defaultPresence, paused: true, home: { x: 5, y: 5 } },
     })),
   ])
+  let requests = 0
   const server = createServer((request, response) => {
+    requests++
     request.resume()
     response.setHeader('content-type', 'application/json')
     response.end(JSON.stringify({ choices: [{ message: { content: 'Resposta para expressão.' } }] }))
+  })
+  const launch = () => _electron.launch({
+    executablePath: join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    args: [join(stage, 'out', 'main', 'index.js')],
+    env: { ...process.env, LIA_USER_DATA: root, LIA_STAGE_PROFILE_DIR: join(root, 'profile') },
   })
   let app
   try {
@@ -128,11 +135,7 @@ async function run() {
         credentialRef: { scope: 'local-chat', key: 'apiKey' },
       }],
     }))
-    app = await _electron.launch({
-      executablePath: join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
-      args: [join(stage, 'out', 'main', 'index.js')],
-      env: { ...process.env, LIA_USER_DATA: root, LIA_STAGE_PROFILE_DIR: join(root, 'profile') },
-    })
+    app = await launch()
     const chat = await app.firstWindow()
     chat.setDefaultTimeout(10_000)
     const rejectedOverlay = await chat.evaluate(() => window.liaStagePresence.open(new Uint8Array(20)))
@@ -198,6 +201,9 @@ async function run() {
     const action = app.windows().find(page => page.url().endsWith('/presence-action.html'))
     assert.ok(action)
     const returnButton = action.getByRole('button', { name: 'Voltar à conversa', exact: true })
+    const projectsButton = action.getByRole('button', { name: 'Projetos pendentes', exact: true })
+    const pending = chat.locator('#pending-projects')
+    const point = chat.locator('#resume-notes')
     const draft = chat.getByLabel('Mensagem', { exact: true })
     const before = await chat.evaluate(async () => (await window.liaStageChat.history()).activeId)
     await draft.fill('Rascunho preservado ao voltar pela Presença.')
@@ -207,14 +213,16 @@ async function run() {
       const avatarBounds = avatar.getBounds()
       return { x: action.x - avatarBounds.x, y: action.y - avatarBounds.y, width: action.width, height: action.height }
     })
-    const setupReturn = await app.evaluate(({ BrowserWindow, screen }, region) => {
+    const setupReturn = await app.evaluate(({ BrowserWindow, screen }) => {
       const windows = BrowserWindow.getAllWindows()
       const avatar = windows.find(window => window.webContents.getURL().endsWith('/presence.html'))
       const stage = windows.find(window => window.webContents.getURL().endsWith('/index.html'))
       const action = avatar.getChildWindows()[0]
       const originalCursor = screen.getCursorScreenPoint
-      const { x, y } = avatar.getBounds()
-      screen.getCursorScreenPoint = () => ({ x: x + Math.floor(region.x + region.width / 2), y: y + Math.floor(region.y + region.height / 2) })
+      screen.getCursorScreenPoint = () => {
+        const { x, y, width, height } = action.getBounds()
+        return { x: x + Math.floor(width / 2), y: y + Math.floor(height * (globalThis.presenceGateRow ?? .75)) }
+      }
       globalThis.finishReturnGate = () => { screen.getCursorScreenPoint = originalCursor }
       stage.minimize()
       return { minimized: stage.isMinimized(), avatarFocusable: avatar.isFocusable(), actionFocusable: action.isFocusable() }
@@ -223,7 +231,12 @@ async function run() {
     try {
       assert.equal(await chat.evaluate(() => window.liaStagePresence.returnToChat()), false)
       assert.equal(await overlay.evaluate(() => window.liaStagePresence.returnToChat()), false)
+      assert.equal(await chat.evaluate(() => window.liaStagePresence.openProjects()), false)
+      assert.equal(await overlay.evaluate(() => window.liaStagePresence.openProjects()), false)
+      assert.equal(await action.evaluate(() => window.liaStageMemory.pendingProjects()), undefined)
+      assert.equal(await action.evaluate(() => window.liaStagePresence.openProjects()), false)
       await returnButton.evaluate(element => element.click())
+      await projectsButton.evaluate(element => element.click())
       const remainedMinimized = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
         .find(window => window.webContents.getURL().endsWith('/index.html')).isMinimized())
       assert.equal(remainedMinimized, true)
@@ -241,9 +254,72 @@ async function run() {
       await Promise.all([restored.then(result => assert.equal(result, true)), returnButton.click()])
       assert.equal(await draft.inputValue(), 'Rascunho preservado ao voltar pela Presença.')
       assert.equal(await chat.evaluate(async () => (await window.liaStageChat.history()).activeId), before)
+      assert.equal(await pending.evaluate(element => element.open), false)
       assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 3)
       await mkdir(join(root, 'captures'))
       await action.screenshot({ path: join(root, 'captures', 'voltar-a-conversa.png') })
+
+      await app.evaluate(({ BrowserWindow }) => {
+        globalThis.presenceGateRow = .25
+        BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/index.html')).minimize()
+      })
+      assert.equal(await action.evaluate(() => window.liaStagePresence.returnToChat()), false)
+      await projectsButton.click()
+      await pending.getByText('Nenhum projeto com passo pendente.', { exact: true }).waitFor()
+      await pending.locator('summary:focus').waitFor()
+      assert.equal(await chat.evaluate(async () => (await window.liaStageChat.history()).activeId), before)
+      assert.equal(await draft.inputValue(), 'Rascunho preservado ao voltar pela Presença.')
+      await draft.fill('')
+      await pending.locator('summary').click()
+      await chat.getByText('Histórico da conversa', { exact: true }).click()
+      await chat.getByLabel('Nome do novo projeto').fill('Jardim de teste')
+      await chat.getByRole('button', { name: 'Criar projeto com conversa', exact: true }).click()
+      await point.locator('summary').click()
+      await point.getByRole('button', { name: 'Criar ponto de retomada', exact: true }).click()
+      await chat.getByLabel('Texto da nota', { exact: true }).fill('Caderno sintético de cultivo.')
+      await chat.getByLabel('Próximo passo', { exact: true }).fill('Regar as mudas.')
+      await chat.getByRole('button', { name: 'Guardar ponto de retomada', exact: true }).click()
+      await point.getByText('Regar as mudas.', { exact: true }).waitFor()
+      const conversation = chat.getByLabel('Conversa ativa', { exact: true })
+      const projectConversation = await conversation.inputValue()
+      assert.notEqual(projectConversation, before)
+      await conversation.selectOption(before)
+      await chat.waitForFunction(async id => (await window.liaStageChat.history()).activeId === id, before)
+      const protectedDraft = 'Texto ainda não guardado.'
+      await draft.fill(protectedDraft)
+      await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/index.html')).minimize()
+      })
+      await projectsButton.click()
+      await pending.locator('summary:focus').waitFor()
+      assert.equal(await draft.inputValue(), protectedDraft)
+      const resume = pending.getByRole('button', { name: 'Retomar Jardim de teste', exact: true })
+      await resume.waitFor()
+      assert.equal(await action.getByText('Jardim de teste', { exact: false }).count(), 0)
+      await chat.screenshot({ path: join(root, 'captures', 'projetos-abertos-pela-presenca.png') })
+      chat.once('dialog', dialog => dialog.dismiss())
+      await resume.click()
+      await resume.and(chat.locator(':focus')).waitFor()
+      assert.equal(await draft.inputValue(), protectedDraft)
+      assert.equal(await conversation.inputValue(), before)
+      await chat.getByRole('button', { name: 'Guardar rascunho', exact: true }).click()
+      await chat.getByText('Rascunho guardado neste dispositivo.', { exact: true }).waitFor()
+      await resume.click()
+      await point.locator('summary:focus').waitFor()
+      await point.getByText('Regar as mudas.', { exact: true }).waitFor()
+      assert.equal(await conversation.inputValue(), projectConversation)
+      await point.getByRole('button', { name: 'Concluir próximo passo', exact: true }).click()
+      const completion = chat.getByRole('dialog', { name: 'Concluir próximo passo', exact: true })
+      const outcome = completion.getByRole('textbox')
+      await outcome.fill('Minuta da conclusão.')
+      await projectsButton.click()
+      assert.equal(await outcome.inputValue(), 'Minuta da conclusão.')
+      assert.equal(await pending.evaluate(element => element.open), false)
+      await completion.getByRole('button', { name: 'Cancelar', exact: true }).click()
+      await pending.locator('summary:focus').waitFor()
+      await pending.getByRole('button', { name: 'Ver passo de Jardim de teste · projeto atual', exact: true }).waitFor()
+      await pending.locator('summary').click()
+      assert.equal(requests, 0)
     }
     finally {
       await app.evaluate(() => globalThis.finishReturnGate())
@@ -436,10 +512,35 @@ async function run() {
     await chat.getByText('Lia: Resposta para expressão.', { exact: true }).waitFor()
     await waitForFrame(frame => reaction.equals(frame), 'A resposta do Stage não projetou a expressão no VRM.')
     await Promise.all([reopened.waitForEvent('close', { timeout: 10_000 }), reopenedAction.waitForEvent('close', { timeout: 10_000 }), chat.close()])
+    await app.close()
+    const configFile = join(root, 'lia-product.json')
+    const config = JSON.parse(await readFile(configFile, 'utf8'))
+    await writeFile(configFile, JSON.stringify({ ...config, preferences: { ...config.preferences, language: 'en-US' } }))
+    app = await launch()
+    const englishChat = await app.firstWindow()
+    englishChat.setDefaultTimeout(10_000)
+    await englishChat.getByText('Avatar', { exact: true }).click()
+    await englishChat.waitForFunction(() => !document.querySelector('#avatar-picker').disabled && !document.querySelector('#avatar-file').disabled)
+    await englishChat.getByLabel('Open VRM avatar').setInputFiles(fixture)
+    await englishChat.getByText('Avatar loaded.', { exact: true }).waitFor()
+    await englishChat.getByRole('button', { name: 'Show on desktop', exact: true }).click()
+    await englishChat.getByText('Avatar shown on your desktop.', { exact: true }).waitFor()
+    const englishAction = app.windows().find(page => page.url().endsWith('/presence-action.html'))
+    assert.ok(englishAction)
+    assert.equal(await englishAction.title(), 'Presence actions')
+    await englishAction.getByRole('button', { name: 'Pending projects', exact: true }).waitFor()
+    await englishAction.getByRole('button', { name: 'Return to conversation', exact: true }).waitFor()
+    await englishAction.screenshot({ path: join(root, 'captures', 'presenca-en-US.png') })
+    await englishChat.close()
     const report = { syntheticVrm: true, expressionProjection: 'typed fixture phase and synthetic chat reply changed pixels; neutral restored', packagedAvatarOpened: true, live2dLimitationVisible: true, incompleteLive2dRejected: true, personaUnchanged: true, animatedFramesDiffer: true, invalidOverlayRejected: true, externalTextureRejected: true, moved, pinned: true, home: true, syntheticHover: hover, stageFullscreen, rendererMetrics: fullscreenResult.rendererMetrics, fullscreenPreferencePersisted: true, connectedDisplays: displays.displays.length, secondDisplayPlacement: secondDisplay ? 'PASS' : 'NOT RUN', syntheticDisplayRecovery: displayRecovery, hidden: true, closedWithChat: true,
       returnToChat: { actionWindowOnly: true, ignoredProgrammaticClick: true, restoredMinimizedWindow: true,
         sameConversation: true, draftPreserved: true, nativeFocusDisabledOnOverlay: true,
-        alignmentFollowsAvatar: true, actionLoadFailureClosedBothWindows: true, input: 'trusted Chromium click and injected cursor position' } }
+        alignmentFollowsAvatar: true, actionLoadFailureClosedBothWindows: true, input: 'trusted Chromium click and injected cursor position' },
+      pendingProjects: { actionWindowOnly: true, noProjectDataInPresence: true, ignoredProgrammaticClick: true,
+        distinctHitAreas: true, emptyState: true, restoresStageAndFocusesList: true, noAutomaticSwitch: true,
+        defersUntilDialogCloses: true, canceledSwitchPreservesDraft: true,
+        opensChosenProject: true, zeroModelRequests: true, englishLabelsAfterRestart: true,
+        input: 'trusted Chromium click and injected cursor position' } }
     await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
     console.log(JSON.stringify(report))
   }

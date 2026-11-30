@@ -51,6 +51,14 @@ sintética ao carregar o botão. O ensaio Win32 adicional usa um perfil
 descartável, verifica a região nativa e clica somente na janela de teste.
 Consulte `returnToChat` no relatório do gate.
 
+O mesmo gate verifica **Projetos pendentes** em `pendingProjects`. Abra
+a Presença, minimize o Stage e acione o botão. O Stage deve abrir e
+focar a lista, preservando a conversa. Ao selecionar outro projeto e
+recusar a troca, confira o rascunho e o foco no botão escolhido. Uma
+confirmação já aberta deve permanecer até a pessoa fechá-la. O gate
+verifica a recusa de IPC de outras janelas e da região do outro botão,
+zero requisições ao modelo e os rótulos após reiniciar em inglês.
+
 ### Voz pelo teclado
 
 Execute `node lia/desktop/scripts/check-native-stt-consent.mjs --local`

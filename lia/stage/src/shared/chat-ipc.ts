@@ -41,6 +41,7 @@ export const stageProjectCancelSearch = 'lia:stage:project:cancel-search'
 export const stageProjectSuggestQuery = 'lia:stage:project:suggest-query'
 export const stageProjectCancelQuery = 'lia:stage:project:cancel-query'
 export const stagePendingProjects = 'lia:stage:project:pending'
+export const stagePendingProjectsRequested = 'lia:stage:project:pending-requested'
 export interface StagePendingProject {
   name: string
   ordinal?: number
@@ -83,6 +84,7 @@ export const stagePresenceClose = 'lia:stage:presence:close'
 export const stagePresenceClosed = 'lia:stage:presence:closed'
 export const stagePresenceRead = 'lia:stage:presence:read'
 export const stagePresenceReturnToChat = 'lia:stage:presence:return-to-chat'
+export const stagePresenceOpenProjects = 'lia:stage:presence:open-projects'
 export const stagePresenceVisibility = 'lia:stage:presence:visibility'
 export const stagePresenceRendered = 'lia:stage:presence:rendered'
 export const stageLanguageGet = 'lia:stage:language:get'
