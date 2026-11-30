@@ -751,6 +751,105 @@ try {
   await pending().getByText('Projects with pending steps', { exact: true }).click()
   await pending().getByText('No projects with pending steps.', { exact: true }).waitFor()
   assert.equal(requests.length, 4)
+
+  // Keep the completed step pending for navigation while the reviewed plan has more work.
+  const plannedSteps = ['Preparar Cacto-31.', 'Revisar Jasmim-42.', 'Publicar Acácia-53.']
+  await page.getByLabel('Message', { exact: true }).fill('')
+  await page.getByText('Conversation history', { exact: true }).click()
+  await page.getByLabel('New project name', { exact: true }).fill('Horta de QA')
+  await page.getByRole('button', { name: 'Create project with conversation', exact: true }).click()
+  await pointPanel().getByText('Notes to pick up where you left off', { exact: true }).waitFor()
+  const plannedConversation = await page.getByLabel('Active conversation', { exact: true }).inputValue()
+  assert.notEqual(plannedConversation, first)
+  await pointPanel().locator('summary').click()
+  await pointPanel().getByRole('button', { name: 'Create project checkpoint', exact: true }).click()
+  await page.getByLabel('Note text', { exact: true }).fill('Produzir o roteiro de cultivo.')
+  const savePlan = page.getByRole('button', { name: 'Save project checkpoint', exact: true })
+  const editPlan = page.getByLabel('Steps in planned order', { exact: true })
+  await page.getByText('Upcoming steps', { exact: true }).click()
+  await editPlan.fill(plannedSteps.slice(1).join('\n'))
+  await savePlan.click()
+  await page.getByText('Enter the next step before adding upcoming steps.', { exact: true }).waitFor()
+  await page.getByLabel('Next step', { exact: true }).fill(plannedSteps[0])
+  const tooManySteps = [...Array.from({ length: 5 }, () => 'X'.repeat(500)), 'Sexto passo.'].join('\n')
+  await editPlan.fill(tooManySteps)
+  assert.equal(await editPlan.inputValue(), tooManySteps)
+  await savePlan.click()
+  await page.getByText('Use up to five lines with 500 characters per step.', { exact: true }).waitFor()
+  await editPlan.fill(plannedSteps.slice(1).join('\n'))
+  assert.equal(await editPlan.evaluate((input) => {
+    const label = input.labels[0].getBoundingClientRect()
+    const field = input.getBoundingClientRect()
+    return label.bottom < field.top && Math.abs(label.left - field.left) <= 1
+  }), true)
+  await page.locator('#note-review').evaluate(element => { element.scrollTop = 0 })
+  assert.equal(await savePlan.evaluate((button) => {
+    const dialog = button.closest('dialog').getBoundingClientRect()
+    return window.innerHeight < 576 || button.getBoundingClientRect().bottom < dialog.bottom
+  }), true)
+  await page.screenshot({ path: join(root, 'captures', 'editar-plano-en-US.png') })
+  await savePlan.click()
+  const upcoming = locale => pointPanel().getByRole('list', { name: locale === 'en-US' ? 'Upcoming steps' : 'Passos seguintes', exact: true })
+  await upcoming('en-US').waitFor()
+  assert.deepEqual(await upcoming('en-US').locator('li').allTextContents(), plannedSteps.slice(1))
+  const completeInEnglish = page.getByRole('dialog', { name: 'Complete next step', exact: true })
+  await pointPanel().getByRole('button', { name: 'Complete next step', exact: true }).click()
+  await completeInEnglish.getByLabel('Outcome (optional)', { exact: true }).fill('Cacto preparado.')
+  await completeInEnglish.getByRole('button', { name: 'Mark as completed', exact: true }).click()
+  await pointPanel().getByText('Step completed', { exact: true }).waitFor()
+  assert.deepEqual(await upcoming('en-US').locator('li').allTextContents(), plannedSteps.slice(1))
+  assert.deepEqual(await page.evaluate(() => window.liaStageMemory.pendingProjects()), [
+    { name: 'Horta de QA', conversationId: plannedConversation, current: true },
+  ])
+  assert.equal(requests.length, 4)
+  await app.close()
+  await writeFile(configFile, JSON.stringify({ ...config, preferences: { language: 'pt-BR' } }))
+  app = await launch()
+  page = await app.firstWindow()
+  page.setDefaultTimeout(10_000)
+  await pending().locator('summary').click()
+  await pending().getByRole('button', { name: 'Ver passo de Horta de QA · projeto atual', exact: true }).click()
+  await pointPanel().locator('summary:focus').waitFor()
+  await pointPanel().getByText(plannedSteps[0], { exact: true }).waitFor()
+  await pointPanel().getByText('Cacto preparado.', { exact: false }).waitFor()
+  assert.deepEqual(await upcoming('pt-BR').locator('li').allTextContents(), plannedSteps.slice(1))
+  await pointPanel().evaluate(element => element.scrollIntoView({ block: 'start' }))
+  await page.screenshot({ path: join(root, 'captures', 'plano-retomado-pt-BR.png') })
+  const advancePlanned = () => pointPanel().getByRole('button', { name: 'Avançar para o passo planejado', exact: true })
+  const plannedDialog = () => page.getByRole('dialog', { name: 'Avançar para o passo planejado', exact: true })
+  const currentStep = () => pointPanel().locator('#project-resume-entry > li > .project-next-step')
+  const protectedPlanDraft = 'Rascunho preservado durante o avanço.'
+  await composer().fill(protectedPlanDraft)
+  const beforePlanAdvance = await readFile(memoryFile, 'utf8')
+  await advancePlanned().click()
+  await plannedDialog().getByText(plannedSteps[1], { exact: true }).waitFor()
+  assert.equal(await plannedDialog().getByRole('textbox').count(), 0)
+  await plannedDialog().getByRole('button', { name: 'Cancelar', exact: true }).press('Escape')
+  await advancePlanned().and(page.locator(':focus')).waitFor()
+  assert.equal(await readFile(memoryFile, 'utf8'), beforePlanAdvance)
+  await advancePlanned().click()
+  await plannedDialog().getByRole('button', { name: 'Avançar', exact: true }).click()
+  await pointPanel().locator('summary:focus').waitFor()
+  assert.deepEqual(await upcoming('pt-BR').locator('li').allTextContents(), plannedSteps.slice(2))
+  assert.equal(await composer().inputValue(), protectedPlanDraft)
+  const archive = pointPanel().locator('.project-archived-steps')
+  await archive.locator('summary').click()
+  await archive.getByText('Cacto preparado.', { exact: false }).waitFor()
+  for (const index of [1, 2]) {
+    await completeButton().click()
+    await completeDialog().getByRole('button', { name: 'Marcar como concluído', exact: true }).click()
+    await currentStep().getByText('Passo concluído', { exact: true }).waitFor()
+    if (index < plannedSteps.length - 1) {
+      await advancePlanned().click()
+      await plannedDialog().getByText(plannedSteps[index + 1], { exact: true }).waitFor()
+      await plannedDialog().getByRole('button', { name: 'Avançar', exact: true }).click()
+      await pointPanel().locator('summary:focus').waitFor()
+    }
+  }
+  assert.equal(await upcoming('pt-BR').count(), 0)
+  await pending().locator('summary').click()
+  await pending().getByText('Nenhum projeto com passo pendente.', { exact: true }).waitFor()
+  assert.equal(requests.length, 4)
   const report = { electronWindows: true, folderDialog: 'injected result', noProjectDenied: true, readOnly: true,
     provenance: true, untrustedText: true, isolatedProjects: true, reopened: true, editedSource: true,
     missingSource: true, revoked: true, contextualSuggestion: { accepted: true, cancelled: true, edited: true,
@@ -775,7 +874,10 @@ try {
       singleEntryCheckpointAndGlobalDeletionDisclosed: true, directRendererRequestDeniedWithoutApproval: true },
     pendingProjects: { namesOnly: true, currentAndOtherProject: true, lastOpenedConversation: true, usableWithMemoryDisabled: true,
       declinedSwitchPreservedDraft: true, savedDraftSurvivedRoundTrip: true, hidesCompletedProjects: true, focusRestored: true,
-      distinctDuplicateName: true, emptyAfterRestart: true, locales: ['pt-BR', 'en-US'] } }
+      distinctDuplicateName: true, emptyAfterRestart: true, locales: ['pt-BR', 'en-US'] },
+    projectPlan: { limitsAndRequiredCurrentStep: true, staysPendingUntilLastStep: true, restoredAfterRestart: true,
+      noAdvanceOnCompletion: true, explicitAdvanceInOrder: true, cancellationPreservesStorage: true, archivePreserved: true,
+      draftAndFocusPreserved: true, noModelCalls: true, locales: ['en-US', 'pt-BR'] } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }

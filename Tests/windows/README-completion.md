@@ -142,6 +142,13 @@ Em `pendingProjects`, o mesmo roteiro verifica projeção da lista,
 rascunho, volta à conversa com rascunho guardado e exclusão de projetos
 concluídos da lista. A reabertura verifica o estado vazio em en-US.
 
+Em `projectPlan`, crie um ponto com um passo atual e dois seguintes.
+Recuse uma lista acima do limite, conclua o primeiro passo e reabra o
+Stage. Confirme o avanço na ordem e confira o resultado arquivado. O
+gate valida o cancelamento sem escrita, o rascunho e o foco, a troca
+de idioma, a ausência de requisições ao modelo e a lista vazia após a
+última conclusão.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

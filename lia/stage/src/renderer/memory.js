@@ -1,3 +1,5 @@
+import { LIA_MEMORY_LIMITS } from '../../../core/src/memory/contracts.ts'
+
 import { openProjectStepSearch, reconcileProjectStepSearch, setMarkdownContext } from './markdown-notes.js'
 import { t } from './locale.js'
 import { openProjectSuggestion } from './project-suggestion.js'
@@ -35,6 +37,8 @@ const reviewHelp = document.querySelector('#note-review-help')
 const reviewNote = document.querySelector('#note-review-text')
 const reviewNextStep = document.querySelector('#note-review-next-step')
 const reviewNextStepFields = document.querySelector('#note-review-next-step-fields')
+const reviewPlan = document.querySelector('#note-review-plan')
+const reviewUpcomingSteps = document.querySelector('#note-review-upcoming-steps')
 const reviewLimit = document.querySelector('#note-review-limit')
 const reviewOriginal = document.querySelector('#note-review-original')
 const reviewOriginalLabel = reviewOriginal.querySelector('summary')
@@ -54,20 +58,23 @@ const editProjectResume = document.querySelector('#project-resume-edit')
 const reviewMemoryUse = document.querySelector('#resume-notes-enable')
 let noteReview
 
-function openNoteReview({ opener, source, text, projectResume = false, revision, nextStep, completed }) {
+function openNoteReview({ opener, source, text, projectResume = false, revision, nextStep, completed, upcomingSteps = [] }) {
   if (review.open || !conversationId)
     return
   noteReview = { conversationId, opener, projectResume, revision, completed }
   reviewTitle.textContent = t(projectResume ? 'Ponto de retomada do projeto' : 'Criar nota da conversa')
   reviewHelp.textContent = t(projectResume
-    ? (completed ? 'Para substituir o passo concluído, use Avançar para novo passo no ponto de retomada.'
-        : 'Registre onde você parou. Deixe o próximo passo em branco para removê-lo.')
+    ? (completed ? 'Para trocar o passo concluído, use a ação de avanço no ponto de retomada.'
+        : 'Registre onde você parou. O próximo passo é opcional se não houver outros passos.')
     : 'Revise o texto e escolha onde a nota pode ser usada. Ela fica neste perfil.')
   reviewSave.textContent = t(projectResume ? 'Guardar ponto de retomada' : 'Salvar nota')
+  reviewNote.rows = projectResume ? 2 : 4
   reviewNote.value = text
   reviewNextStepFields.hidden = !projectResume
   reviewNextStep.value = nextStep ?? ''
   reviewNextStep.readOnly = Boolean(completed)
+  reviewPlan.open = upcomingSteps.length > 0
+  reviewUpcomingSteps.value = upcomingSteps.join('\n')
   reviewOriginal.hidden = !source
   reviewOriginalLabel.textContent = t(projectResume ? 'Ver último pedido salvo' : 'Ver mensagem de origem')
   reviewOriginal.open = false
@@ -100,7 +107,7 @@ async function reviewProjectResume(opener) {
       : undefined
     const revision = point ? { id: point.id, updatedAt: point.updatedAt } : undefined
     openNoteReview({ opener, projectResume: true, revision, text: point?.text ?? '', source: origin, nextStep: point?.nextStep,
-      completed: Boolean(point?.completion) })
+      completed: Boolean(point?.completion), upcomingSteps: point?.upcomingSteps })
   }
   finally {
     editProjectResume.disabled = false
@@ -120,11 +127,16 @@ review.addEventListener('close', () => {
   noteReview = undefined
   reviewNote.value = ''
   reviewNextStep.value = ''
+  reviewUpcomingSteps.value = ''
   reviewSource.textContent = ''
   if (opener?.isConnected && !opener.disabled)
     opener.focus()
   else
     message.focus()
+})
+reviewForm.addEventListener('input', () => {
+  if (!reviewSave.disabled)
+    reviewStatus.textContent = ''
 })
 
 reviewForm.addEventListener('submit', async (event) => {
@@ -143,8 +155,21 @@ reviewForm.addEventListener('submit', async (event) => {
     return
   }
   const { projectResume, revision, completed } = noteReview
+  const nextStep = reviewNextStep.value.trim()
+  const upcomingSteps = reviewUpcomingSteps.value.split('\n').map(step => step.trim()).filter(Boolean)
+  if (projectResume && (upcomingSteps.length > LIA_MEMORY_LIMITS.upcomingSteps || upcomingSteps.some(step => step.length > LIA_MEMORY_LIMITS.text))) {
+    reviewStatus.textContent = t('Use até cinco linhas com 500 caracteres por passo.')
+    reviewPlan.open = true
+    reviewUpcomingSteps.focus()
+    return
+  }
+  if (projectResume && upcomingSteps.length && !nextStep) {
+    reviewStatus.textContent = t('Escreva o próximo passo antes dos passos seguintes.')
+    reviewNextStep.focus()
+    return
+  }
   const request = projectResume
-    ? { action: 'save-project-resume', text, revision, ...(completed ? {} : { nextStep: reviewNextStep.value.trim() || null }) }
+    ? { action: 'save-project-resume', text, revision, upcomingSteps, ...(completed ? {} : { nextStep: nextStep || null }) }
     : { action: 'save', text }
   const kind = projectResume ? undefined : reviewScope.value
   reviewSave.disabled = true
@@ -152,6 +177,7 @@ reviewForm.addEventListener('submit', async (event) => {
   reviewScope.disabled = true
   reviewNote.readOnly = true
   reviewNextStep.readOnly = true
+  reviewUpcomingSteps.readOnly = true
   reviewStatus.textContent = t('Aguarde…')
   const saved = await run(() => memory.mutate(request, kind, expected))
   reviewSave.disabled = false
@@ -159,6 +185,7 @@ reviewForm.addEventListener('submit', async (event) => {
   reviewScope.disabled = false
   reviewNote.readOnly = false
   reviewNextStep.readOnly = Boolean(completed)
+  reviewUpcomingSteps.readOnly = false
   if (saved) {
     review.close()
     chatStatus.textContent = t(projectResume ? 'Ponto de retomada guardado.' : 'Nota salva.')
@@ -376,6 +403,18 @@ function renderResume(state) {
     item.append(text, label)
     if (entry.projectResume) {
       appendNextStep(item, entry)
+      if (entry.upcomingSteps?.length) {
+        const heading = document.createElement('p')
+        heading.textContent = t('Passos seguintes')
+        const next = document.createElement('ol')
+        next.setAttribute('aria-label', heading.textContent)
+        for (const step of entry.upcomingSteps) {
+          const row = document.createElement('li')
+          row.textContent = step
+          next.append(row)
+        }
+        item.append(heading, next)
+      }
       const actions = document.createElement('div')
       actions.id = 'project-resume-buttons'
       const suggest = document.createElement('button')
@@ -437,16 +476,18 @@ function renderResume(state) {
         actions.append(completion)
       }
       if (entry.completion) {
+        const planned = Boolean(entry.upcomingSteps?.length)
         const advance = document.createElement('button')
         advance.type = 'button'
-        advance.textContent = t('Avançar para novo passo')
+        advance.textContent = t(planned ? 'Avançar para o passo planejado' : 'Avançar para novo passo')
         advance.addEventListener('click', (event) => {
           if (!event.isTrusted || !conversationId)
             return
           const expected = conversationId
           const save = async (nextStep) => {
             const { id, updatedAt } = entry
-            const request = { action: 'advance-project-step', id, updatedAt, nextStep }
+            const request = planned ? { action: 'advance-planned-step', id, updatedAt }
+              : { action: 'advance-project-step', id, updatedAt, nextStep }
             let failure
             const saved = await run(async () => {
               const response = await memory.mutate(request, undefined, expected)
@@ -458,7 +499,7 @@ function renderResume(state) {
               chatStatus.textContent = t('Novo passo guardado. O anterior ficou no histórico.')
             return failure === 'limit' ? 'limit' : saved
           }
-          reviewStepCompletion(entry, advance, save, resumeHeading, true)
+          reviewStepCompletion(entry, advance, save, resumeHeading, planned ? 'planned' : 'advance')
         })
         actions.append(advance)
       }

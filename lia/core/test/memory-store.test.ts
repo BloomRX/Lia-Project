@@ -399,6 +399,100 @@ test('keeps a completed step and every archived result when the project history 
   assert.equal(advanced.value.entries[0]?.archivedSteps?.at(-1)?.text, 'Passo atual.')
 })
 
+test('resumes an approved sequence in order, archiving only the completed step on explicit advance', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-planned-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  const context = { projectId: randomUUID(), conversationId: randomUUID() }
+  const other = { projectId: randomUUID(), conversationId: randomUUID() }
+  const plan = { action: 'save-project-resume' as const, text: 'Organizar o roteiro.', nextStep: 'Escrever a introdução.',
+    upcomingSteps: [' Revisar Mirra-60. ', 'Publicar Esmeralda-71.'] }
+  const created = await store.mutate(plan, context)
+  assert.ok(created.ok)
+  const first = created.value.entries[0]!
+  assert.equal(created.value.schemaVersion, 8)
+  assert.equal(first.nextStep, plan.nextStep)
+  assert.deepEqual(first.upcomingSteps, ['Revisar Mirra-60.', 'Publicar Esmeralda-71.'])
+  const advance = { action: 'advance-planned-step' as const, id: first.id, updatedAt: first.updatedAt }
+  assert.deepEqual(await store.mutate(advance, context), { ok: false, code: 'missing' })
+  const search = { at: new Date().toISOString(), query: 'introdução', hits: 1, limited: false }
+  assert.ok((await store.recordProjectSearch(advance, search, context, new AbortController().signal)).ok)
+  const completed = await store.mutate({ ...advance, action: 'complete-project-step', result: 'Introdução pronta.' }, context)
+  assert.ok(completed.ok)
+  const finished = completed.value.entries[0]!
+  assert.equal(finished.nextStep, first.nextStep)
+  assert.deepEqual(finished.upcomingSteps, first.upcomingSteps)
+
+  const reopened = createLiaMemoryStore({ filePath })
+  const snapshot = await reopened.get(context)
+  assert.ok(snapshot.ok)
+  assert.deepEqual(snapshot.value.entries, [finished])
+  const foreign = await reopened.get(other)
+  assert.ok(foreign.ok)
+  assert.deepEqual(foreign.value.entries, [])
+  const pending = { ...advance, updatedAt: finished.updatedAt }
+  assert.deepEqual(await reopened.mutate(pending, other), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.mutate(advance, context), { ok: false, code: 'missing' })
+  assert.deepEqual(await reopened.mutate({ ...pending, action: 'advance-project-step', nextStep: 'Pular a revisão.' }, context),
+    { ok: false, code: 'missing' })
+  assert.ok((await reopened.mutate({ action: 'enable', enabled: true })).ok)
+  const selected = await reopened.recallSelected(finished.id, finished.updatedAt, context)
+  assert.ok(selected.ok)
+  assert.match(selected.value.text, /Escrever a introdução/)
+  assert.doesNotMatch(selected.value.text, /Mirra-60|Esmeralda-71/)
+  assert.deepEqual(await reopened.recall('Mirra-60 Esmeralda-71', context), { ok: true, value: '' })
+  const writes = await Promise.all([store.mutate(pending, context), reopened.mutate(pending, context)])
+  assert.equal(writes.filter(result => result.ok).length, 1)
+  const active = writes.find(result => result.ok)
+  assert.ok(active?.ok)
+  const second = active.value.entries[0]!
+  assert.equal(second.nextStep, 'Revisar Mirra-60.')
+  assert.deepEqual(second.upcomingSteps, ['Publicar Esmeralda-71.'])
+  assert.equal(second.completion, undefined)
+  assert.equal(second.lastSearch, undefined)
+  assert.equal(second.archivedSteps?.[0]?.text, first.nextStep)
+  assert.deepEqual(second.archivedSteps?.[0]?.completion, finished.completion)
+  assert.deepEqual(second.archivedSteps?.[0]?.lastSearch, search)
+  const secondCompleted = await reopened.mutate({ action: 'complete-project-step', id: second.id, updatedAt: second.updatedAt }, context)
+  assert.ok(secondCompleted.ok)
+  const last = await reopened.mutate({ ...pending, updatedAt: secondCompleted.value.entries[0]!.updatedAt }, context)
+  assert.ok(last.ok)
+  assert.equal(last.value.schemaVersion, 7)
+  assert.equal(last.value.entries[0]?.nextStep, 'Publicar Esmeralda-71.')
+  assert.equal(last.value.entries[0]?.upcomingSteps, undefined)
+  assert.deepEqual(last.value.entries[0]?.archivedSteps?.map(step => step.text), [first.nextStep, second.nextStep])
+})
+
+test('rejects unbounded or detached upcoming steps without changing the stored plan', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-plan-invalid-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'memory.json')
+  const store = createLiaMemoryStore({ filePath })
+  const context = { projectId: randomUUID() }
+  const draft = { action: 'save-project-resume' as const, text: 'Plano revisado.', upcomingSteps: ['Segundo passo.'] }
+  assert.deepEqual(await store.mutate(draft, context), { ok: false, code: 'invalid' })
+  const initial = await store.mutate({ ...draft, nextStep: 'Primeiro passo.' }, context)
+  assert.ok(initial.ok)
+  const point = initial.value.entries[0]!
+  const revision = { id: point.id, updatedAt: point.updatedAt }
+  const before = await readFile(filePath, 'utf8')
+  for (const upcomingSteps of [[''], ['A\nB'], ['x'.repeat(501)], Array.from({ length: 6 }, () => 'passo')]) {
+    assert.deepEqual(await store.mutate({ ...draft, revision, upcomingSteps }, context), { ok: false, code: 'invalid' })
+  }
+  assert.deepEqual(await store.mutate({ ...draft, revision, nextStep: null }, context), { ok: false, code: 'invalid' })
+  assert.equal(await readFile(filePath, 'utf8'), before)
+  const revised = await store.mutate({ action: 'save-project-resume', text: 'Novo ponto.', revision }, context)
+  assert.ok(revised.ok)
+  assert.deepEqual(revised.value.entries[0]?.upcomingSteps, draft.upcomingSteps)
+  assert.deepEqual(await store.mutate({ ...draft, revision, upcomingSteps: [] }, context), { ok: false, code: 'missing' })
+  const removed = await store.mutate({ ...draft, revision: { id: point.id, updatedAt: revised.value.entries[0]!.updatedAt },
+    upcomingSteps: [], nextStep: null }, context)
+  assert.ok(removed.ok)
+  assert.equal(removed.value.schemaVersion, 3)
+  assert.equal(removed.value.entries[0]?.upcomingSteps, undefined)
+})
+
 test('isolates project and conversation notes and preserves legacy data in the export snapshot', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lia-memory-scopes-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

@@ -7,10 +7,12 @@ export function bindPendingProjects(openProject) {
   const status = panel.querySelector('#pending-projects-status')
   let revision = 0
   let switching = false
+  let requestedOpen = panel.open
 
   async function refresh() {
     const observed = ++revision
-    if (!panel.open) {
+    requestedOpen = panel.open
+    if (!requestedOpen) {
       list.replaceChildren()
       status.textContent = ''
       return
@@ -19,8 +21,12 @@ export function bindPendingProjects(openProject) {
       button.setAttribute('aria-disabled', 'true')
     status.textContent = t('Aguarde…')
     const projects = await window.liaStageMemory.pendingProjects().catch(() => undefined)
-    if (observed !== revision || !panel.open)
+    if (observed !== revision)
       return
+    if (!panel.open) {
+      void refresh()
+      return
+    }
     const previousFocus = document.activeElement?.dataset.pendingConversation
     list.replaceChildren()
     status.textContent = t(!projects ? 'Não foi possível carregar os projetos. Feche e abra a lista para tentar novamente.'
@@ -63,7 +69,10 @@ export function bindPendingProjects(openProject) {
       heading.focus()
   }
 
-  panel.addEventListener('toggle', () => void refresh())
+  panel.addEventListener('toggle', () => {
+    if (panel.open !== requestedOpen)
+      void refresh()
+  })
   document.querySelector('#resume-notes').addEventListener('lia:memory-updated', () => {
     if (panel.open)
       void refresh()
@@ -74,10 +83,8 @@ export function bindPendingProjects(openProject) {
       dialog.addEventListener('close', openFromPresence, { once: true })
       return
     }
-    if (panel.open)
-      void refresh()
-    else
-      panel.open = true
+    panel.open = true
+    void refresh()
     heading.focus()
   }
 
