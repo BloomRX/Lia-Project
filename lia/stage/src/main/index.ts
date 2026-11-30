@@ -1,6 +1,6 @@
 import type { LiaRuntimeService } from '../../../core/src/runtime/index.ts'
 import type { LiaMemoryContext, LiaMemoryMutation, LiaMemoryScope } from '../../../core/src/memory/contracts.ts'
-import type { StageMemorySelection } from '../shared/chat-ipc.ts'
+import type { StageMemorySelection, StagePendingProject } from '../shared/chat-ipc.ts'
 
 import { mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -26,7 +26,7 @@ import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat } from '../shared/chat-ipc.ts'
-import { stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
+import { stagePendingProjects, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
 import { stageExpressionGet, stageExpressionSet, stageHubCatalogGet, stageHubSkillAudit, stageHubSkillCancel, stageHubSkillDiscard, stageHubSkillResume, stageHubSkillRun, stageHubSkillStart, stageHubSkillStatus, stageImageAudit, stageImageCopy, stageImageCopyCancel, stageImageInspect, stageMemoryExport } from '../shared/chat-ipc.ts'
 import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel, stageHubContextRead, stageVoiceAutoPlay } from '../shared/chat-ipc.ts'
 import { isExpressionPhase } from '../shared/expression-phase.ts'
@@ -570,6 +570,32 @@ async function main(): Promise<void> {
     if (latest?.conversationId !== context?.conversationId || latest?.projectId !== context?.projectId)
       return { ok: false, code: 'unavailable' }
     return authorized(event) ? result : { ok: false, code: 'invalid' }
+  })
+  ipcMain.handle(stagePendingProjects, async (event, ...args: unknown[]): Promise<StagePendingProject[] | undefined> => {
+    if (args.length || closingStage || !authorized(event))
+      return undefined
+    const revision = markdownContextRevision
+    try {
+      const [projects, snapshot] = await Promise.all([history.projectConversations(), memory.get()])
+      if (!snapshot.ok || closingStage || !authorized(event) || revision !== markdownContextRevision)
+        return undefined
+      const points = new Map(snapshot.value.entries.flatMap(entry => entry.projectResume && entry.nextStep
+        && !entry.completion && entry.scope?.kind === 'project'
+        && (!entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > Date.now())
+        ? [[entry.scope.projectId, Date.parse(entry.updatedAt)] as const]
+        : []))
+      const ordinals = new Map<string, number>()
+      const counts = new Map<string, number>()
+      for (const { name } of projects)
+        counts.set(name, (counts.get(name) ?? 0) + 1)
+      return projects.flatMap(({ projectId, name, conversationId, current }) => {
+        const ordinal = (ordinals.get(name) ?? 0) + 1
+        ordinals.set(name, ordinal)
+        const updatedAt = points.get(projectId)
+        return updatedAt === undefined ? [] : [{ updatedAt, view: { name, conversationId, current, ...(counts.get(name)! > 1 ? { ordinal } : {}) } }]
+      }).sort((a, b) => b.updatedAt - a.updatedAt).map(item => item.view)
+    }
+    catch { return undefined }
   })
   let exportingMemory = false
   ipcMain.handle(stageMemoryExport, async (event) => {

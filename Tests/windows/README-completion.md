@@ -129,6 +129,11 @@ modelo, preservação do rascunho e do histórico ao editar o passo atual.
 As respostas aos diálogos nativos de remoção são injetadas depois de
 verificar a consequência anunciada e o botão de cancelamento.
 
+Em `pendingProjects`, o mesmo roteiro verifica projeção da lista,
+última conversa usada, foco no ponto, cancelamento que preserva o
+rascunho, volta à conversa com rascunho guardado e exclusão de projetos
+concluídos da lista. A reabertura verifica o estado vazio em en-US.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 

@@ -15,6 +15,7 @@ const scope = document.querySelector('#memory-scope')
 const project = scope.querySelector('[value="project"]')
 let conversationId
 let contextRevision = 0
+let contextLoad
 const kind = document.querySelector('#memory-kind')
 const classification = document.querySelector('#memory-classification')
 const expires = document.querySelector('#memory-expires')
@@ -484,6 +485,7 @@ reviewMemoryUse.addEventListener('click', () => {
 
 function render(state) {
   current = state
+  resume.dispatchEvent(new Event('lia:memory-updated'))
   reconcileProjectStepSearch(state.entries)
   enabled.checked = state.enabled
   if (selection && selection.reference.kind !== 'markdown' && (!state.enabled || !state.entries.some(entry =>
@@ -648,5 +650,14 @@ export function setMemoryContext(detail) {
   current = undefined
   entries.replaceChildren()
   resetEditor()
-  void run(() => memory.get(detail.conversationId))
+  contextLoad = run(() => memory.get(detail.conversationId))
+}
+
+export async function revealProjectResume(expected) {
+  await contextLoad
+  if (conversationId !== expected || resume.hidden)
+    return false
+  resume.open = true
+  resumeHeading.focus()
+  return true
 }

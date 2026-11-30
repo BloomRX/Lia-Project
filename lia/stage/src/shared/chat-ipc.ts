@@ -40,6 +40,13 @@ export const stageProjectSearchNotes = 'lia:stage:project:search-notes'
 export const stageProjectCancelSearch = 'lia:stage:project:cancel-search'
 export const stageProjectSuggestQuery = 'lia:stage:project:suggest-query'
 export const stageProjectCancelQuery = 'lia:stage:project:cancel-query'
+export const stagePendingProjects = 'lia:stage:project:pending'
+export interface StagePendingProject {
+  name: string
+  ordinal?: number
+  conversationId: string
+  current: boolean
+}
 export const maxProjectSuggestionChars = 500
 export const stageChatDismissClock = 'lia:stage:chat:dismiss-clock'
 export const stageChatSpeak = 'lia:stage:chat:speak'

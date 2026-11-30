@@ -184,3 +184,26 @@ test('a saved draft survives restart with history off and remains private to the
   await reopened.changeConversation('select', other.activeId)
   assert.equal(await reopened.readDraft(other.activeId), 'Texto separado.')
 })
+test('points project resumption at the active or last opened conversation across restarts', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-stage-resume-targets-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const file = join(directory, 'history.json')
+  const history = createStageHistory(file)
+  const first = await history.changeConversation('create-project', 'Mesmo nome')
+  assert.ok(first)
+  const firstContext = await history.memoryContext()
+  const newer = await history.changeConversation('create')
+  assert.ok(newer)
+  await history.changeConversation('select', first.activeId)
+  const second = await history.changeConversation('create-project', 'Mesmo nome')
+  assert.ok(second)
+  const secondContext = await history.memoryContext()
+  const reopened = createStageHistory(file)
+  assert.deepEqual(await reopened.projectConversations(), [
+    { projectId: firstContext.projectId, name: 'Mesmo nome', conversationId: first.activeId, current: false },
+    { projectId: secondContext.projectId, name: 'Mesmo nome', conversationId: second.activeId, current: true },
+  ])
+  await reopened.changeConversation('select', first.activeId)
+  await reopened.changeConversation('delete')
+  assert.equal((await reopened.projectConversations()).find(item => item.projectId === firstContext.projectId)?.conversationId, newer.activeId)
+})

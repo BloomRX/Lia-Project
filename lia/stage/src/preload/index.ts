@@ -9,7 +9,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
-import { stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
+import { stagePendingProjects, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceClosed, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat, stagePresenceVisibility } from '../shared/chat-ipc.ts'
@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('liaStageImage', {
 
 contextBridge.exposeInMainWorld('liaStageMemory', {
   get: (conversationId?: string) => ipcRenderer.invoke(stageMemoryGet, conversationId),
+  pendingProjects: () => ipcRenderer.invoke(stagePendingProjects),
   searchProjectNotes: (selection: StageMemorySelection, query: string) => ipcRenderer.invoke(stageProjectSearchNotes, selection, query),
   cancelProjectSearch: () => ipcRenderer.invoke(stageProjectCancelSearch),
   suggestProjectQuery: (selection: StageMemorySelection) => ipcRenderer.invoke(stageProjectSuggestQuery, selection),
