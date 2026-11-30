@@ -359,6 +359,33 @@ function useEntry(entry) {
   return true
 }
 
+function projectSuggestionAction(entry, kind, enabled) {
+  const plan = kind === 'plan'
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = t(plan ? 'Sugerir sequência' : 'Sugerir próximo passo')
+  button.disabled = !enabled
+  button.addEventListener('click', (event) => {
+    if (!event.isTrusted)
+      return
+    const context = contextRevision
+    const expected = conversationId
+    const isCurrent = () => context === contextRevision && current?.enabled
+      && current.entries.some(note => note.id === entry.id && note.updatedAt === entry.updatedAt)
+    const saveSuggestion = async (suggestion) => {
+      const request = { action: 'save-project-resume', text: entry.text,
+        revision: { id: entry.id, updatedAt: entry.updatedAt },
+        ...(plan ? { upcomingSteps: suggestion } : { nextStep: suggestion }) }
+      const saved = await run(() => memory.mutate(request, undefined, expected))
+      if (saved)
+        chatStatus.textContent = t(plan ? 'Passos seguintes guardados neste projeto.' : 'Próximo passo guardado neste projeto.')
+      return saved
+    }
+    void openProjectSuggestion({ kind, entry, conversationId: expected, opener: button, isCurrent, saveSuggestion, savedFocus: resumeHeading })
+  })
+  return button
+}
+
 function renderResume(state) {
   const point = state.entries.find(entry => entry.projectResume)
   const eligible = state.entries.filter(entry =>
@@ -417,30 +444,11 @@ function renderResume(state) {
       }
       const actions = document.createElement('div')
       actions.id = 'project-resume-buttons'
-      const suggest = document.createElement('button')
-      suggest.type = 'button'
-      suggest.textContent = t('Sugerir próximo passo')
-      suggest.disabled = !state.enabled
-      suggest.addEventListener('click', (event) => {
-        if (!event.isTrusted)
-          return
-        const context = contextRevision
-        const expected = conversationId
-        const isCurrent = () => context === contextRevision && current?.enabled
-          && current.entries.some(note => note.id === entry.id && note.updatedAt === entry.updatedAt)
-        const saveStep = async (nextStep) => {
-          const request = { action: 'save-project-resume', text: entry.text, nextStep,
-            revision: { id: entry.id, updatedAt: entry.updatedAt } }
-          const saved = await run(() => memory.mutate(request, undefined, expected))
-          if (saved)
-            chatStatus.textContent = t('Próximo passo guardado neste projeto.')
-          return saved
-        }
-        void openProjectSuggestion({ entry, conversationId: expected, opener: suggest, isCurrent, saveStep, savedFocus: resumeHeading })
-      })
       actions.append(use)
       if (!entry.completion)
-        actions.append(suggest)
+        actions.append(projectSuggestionAction(entry, 'step', state.enabled))
+      if (entry.nextStep)
+        actions.append(projectSuggestionAction(entry, 'plan', state.enabled))
       if (entry.nextStep && !entry.completion) {
         const search = document.createElement('button')
         search.type = 'button'

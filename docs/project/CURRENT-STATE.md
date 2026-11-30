@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Sugestão local de sequência.** No Stage, a pessoa pode pedir passos seguintes, revisar cada linha e decidir se guarda a lista. O modelo recebe o ponto, o próximo passo e seu estado. Guardar preserva o passo atual e seu resultado. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#sugerir-uma-sequência-com-ia-local)
+
 - **Sequência de passos por projeto.** O Stage guarda até cinco passos seguintes, revisados pela pessoa. O projeto continua visível nas pendências até concluir o último passo. O Electron Windows confirmou reabertura, avanço confirmado na ordem, cancelamento e preservação do resultado anterior. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#planejar-uma-sequência-de-passos)
 
 - **Projetos pendentes pela Presença.** A ação abaixo do avatar restaura o Stage e leva à lista de projetos. A pessoa escolhe se quer trocar de conversa. A Presença nunca recebe nomes nem conteúdo. O Electron Windows confirmou foco, proteção de rascunho e comportamento com diálogo aberto. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#abrir-a-lista-pela-presença)

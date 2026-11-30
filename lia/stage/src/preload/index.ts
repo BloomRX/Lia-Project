@@ -9,7 +9,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
-import { stagePendingProjects, stagePendingProjectsRequested, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
+import { stagePendingProjects, stagePendingProjectsRequested, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestPlan, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
 import { isPresenceAvatarBytes, stagePresenceAvatarChanged, stagePresenceClosed, stagePresenceOpenProjects, stagePresenceReadPackagedAvatar, stagePresenceReplace, stagePresenceReturnToChat, stagePresenceVisibility } from '../shared/chat-ipc.ts'
@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld('liaStageMemory', {
 contextBridge.exposeInMainWorld('liaStageChat', {
   history: () => ipcRenderer.invoke(stageHistoryGet),
   suggestProjectStep: (selection: StageMemorySelection) => ipcRenderer.invoke(stageProjectSuggest, selection),
+  suggestProjectPlan: (selection: StageMemorySelection) => ipcRenderer.invoke(stageProjectSuggestPlan, selection),
   cancelProjectSuggestion: () => ipcRenderer.invoke(stageProjectCancelSuggestion),
   readDraft: (id: string) => ipcRenderer.invoke(stageHistoryDraft, id),
   updateDraft: (id: string, text: string | null) => ipcRenderer.invoke(stageHistoryDraft, id, text),

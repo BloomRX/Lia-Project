@@ -367,6 +367,37 @@ Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
 Evidências em
 `J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-plano-de-projeto`.
 
+### Sugerir uma sequência com IA local
+
+Com **Usar minhas notas** ativado e uma conexão de IA local selecionada
+no Launcher, abra o ponto de retomada que já tem um próximo passo e
+escolha **Sugerir sequência**. A Lia pede de dois a cinco passos ao
+modelo local. Abra **Ver ponto utilizado** para comparar com o ponto,
+o passo atual e a lista já guardada, se houver.
+
+O modelo recebe o texto do ponto, o passo atual e seu estado. Os passos
+seguintes que já foram guardados, o resultado da conclusão, outras
+notas, o histórico e o rascunho ficam fora do pedido. A sugestão chega
+sem ferramentas e não executa nem salva os passos.
+
+Revise as linhas e escolha guardar ou substituir os passos seguintes.
+O passo atual e sua conclusão continuam como estavam. Fechar durante
+a geração cancela a requisição. Mudar o projeto, o ponto ou a conexão
+durante a geração invalida a resposta. Se o modelo não devolver uma lista
+válida, a pessoa pode tentar novamente ou editar os passos no ponto.
+
+O gate Windows com HTTP sintético verifica recusa sem autorização,
+pedido restrito ao ponto ativo, cancelamento, validação da edição,
+preservação do rascunho e recuperação após reiniciar. [Roteiro
+Windows](../../Tests/windows/README-completion.md#busca-markdown-pelo-chat).
+No Electron 43.4.1 em Windows, o Qwen 3.5 9B local sugeriu cinco passos
+em 8,97 s em um ensaio com dados sintéticos. A sugestão foi editada e a
+lista guardada reapareceu após reiniciar. O passo atual, o rascunho e
+o histórico do chat foram preservados. O formato em lista substituiu
+o JSON que o modelo havia devolvido malformado nos primeiros ensaios.
+Evidências em
+`J:/Lia/_evidence/lia-ecosystem-consolidacao-20261129/desktop-sugestao-de-plano`.
+
 ## Retomar projetos pendentes
 
 Em **Projetos com passos pendentes**, o Stage reúne os projetos com
