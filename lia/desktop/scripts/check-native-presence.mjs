@@ -90,6 +90,24 @@ function createFixture(externalTexture = false, expressive = false) {
   return Buffer.concat([header, json, binaryChunk, binary])
 }
 
+// O Stage recusa a troca de conversa enquanto outra operação do histórico
+// (rascunho, nota, importação) ainda está em curso, e o Chat só reabilita o
+// seletor depois de aplicar a conversa nova. waitForFunction não aguarda a
+// Promise de uma função assíncrona; por isso a troca é confirmada no estado
+// do processo principal e no seletor, e repetida quando foi recusada.
+async function switchConversation(page, picker, id) {
+  const active = () => page.evaluate(async () => (await window.liaStageChat.history()).activeId)
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await picker.selectOption(id)
+    for (let wait = 0; wait < 10; wait++) {
+      if (await active() === id && await picker.isEnabled() && await picker.inputValue() === id)
+        return
+      await delay(50)
+    }
+  }
+  assert.fail('O Stage não aceitou a troca para a conversa anterior.')
+}
+
 async function openAvatarPanel(page) {
   const details = page.locator('#avatar')
   await details.evaluate((panel) => {
@@ -292,8 +310,7 @@ async function run() {
       const conversation = chat.getByLabel('Conversa ativa', { exact: true })
       const projectConversation = await conversation.inputValue()
       assert.notEqual(projectConversation, before)
-      await conversation.selectOption(before)
-      await chat.waitForFunction(async id => (await window.liaStageChat.history()).activeId === id, before)
+      await switchConversation(chat, conversation, before)
       const protectedDraft = 'Texto ainda não guardado.'
       await draft.fill(protectedDraft)
       await pending.evaluate((panel) => {

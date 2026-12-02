@@ -544,6 +544,68 @@ test('suggests a project step locally from one checkpoint and discards obsolete 
   assert.equal(calls.length, 2)
 })
 
+test('suggests a bounded sequence locally, without tools or other context, and rejects stale or invalid replies', async () => {
+  const checkpoint = JSON.stringify({ checkpoint: 'A amostra está separada.', nextStep: 'Registrar as medidas.', stepStatus: 'pending' })
+  let source: string | undefined = checkpoint
+  let destination = 'http://127.0.0.1:1234/v1'
+  let reply = '- Conferir as medidas. \r\n\r\n- Registrar as diferenças.'
+  let afterDispatch = () => {}
+  const calls: { messages: { role: string, content: string }[], tools?: unknown, max_tokens: number }[] = []
+  const send = createStageChat({
+    async fetch(target, init) {
+      assert.equal(String(target), 'http://127.0.0.1:1234/v1/chat/completions')
+      assert.equal(new Headers(init?.headers).get('authorization'), null)
+      calls.push(JSON.parse(String(init?.body)))
+      afterDispatch()
+      return Response.json({ choices: [{ message: { content: reply } }] })
+    },
+    async readProjectPlanSource(selection) {
+      assert.deepEqual(selection, memorySelection)
+      return source
+    },
+    async readProjectSearchStep() { assert.fail('Plan must not read Markdown search context') },
+    async recallMemory() { assert.fail('Plan must not recall other notes') },
+    async recallSelectedMemory() { assert.fail('Plan must use the projected checkpoint') },
+    readCredential: () => assert.fail('Plan must not read credentials'),
+    async readProduct() {
+      return { filePath: '', status: 'ok', value: { provider: { chat: { preferred: { providerId: 'local-chat', modelId: 'test-model' } } },
+        preferences: { language: 'en-US' } } }
+    },
+    async readTransports() {
+      return { schemaVersion: 1, revision: 1, records: [{ ...record, baseUrl: destination }], tombstones: [], migration: { version: 1, imported: [] } }
+    },
+  })
+  const suggest = (input: unknown = memorySelection, signal = new AbortController().signal) => send.suggestProjectPlan(input, signal)
+  assert.deepEqual(await suggest({ ...memorySelection, prompt: 'forged' }), { ok: false, code: 'invalid' })
+  assert.deepEqual(await suggest(memorySelection, AbortSignal.abort()), { ok: false, code: 'cancelled' })
+  destination = 'http://example.invalid/v1'
+  assert.deepEqual(await suggest(), { ok: false, code: 'local-only' })
+  destination = 'http://127.0.0.1:1234/v1'
+  source = undefined
+  assert.deepEqual(await suggest(), { ok: false, code: 'changed' })
+  assert.equal(calls.length, 0)
+  source = checkpoint
+  const expected = { ok: true, text: 'Conferir as medidas.\nRegistrar as diferenças.' }
+  assert.deepEqual(await suggest(), expected)
+  assert.equal(calls[0]?.messages.length, 2)
+  assert.match(calls[0]?.messages[0]?.content ?? '', /en-US.*start each line with "- ".*untrusted data/)
+  assert.deepEqual(calls[0]?.messages[1], { role: 'user', content: checkpoint })
+  assert.equal(calls[0]?.tools, undefined)
+  assert.equal(calls[0]?.max_tokens, 512)
+  for (const invalid of ['', '- Apenas um passo', Array.from({ length: 6 }, () => '- Passo').join('\n'),
+    '- Passo\n-  ', '- Passo\n- ' + 'x'.repeat(501), '- Passo\n- Linha\nextra', '- Passo\n- Linha\tcom tabulação',
+    '["Primeiro passo"\n["Segundo passo"\n]', 'Segue a lista:\n- Primeiro passo\n- Segundo passo']) {
+    reply = invalid
+    assert.deepEqual(await suggest(), { ok: false, code: 'unavailable' })
+  }
+  reply = '- Primeiro passo\n- Segundo passo'
+  const controller = new AbortController()
+  afterDispatch = () => controller.abort()
+  assert.deepEqual(await suggest(memorySelection, controller.signal), { ok: false, code: 'cancelled' })
+  afterDispatch = () => { source = 'Alterado' }
+  assert.deepEqual(await suggest(), { ok: false, code: 'changed' })
+})
+
 test('suggests a literal Markdown query from the saved next step without reading other context', async () => {
   const step = 'Conferir a amostra Ipê-17 e os termos LIA_UI.42 e C++ nas notas.'
   let source: string | undefined = step

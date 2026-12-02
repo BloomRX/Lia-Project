@@ -28,7 +28,7 @@
       #project-suggestion-text { box-sizing: border-box; width: 100%; }
       #project-suggestion-text:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
       @media (forced-colors: active) { #project-suggestion-text:focus { outline-color: Highlight; } }
-      :is(#project-suggestion-source, #project-suggestion-previous, .project-next-step) { overflow-wrap: anywhere; white-space: pre-wrap; margin-block: .35rem 0; }
+      :is(#project-suggestion-source, #project-suggestion-previous, #project-suggestion-plan, .project-next-step) { overflow-wrap: anywhere; white-space: pre-wrap; margin-block: .35rem 0; }
       #step-completion-source { overflow-wrap: anywhere; white-space: pre-wrap; }
       #step-completion-fields:not([hidden]) { display: grid; gap: .35rem; }
       .project-archived-steps { margin-block-start: .6rem; }
@@ -371,6 +371,7 @@
           <summary data-translate>Ver ponto utilizado</summary>
           <p id="project-suggestion-source"></p>
           <p id="project-suggestion-previous" hidden><strong data-translate>Próximo passo guardado</strong><br><span></span></p>
+          <p id="project-suggestion-plan" hidden><strong data-translate>Passos seguintes guardados</strong><br><span></span></p>
         </details>
         <div id="project-suggestion-content" hidden>
           <label for="project-suggestion-text" data-translate>Sugestão editável</label>

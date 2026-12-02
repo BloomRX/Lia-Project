@@ -149,6 +149,13 @@ gate valida o cancelamento sem escrita, o rascunho e o foco, a troca
 de idioma, a ausência de requisições ao modelo e a lista vazia após a
 última conclusão.
 
+Em `suggestedProjectPlan`, o roteiro confirma que o Main recusa o pedido
+com a memória desativada e com uma seleção de outra conversa. Com HTTP
+local sintético, conferem-se o conteúdo enviado, a ausência de
+ferramentas, o cancelamento do pedido ao fechar e a recusa da lista
+acima do limite. O roteiro confirma a substituição explícita, a
+preservação do passo atual e a restauração da edição após reiniciar.
+
 Para validar o instalador privado, execute os comandos abaixo com a prévia
 desinstalada no usuário de teste. Substitua o caminho pela versão recém-gerada.
 
