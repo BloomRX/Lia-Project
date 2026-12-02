@@ -14,6 +14,13 @@ build, lançamento ou teste que dependem dessa árvore se aplicam somente
 à reprodução em revisões históricas separadas. Preserve os dados do produto
 e as proteções de cofre, credenciais, IPC, origem e consentimento.
 
+## Referência de design (Stitch)
+
+- Projeto ativo desde 02/12/2026: [Lia Ecosystem Design Foundation v2](https://stitch.google.com/projects/16024010420848713258), ID `16024010420848713258`, modo nativo Stitch Agent. O projeto anterior (`2609333465053449490`) é só referência histórica.
+- A Lia Design Foundation V1.2.0-FROZEN continua sendo a especificação canônica até a aprovação formal de uma sucessora.
+- Não implemente automaticamente designs que ainda não foram aprovados. Direção criativa, design, UI/UX, componentes e prototipagem ficam com ChatGPT + Stitch Agent. Implementação, integração, validação funcional e testes ficam com Claude + Codex.
+- Não presuma que as capacidades do Stitch anterior valem no modo Stitch Agent. O estado da integração (MCP, ferramentas, o que não foi verificado) está em `J:\Lia\Stitch-Design-Hub\docs\LIA-STITCH-ACTIVE-PROJECT.md`, fora deste repositório.
+
 Você é a principal Agent AI responsável pelo desenvolvimento do projeto LIA.
 
 Seu trabalho não é apenas escrever código.
