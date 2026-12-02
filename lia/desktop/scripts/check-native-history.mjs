@@ -902,6 +902,24 @@ try {
   await page.getByText('Rascunho apagado.', { exact: true }).waitFor()
   assert.equal(await composer().inputValue(), revisedDraft)
   assert.equal(requests.length, beforeDraftRequests + 2)
+
+  // A recusa por limite diz que o limite foi atingido, e só nesse caso.
+  const conversationCount = () => page.locator('#conversation option').count()
+  const createConversation = () => page.getByRole('button', { name: 'Nova conversa', exact: true }).click()
+  // O rascunho da conversa atual pede confirmação só na primeira troca.
+  const discardDraft = page.waitForEvent('dialog').then(dialog => dialog.accept())
+  for (let count = await conversationCount(); count < 12; count = await conversationCount()) {
+    await createConversation()
+    await page.waitForFunction(previous => document.querySelectorAll('#conversation option').length > previous, count)
+  }
+  await discardDraft
+  await createConversation()
+  const limitMessage = 'Não foi possível criar a conversa. O limite é de 12 conversas. Exclua uma para abrir outra.'
+  await page.getByText(limitMessage, { exact: true }).waitFor()
+  assert.equal(await conversationCount(), 12)
+  await page.locator('#conversation').selectOption(firstAlfa)
+  await page.waitForFunction(id => document.querySelector('#conversation').value === id, firstAlfa)
+  await page.waitForFunction(() => document.querySelector('#history-status').textContent === '')
   await app.close()
   const configPath = join(root, 'lia-product.json')
   const config = JSON.parse(await readFile(configPath, 'utf8'))
@@ -943,6 +961,7 @@ try {
 
   const report = { service: 'synthetic local HTTP', optIn: true, reopened: true, resumed: true, legacyTextImported: true, cancellationPreservedHistory: true, cleared: true, clearDisabledWhenEmpty: true, rateLimitSanitized: true, refusedImageWithoutVision: true, conversationsIsolated: true, selectionRestored: true, deletionConfirmed: true, builtInPersonaInRequest: true, importedPersonaInRequest: true, importedPersonaRestored: true, personaContextIsolated: true, kokoroSelectedByLauncher: Boolean(kokoroVoice), kokoroVoice: kokoroVoice ?? (withVoice ? 'default' : null), localKokoroMutedPlayback: withVoice ? 'cancelled, retried, played and stopped' : null, autoPlay: withVoice ? 'opt-in, persisted, played, opted out' : null, customizedTraitsPersisted: true }
   report.designFoundation = { colorsApplied: true, keyboardFocusVisible: true }
+  report.conversationLimit = { messageAtTwelve: true, selectionRestored: true }
   report.simulatedExpression = { successfulReply: true, localMutedPlayback: withVoice ? true : null }
   report.localClockRoundTrip = true
   report.clockSuggestion = { contextual: true, draftPreserved: true, noModelRequest: true, editedDraftInvalidated: true,

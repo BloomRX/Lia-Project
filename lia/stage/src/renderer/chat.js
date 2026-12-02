@@ -1,4 +1,5 @@
 import { maxStageImageBytes } from '../shared/chat-image.ts'
+import { conversationRefusal } from '../shared/conversation-refusal.ts'
 
 import { createExpressionState } from './expression-state.ts'
 import { t } from './locale.js'
@@ -552,7 +553,9 @@ async function changeConversation(action, id) {
     return true
   }
   catch {
-    historyStatus.textContent = t('Não foi possível mudar de conversa. O limite é de 12 conversas.')
+    historyStatus.textContent = t(conversationRefusal(action, conversation.options.length) === 'limit'
+      ? 'Não foi possível criar a conversa. O limite é de 12 conversas. Exclua uma para abrir outra.'
+      : 'A conversa não pôde ser alterada agora. Aguarde a operação em andamento e tente de novo.')
   }
   finally {
     controls.forEach(control => { control.disabled = false })
