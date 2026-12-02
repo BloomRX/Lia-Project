@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Recusa de troca de conversa explicada.** O Stage só diz que o limite de 12 conversas foi atingido ao criar a 13ª. Qualquer outra recusa, como uma operação ainda em andamento, pede para aguardar e tentar de novo. A escolha vem de `conversationRefusal`, coberta por teste unitário, e as mensagens existem em pt-BR e en-US. A recusa por operação em andamento não foi provocada no Electron. O gate `check-native-history.mjs` no Electron Windows, sem voz local, criou conversas até 12, viu a mensagem do limite, manteve 12 e voltou à conversa anterior. Passaram também 115 testes do Stage, typecheck e lint. O gate com voz Kokoro e as demais suítes ficaram para o CI da PR.
+
 - **Sugestão local de sequência.** No Stage, a pessoa pode pedir passos seguintes, revisar cada linha e decidir se guarda a lista. O modelo recebe o ponto, o próximo passo e seu estado. Guardar preserva o passo atual e seu resultado. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#sugerir-uma-sequência-com-ia-local)
 
 - **Sequência de passos por projeto.** O Stage guarda até cinco passos seguintes, revisados pela pessoa. O projeto continua visível nas pendências até concluir o último passo. O Electron Windows confirmou reabertura, avanço confirmado na ordem, cancelamento e preservação do resultado anterior. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#planejar-uma-sequência-de-passos)

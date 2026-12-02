@@ -4,11 +4,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 
 import { LIA_MEMORY_LIMITS } from '../../../core/src/memory/contracts.ts'
+import { maxConversations } from '../shared/conversation-refusal.ts'
 
 const maxTurns = 24
 const maxText = 8_000
 const maxLegacyExport = 4 * 1024 * 1024
-const maxConversations = 12
 const initialId = 'initial'
 
 interface Turn {
