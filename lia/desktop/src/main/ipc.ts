@@ -159,6 +159,8 @@ export function registerLiaIpc(host: LiaHost, timer: LiaBootTimer, extras: LiaIp
     return result
   })
 
+  ipcMain.handle('lia:voices:import-available', async () => await host.voiceImportAvailable())
+
   ipcMain.handle('lia:voices:pick', async () => {
     if (!extras.pickVoiceFiles)
       return []

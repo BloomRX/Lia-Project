@@ -52,6 +52,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       wait: 'Please wait…',
       importVoice: 'Import voice',
       importNote: 'The files are copied into Lia’s canonical library — nothing is duplicated into another folder. The current Stage does not yet use imported profiles to synthesize replies.',
+      importUnavailable: 'Importing new voices is turned off in this version: none of its voice engines accepts voice files. Voices you already imported stay listed and can be removed.',
       advanced: 'Advanced',
       canonicalLibrary: 'Canonical library:',
       stageSynthesisHint: 'Use the installed local engine or configure an HTTPS service in the synthesis section.',
@@ -145,6 +146,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       wait: 'Aguarde…',
       importVoice: 'Importar voz',
       importNote: 'Os arquivos são copiados para a biblioteca canônica da Lia — nada é duplicado em outra pasta. O Stage atual ainda não usa perfis importados para sintetizar respostas.',
+      importUnavailable: 'A importação de novas vozes está desativada nesta versão: nenhum motor de voz dela aceita arquivos de voz. As vozes já importadas continuam na lista e podem ser removidas.',
       advanced: 'Avançado',
       canonicalLibrary: 'Biblioteca canônica:',
       stageSynthesisHint: 'Use o motor local instalado ou configure um serviço HTTPS na seção de síntese.',
@@ -235,6 +237,7 @@ const kind = ref<'custom' | 'ready'>('ready')
 const busy = ref(false)
 const feedback = ref<Notice>()
 const importName = ref('')
+const importAvailable = ref(true)
 const runtimeLocation = ref<any>(undefined)
 const speech = ref({ baseUrl: '', modelId: '', voiceId: '', apiKey: '', hasKey: false })
 const speechBusy = ref(false)
@@ -443,6 +446,8 @@ async function useLocalSpeech(fromSettings = false) {
 
 async function reload() {
   profiles.value = await props.api?.listVoices?.() ?? []
+  // Sem motor que aceite arquivos, o botão fica desativado em vez de abrir o seletor para recusar depois.
+  importAvailable.value = await props.api?.voiceImportAvailable?.() ?? true
   feedback.value = undefined
 }
 
@@ -615,13 +620,16 @@ async function importVoice() {
           </li>
         </ul>
         <div class="import-row">
-          <input v-model="importName" class="name" :placeholder="copy.newVoiceName">
-          <LiaButton variant="primary" :disabled="busy" @click="importVoice">
+          <input v-model="importName" class="name" :placeholder="copy.newVoiceName" :disabled="!importAvailable">
+          <LiaButton variant="primary" :disabled="busy || !importAvailable" :aria-describedby="importAvailable ? undefined : 'voice-import-unavailable'" @click="importVoice">
             {{ busy ? copy.wait : copy.importVoice }}
           </LiaButton>
         </div>
-        <p class="dim field-note">
+        <p v-if="importAvailable" class="dim field-note">
           {{ copy.importNote }}
+        </p>
+        <p v-else id="voice-import-unavailable" class="dim field-note">
+          {{ copy.importUnavailable }}
         </p>
       </LiaPanel>
 
