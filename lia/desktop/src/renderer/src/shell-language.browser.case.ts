@@ -5,6 +5,7 @@ import { page } from 'vitest/browser'
 import { LIA_AI_PROVIDER_CATALOG } from '../../../../core/src/providers/catalog'
 
 import App from './App.vue'
+import VoiceEngineCard from './components/VoiceEngineCard.vue'
 import ConfigView from './views/ConfigView.vue'
 import DiagnosticsView from './views/DiagnosticsView.vue'
 import VoiceView from './views/VoiceView.vue'
@@ -468,4 +469,26 @@ describe('Diagnostics load states', () => {
     await vi.waitFor(() => expect(screen.container.querySelector('[role=alert]')?.textContent).toContain('Could not read the Stage contract.'))
     button(screen.container, 'Try again')
   })
+})
+
+describe('voice install on a full disk, in the real DOM', () => {
+  const engines = [{ id: 'kokoro', installed: false, name: 'Kokoro', nameKey: 'lia.voice.engines.kokoro.name', selectable: false, selected: true }]
+  const diskShortage = { freeBytes: 120 * 1_048_576, neededBytes: 500 * 1_048_576 }
+
+  for (const [language, expected] of [['pt-BR', 'havia 120 MB livres e são necessários cerca de 500 MB'], ['en-US', '120 MB were free, about 500 MB needed']] as const) {
+    it(`shows the numbers as an alert and keeps the install action (${language})`, async () => {
+      const api = {
+        productConfig: vi.fn().mockResolvedValue({ snapshot: { preferences: { language } } }),
+        voiceEngineState: vi.fn().mockResolvedValue({ diskShortage, engines, phase: 'error', selectedId: 'kokoro' }),
+        voiceProvisioningState: vi.fn().mockResolvedValue({ retryable: true, state: 'error' }),
+        onLiaEvent: vi.fn(() => () => {}),
+      }
+      const screen = await render(VoiceEngineCard, { props: { api } })
+      await vi.waitFor(() => {
+        expect(screen.container.querySelector('[role=alert]')?.textContent).toContain(expected)
+        // The button waits for the readiness answer, which arrives after the surface state.
+        expect(screen.container.querySelector<HTMLButtonElement>('button.install')?.disabled).toBe(false)
+      })
+    })
+  }
 })

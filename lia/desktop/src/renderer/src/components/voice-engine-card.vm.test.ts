@@ -298,3 +298,22 @@ describe('voiceStatusChipVm (7.9H-B2 launcher status surface)', () => {
     expect(voiceStatusChipVm(undefined)).toEqual({ label: 'Verificando…', tone: 'warn' })
   })
 })
+
+describe('voice install on a full disk (card)', () => {
+  const missing = { ...(KOKORO_ROW as object), installed: false, selectable: false } as never
+  const diskShortage = { freeBytes: 499.9 * 1_048_576, neededBytes: 500 * 1_048_576 }
+
+  it('says how much is free and how much is needed in both locales, and keeps the install action', () => {
+    const state = { diskShortage, engines: [missing], phase: 'error' as const, selectedId: 'kokoro' }
+    const portuguese = voiceEngineCardVm(state)
+    expect(portuguese.failureText).toContain('havia 499 MB livres')
+    expect(portuguese.failureText).toContain('cerca de 500 MB')
+    expect(portuguese.rows[0]!.canInstall).toBe(true)
+    expect(voiceEngineCardVm(state, 'en-US').failureText).toContain('499 MB were free, about 500 MB needed')
+  })
+
+  it('stays quiet without a shortage and while a new attempt runs', () => {
+    expect(voiceEngineCardVm({ engines: [missing], phase: 'error' }).failureText).toBeUndefined()
+    expect(voiceEngineCardVm({ diskShortage, engines: [missing], phase: 'installing' }).failureText).toBeUndefined()
+  })
+})

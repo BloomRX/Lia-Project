@@ -7,13 +7,16 @@ import { Buffer } from 'node:buffer'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { statfs } from 'node:fs/promises'
 import { promisify } from 'node:util'
 
 import { errorMessageFrom } from '@moeru/std'
 
 import { inspectKokoroInstall } from './layout'
 import {
+  KOKORO_FULL_INSTALL_FREE_BYTES,
   KOKORO_MODEL_BYTES,
+  KOKORO_MODEL_ONLY_FREE_BYTES,
   KOKORO_MODEL_SHA256,
   KOKORO_MODEL_SHARD_URLS,
   KOKORO_MODEL_URL_PRIMARY,
@@ -56,6 +59,8 @@ export interface KokoroInstallDeps {
   rmSync: (path: string) => void
   statSync: (path: string) => { size: number }
   platform: string
+  /** Free bytes on the volume holding `path`; undefined when it cannot be known. */
+  freeBytes?: (path: string) => Promise<number | undefined>
   log: (entry: Record<string, string | number | boolean>) => void
 }
 
@@ -79,6 +84,18 @@ export class KokoroInstallError extends Error {
     super(message)
     this.name = 'KokoroInstallError'
     this.step = step
+  }
+}
+
+/** Refused before any heavy work: the target volume is too full. */
+export class KokoroDiskSpaceError extends KokoroInstallError {
+  readonly neededBytes: number
+  readonly freeBytes: number
+
+  constructor(neededBytes: number, freeBytes: number) {
+    super('disk', `not enough free disk space: ${freeBytes} bytes free, ${neededBytes} required`)
+    this.neededBytes = neededBytes
+    this.freeBytes = freeBytes
   }
 }
 
@@ -136,6 +153,17 @@ async function defaultSha256File(path: string): Promise<string> {
   return hash.digest('hex')
 }
 
+async function defaultFreeBytes(path: string): Promise<number | undefined> {
+  // An unknown answer (odd volume, older runtime) never blocks an install.
+  try {
+    const stats = await statfs(path)
+    return stats.bavail * stats.bsize
+  }
+  catch {
+    return undefined
+  }
+}
+
 export function defaultKokoroInstallDeps(): KokoroInstallDeps {
   return {
     run: defaultRun,
@@ -150,6 +178,7 @@ export function defaultKokoroInstallDeps(): KokoroInstallDeps {
     rmSync: path => rmSync(path, { force: true, recursive: true }),
     statSync: path => statSync(path),
     platform: process.platform,
+    freeBytes: defaultFreeBytes,
     log: () => undefined,
   }
 }
@@ -292,6 +321,25 @@ export async function ensureKokoroInstalled(layout: KokoroLayout, deps: KokoroIn
   deps.mkdirSync(layout.workerDir)
   deps.mkdirSync(layout.tmpDir)
 
+  // 0. Free space, only when something heavy is still missing ------------------
+  const pinsMatch = state?.pipRequirements?.join('|') === KOKORO_PIP_REQUIREMENTS.join('|')
+  // A venv alone proves nothing: an attempt that died inside pip leaves one
+  // behind. A finished install records its pins (a different record means pip
+  // has an upgrade to do); without a record, the voices bundle - built by that
+  // venv AFTER pip - is the proof.
+  const packagesReady = deps.existsSync(layout.venvPython)
+    && (state ? pinsMatch : deps.existsSync(layout.voicesNpz))
+  // Size only here (cheap); a wrong size is downloaded again by step 6.
+  const modelWhole = deps.existsSync(layout.modelFile) && deps.statSync(layout.modelFile).size === KOKORO_MODEL_BYTES
+  const neededBytes = !packagesReady
+    ? KOKORO_FULL_INSTALL_FREE_BYTES
+    : modelWhole ? 0 : KOKORO_MODEL_ONLY_FREE_BYTES
+  if (neededBytes > 0) {
+    const freeBytes = await deps.freeBytes?.(layout.rootDir)
+    if (freeBytes !== undefined && freeBytes < neededBytes)
+      throw new KokoroDiskSpaceError(neededBytes, freeBytes)
+  }
+
   // 1-2. Python + venv --------------------------------------------------------
   if (!deps.existsSync(layout.venvPython)) {
     python = await resolvePython(deps)
@@ -302,7 +350,6 @@ export async function ensureKokoroInstalled(layout: KokoroLayout, deps: KokoroIn
   }
 
   // 3. Pinned pip requirements -------------------------------------------------
-  const pinsMatch = state?.pipRequirements?.join('|') === KOKORO_PIP_REQUIREMENTS.join('|')
   if (!deps.existsSync(layout.venvPython) || !pinsMatch) {
     const args = ['-m', 'pip', 'install', '--disable-pip-version-check', ...KOKORO_PIP_REQUIREMENTS]
     const pip = await deps.run(layout.venvPython, args)

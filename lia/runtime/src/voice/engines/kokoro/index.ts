@@ -28,7 +28,7 @@ export type { KokoroInstallFacts, KokoroLayout, KokoroSpawn, KokoroWorkerClient,
 // The engine-owned installer (Phase 7.9C), exposed whole so product hosts
 // (Lia App 7.9G) can run THE ONE production install path - idempotent,
 // marker-pinned, its own honest errors - instead of re-implementing steps.
-export { defaultKokoroInstallDeps, ensureKokoroInstalled, KokoroInstallError } from './install'
+export { defaultKokoroInstallDeps, ensureKokoroInstalled, KokoroDiskSpaceError, KokoroInstallError } from './install'
 export type { KokoroInstallDeps } from './install'
 export { inspectKokoroInstall, resolveKokoroLayout } from './layout'
 export { KOKORO_DEFAULT_VOICE_ID, KOKORO_MODEL_BYTES, KOKORO_MODEL_SHA256, KOKORO_SAMPLE_RATE, KOKORO_VOICES } from './manifest'

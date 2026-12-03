@@ -41,6 +41,15 @@ export const KOKORO_VOICES: readonly KokoroVoiceAsset[] = [
   { name: 'pm_santa', bytes: 522_240, sha256: '8b012db3185778afe2e45a62cbad69db73021774fe68dda634bcc748a982eede' },
 ]
 
+/**
+ * Free space required before a from-scratch install. A complete runtime tree
+ * measured 252 MB on the target machine (installed 2026-09-21); the rest is
+ * a chosen margin for pip downloads and temporaries, not a measurement.
+ */
+export const KOKORO_FULL_INSTALL_FREE_BYTES = 500 * 1_048_576
+/** Free space required when only the model is missing: twice its size. */
+export const KOKORO_MODEL_ONLY_FREE_BYTES = 2 * KOKORO_MODEL_BYTES
+
 /** More bytes than any voice pack; sha256 is still the authority, this is a fail-fast gate. */
 export const KOKORO_VOICE_MAX_BYTES = 1_048_576
 

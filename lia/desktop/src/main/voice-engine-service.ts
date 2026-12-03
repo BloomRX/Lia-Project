@@ -50,10 +50,22 @@ export interface LiaVoiceEngineServiceDeps {
 /** Install-action state machine, in product vocabulary. */
 export type LiaVoiceInstallPhase = 'error' | 'idle' | 'installing'
 
+export interface LiaVoiceDiskShortage { freeBytes: number, neededBytes: number }
+
+/** The engine's disk refusal, read by shape so it survives package boundaries. */
+function diskShortageOf(thrown: unknown): LiaVoiceDiskShortage | undefined {
+  const refusal = thrown as { freeBytes?: unknown, neededBytes?: unknown, step?: unknown } | undefined
+  if (refusal?.step !== 'disk' || typeof refusal.freeBytes !== 'number' || typeof refusal.neededBytes !== 'number')
+    return undefined
+  return { freeBytes: refusal.freeBytes, neededBytes: refusal.neededBytes }
+}
+
 /** The whole Voice Engine surface the renderer needs. */
 export interface LiaVoiceEngineSurfaceState {
   /** Engine rows (empty when an unknown engine was configured). */
   engines: LiaVoiceEngineDescriptor[]
+  /** Set while the last attempt stopped because the volume was too full. */
+  diskShortage?: LiaVoiceDiskShortage
   /** The pinned id a fresh install cannot satisfy, when that is the honest situation. */
   unknownConfiguredId?: string
   phase: LiaVoiceInstallPhase
@@ -98,6 +110,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
     })
 
   let phase: LiaVoiceInstallPhase = 'idle'
+  let diskShortage: LiaVoiceDiskShortage | undefined
 
   /** Install events keep engine ids + step metadata only. */
   function publish(detail: string): void {
@@ -139,6 +152,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
       engines,
       ...(selection.engineId ? { selectedId: selection.engineId } : {}),
       phase: probeFailed && phase === 'idle' ? 'error' : phase,
+      ...(diskShortage && !provenInstalled ? { diskShortage } : {}),
       ...(selection.unknownConfiguredId ? { unknownConfiguredId: selection.unknownConfiguredId } : {}),
     }
   }
@@ -148,6 +162,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
       return { status: 'running' }
 
     phase = 'installing'
+    diskShortage = undefined
     publish('phase=installing')
 
     try {
@@ -164,6 +179,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
     }
     catch (thrown) {
       phase = 'error'
+      diskShortage = diskShortageOf(thrown)
       publish(`result=failed detail=${messageOf(thrown)}`)
       return { status: 'failed' }
     }

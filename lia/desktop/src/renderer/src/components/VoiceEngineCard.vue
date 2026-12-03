@@ -215,8 +215,8 @@ async function toggleVoiceEnabled() {
       </li>
     </ul>
 
-    <p v-if="feedback" class="feedback">
-      {{ feedback }}
+    <p v-if="vm.failureText || feedback" class="feedback" role="alert">
+      {{ vm.failureText ?? feedback }}
     </p>
   </LiaPanel>
 </template>
