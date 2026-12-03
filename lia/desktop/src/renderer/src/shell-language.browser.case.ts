@@ -326,3 +326,33 @@ describe('voice import notices', () => {
     await vi.waitFor(() => expect(englishScreen.container.textContent).toContain('Could not import: A voice named "Aurora" already exists.'))
   })
 })
+
+describe('product language choices', () => {
+  const choices = (container: HTMLElement) => [...container.querySelector('select')!.options].map(item => item.value)
+
+  async function settings(language: string) {
+    const { api } = fixture(language)
+    const screen = await render(ConfigView, { props: { api, status: {}, language } })
+    await vi.waitFor(() => expect(screen.container.querySelector('select')).not.toBeNull())
+    return { api, screen }
+  }
+
+  it('offers only the languages that have a translation', async () => {
+    const { screen } = await settings('pt-BR')
+    expect(choices(screen.container)).toEqual(['', 'pt-BR', 'en-US'])
+  })
+
+  it('keeps an untranslated saved language, explains it and does not change it on its own', async () => {
+    const { api, screen } = await settings('es')
+    expect(choices(screen.container)).toEqual(['', 'pt-BR', 'en-US', 'es'])
+    expect(screen.container.querySelector('select')!.value).toBe('es')
+    expect(screen.container.textContent).toContain('A Lia não tem tradução para este idioma')
+    button(screen.container, 'Salvar configuração').click()
+    await vi.waitFor(() => expect(api.updateConfig).toHaveBeenCalledTimes(1))
+    expect(api.updateConfig.mock.calls[0]![0].update.preferences.language).toBe('es')
+    await vi.waitFor(() => expect(button(screen.container, 'Salvar configuração').disabled).toBe(false))
+    await chooseLanguage(screen.container, 'pt-BR')
+    await vi.waitFor(() => expect(choices(screen.container)).toEqual(['', 'pt-BR', 'en-US']))
+    expect(screen.container.textContent).not.toContain('não tem tradução')
+  })
+})
