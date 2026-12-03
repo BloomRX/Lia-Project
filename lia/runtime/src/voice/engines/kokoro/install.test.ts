@@ -371,6 +371,20 @@ describe('kokoro install: free disk space', () => {
     await expect(ensureKokoroInstalled(layout, deps)).rejects.toMatchObject({ neededBytes: KOKORO_FULL_INSTALL_FREE_BYTES, step: 'disk' })
   })
 
+  it('asks for room before upgrading the packages of a finished install', async () => {
+    const { deps, layout } = fakeDeps(freshLog(), { preInstalled: true })
+    deps.readFileSync = () => JSON.stringify({ pipRequirements: ['kokoro-onnx==0.0.1'] })
+    deps.freeBytes = async () => 0
+    await expect(ensureKokoroInstalled(layout, deps)).rejects.toMatchObject({ neededBytes: KOKORO_FULL_INSTALL_FREE_BYTES, step: 'disk' })
+  })
+
+  it('asks for room before downloading again a model with the wrong size', async () => {
+    const { deps, layout } = fakeDeps(freshLog(), { preInstalled: true })
+    deps.statSync = () => ({ size: 12 })
+    deps.freeBytes = async () => 0
+    await expect(ensureKokoroInstalled(layout, deps)).rejects.toMatchObject({ neededBytes: KOKORO_MODEL_ONLY_FREE_BYTES, step: 'disk' })
+  })
+
   it('does not ask for space when nothing heavy is missing', async () => {
     const log = freshLog()
     const { deps, layout } = fakeDeps(log, { preInstalled: true })

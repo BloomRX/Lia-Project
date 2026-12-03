@@ -306,10 +306,10 @@ describe('voice install on a full disk (card)', () => {
   it('says how much is free and how much is needed in both locales, and keeps the install action', () => {
     const state = { diskShortage, engines: [missing], phase: 'error' as const, selectedId: 'kokoro' }
     const portuguese = voiceEngineCardVm(state)
-    expect(portuguese.failureText).toContain('há 499 MB livres')
+    expect(portuguese.failureText).toContain('havia 499 MB livres')
     expect(portuguese.failureText).toContain('cerca de 500 MB')
     expect(portuguese.rows[0]!.canInstall).toBe(true)
-    expect(voiceEngineCardVm(state, 'en-US').failureText).toContain('499 MB free, about 500 MB needed')
+    expect(voiceEngineCardVm(state, 'en-US').failureText).toContain('499 MB were free, about 500 MB needed')
   })
 
   it('stays quiet without a shortage and while a new attempt runs', () => {

@@ -324,11 +324,16 @@ export async function ensureKokoroInstalled(layout: KokoroLayout, deps: KokoroIn
   // 0. Free space, only when something heavy is still missing ------------------
   const pinsMatch = state?.pipRequirements?.join('|') === KOKORO_PIP_REQUIREMENTS.join('|')
   // A venv alone proves nothing: an attempt that died inside pip leaves one
-  // behind. The voices bundle is built by that venv AFTER pip, so it does.
-  const packagesReady = deps.existsSync(layout.venvPython) && (pinsMatch || deps.existsSync(layout.voicesNpz))
+  // behind. A finished install records its pins (a different record means pip
+  // has an upgrade to do); without a record, the voices bundle - built by that
+  // venv AFTER pip - is the proof.
+  const packagesReady = deps.existsSync(layout.venvPython)
+    && (state ? pinsMatch : deps.existsSync(layout.voicesNpz))
+  // Size only here (cheap); a wrong size is downloaded again by step 6.
+  const modelWhole = deps.existsSync(layout.modelFile) && deps.statSync(layout.modelFile).size === KOKORO_MODEL_BYTES
   const neededBytes = !packagesReady
     ? KOKORO_FULL_INSTALL_FREE_BYTES
-    : deps.existsSync(layout.modelFile) ? 0 : KOKORO_MODEL_ONLY_FREE_BYTES
+    : modelWhole ? 0 : KOKORO_MODEL_ONLY_FREE_BYTES
   if (neededBytes > 0) {
     const freeBytes = await deps.freeBytes?.(layout.rootDir)
     if (freeBytes !== undefined && freeBytes < neededBytes)
