@@ -42,7 +42,8 @@ function windowsDpapi(command: 'Protect' | 'Unprotect', input: Buffer): Buffer {
     env: { SystemRoot: windowsDirectory, WINDIR: windowsDirectory },
     input,
     maxBuffer: 16384,
-    timeout: 5000,
+    // Mesma folga da escrita privada: a primeira abertura do PowerShell pode passar de 5 s.
+    timeout: 15_000,
     windowsHide: true,
   })
   if (child.error || child.status !== 0 || !child.stdout?.length)
