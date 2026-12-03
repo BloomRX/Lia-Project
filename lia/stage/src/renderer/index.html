@@ -92,7 +92,7 @@
       <form>
         <label for="message" data-translate>Mensagem</label>
         <textarea id="message" rows="3" maxlength="8000" aria-describedby="voice-shortcuts" aria-keyshortcuts="Control+Enter" required></textarea>
-        <p id="voice-shortcuts" data-translate>Ctrl + Shift + M grava ou para. Esc cancela. Ctrl + Enter envia pelo campo Mensagem. Ctrl + V cola uma imagem, e dá para arrastá-la até o campo.</p>
+        <p id="voice-shortcuts" data-translate>Ctrl + Shift + M grava ou para. Esc cancela a gravação ou para o áudio. Ctrl + Enter envia pelo campo Mensagem. Ctrl + V cola uma imagem, e dá para arrastá-la até o campo.</p>
         <div>
           <button id="draft-save" type="button" disabled data-translate>Guardar rascunho</button>
           <span id="saved-draft-actions" hidden>
@@ -164,7 +164,7 @@
       </div>
       <div id="voice" hidden>
         <button id="speak" type="button" data-translate>Ouvir resposta</button>
-        <button id="speak-stop" type="button" disabled data-translate>Parar áudio</button>
+        <button id="speak-stop" type="button" aria-keyshortcuts="Escape" disabled data-translate>Parar áudio</button>
         <audio controls hidden aria-label="Resposta da Lia"></audio>
         <p id="voice-status" role="status"></p>
       </div>
@@ -414,6 +414,7 @@
     <script type="module" src="./chat.js"></script>
     <script type="module" src="./recording.js"></script>
     <script type="module" src="./image-input.js"></script>
+    <script type="module" src="./speech-keys.js"></script>
     <script type="module" src="./avatar.js"></script>
     <script type="module" src="./hub-catalog.js"></script>
   </body>
