@@ -28,6 +28,12 @@ const saving = ref(false)
 const translatedLanguages = ['', 'pt-BR', 'en-US']
 const savedLanguage = ref('')
 const untranslatedLanguage = computed(() => translatedLanguages.includes(savedLanguage.value) ? '' : savedLanguage.value)
+// The Stage only accepts the default card or the id of a card it imported; any other text stops every conversation.
+const defaultCards = ['', 'lia', 'lia-default']
+const savedCard = ref('')
+const defaultCard = computed(() => defaultCards.includes(savedCard.value) ? savedCard.value : 'lia-default')
+const importedCard = computed(() => /^card-[a-f0-9]{64}$/.test(savedCard.value) ? savedCard.value : '')
+const unknownCard = computed(() => defaultCards.includes(savedCard.value) || importedCard.value ? '' : savedCard.value)
 const feedback = ref<'saved' | 'failed' | 'loadFailed' | 'managedSelection' | 'staleSelection' | 'selectionReadFailed' | ''>('')
 const loading = ref(true)
 const readable = computed(() => config.value?.status === 'missing' || (config.value?.status === 'ok' && !!config.value.snapshot && typeof config.value.snapshot === 'object' && !Array.isArray(config.value.snapshot)))
@@ -47,6 +53,11 @@ const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value
       keyNote: 'The key is never written to the file — it stays encrypted in the system vault.',
       personality: 'Personality',
       activeCard: 'Active card',
+      cardDefault: 'Lia (default)',
+      cardImported: 'Card imported in the conversation',
+      cardUnknown: 'not recognised',
+      cardUnknownNote: 'This value is not a card, and conversations do not work with it. Choose Lia (default) and save.',
+      cardNote: 'Import or edit cards in the conversation, under Personality.',
       voice: 'Voice',
       voiceService: 'Preferred voice service',
       voiceServicePlaceholder: 'voice service identifier',
@@ -84,6 +95,11 @@ const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value
       keyNote: 'A chave nunca vai para o arquivo — ela fica criptografada no cofre do sistema.',
       personality: 'Personalidade',
       activeCard: 'Cartão ativo',
+      cardDefault: 'Lia (padrão)',
+      cardImported: 'Cartão importado na conversa',
+      cardUnknown: 'não reconhecido',
+      cardUnknownNote: 'Este valor não é um cartão, e a conversa não funciona com ele. Escolha Lia (padrão) e salve.',
+      cardNote: 'Importe ou edite cartões na conversa, em Personalidade.',
       voice: 'Voz',
       voiceService: 'Serviço de voz preferido',
       voiceServicePlaceholder: 'identificador do serviço de voz',
@@ -125,6 +141,7 @@ async function reload() {
   form.modelId = snapshot?.provider?.chat?.preferred?.modelId ?? ''
   form.apiKey = ''
   form.activeCardId = snapshot?.persona?.activeCardId ?? ''
+  savedCard.value = form.activeCardId
   form.voiceProviderId = snapshot?.voice?.tts?.preferred?.providerId ?? ''
   form.voiceId = snapshot?.voice?.tts?.preferred?.voiceId ?? ''
   form.language = snapshot?.preferences?.language ?? ''
@@ -244,8 +261,24 @@ async function save() {
         <h3>{{ text.personality }}</h3>
         <label class="field">
           {{ text.activeCard }}
-          <input v-model="form.activeCardId" placeholder="lia-default" spellcheck="false">
+          <select v-model="form.activeCardId" name="activeCard">
+            <option :value="defaultCard">
+              {{ text.cardDefault }}
+            </option>
+            <option v-if="importedCard" :value="importedCard">
+              {{ text.cardImported }} ({{ importedCard.slice(0, 13) }}…)
+            </option>
+            <option v-if="unknownCard" :value="unknownCard">
+              {{ unknownCard }} ({{ text.cardUnknown }})
+            </option>
+          </select>
         </label>
+        <p v-if="unknownCard && form.activeCardId === unknownCard" class="field-note" role="status">
+          {{ text.cardUnknownNote }}
+        </p>
+        <p class="dim field-note">
+          {{ text.cardNote }}
+        </p>
       </div>
 
       <div class="card">
@@ -264,7 +297,7 @@ async function save() {
         <h3>{{ text.appearance }}</h3>
         <label class="field">
           {{ text.language }}
-          <select v-model="form.language">
+          <select v-model="form.language" name="language">
             <option value="">
               {{ text.defaultLanguage }}
             </option>

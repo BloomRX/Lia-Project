@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Cartão ativo deixa de ser texto livre.** Nas Configurações, qualquer texto que não fosse a Lia padrão ou o identificador de um cartão importado fazia toda conversa ser recusada, com uma mensagem sobre IA local. O campo virou uma lista: Lia (padrão), o cartão importado quando houver e, se um valor inválido já estiver salvo, ele mesmo, marcado como não reconhecido e com a orientação. Nada muda sem salvar; importar e editar continuam na seção Personalidade da conversa. Testes no navegador cobrem os três casos. Não conferido no Electron, e a recusa da conversa vem da leitura de `resolveRoute`.
+
 - **Subtítulo da Home em inglês.** O texto abaixo do nome da Lia ficava em português com o Launcher em inglês. A varredura de idioma não o acusava porque procurava acentos e uma lista de palavras; a lista cresceu e passou a falhar com o texto antigo antes da correção. Conferido no navegador de teste, sem Electron.
 
 - **Só idiomas com tradução.** As Configurações deixaram de oferecer Español: a interface caía em português e a preferência seguia para a voz local, que podia ler respostas em português com pronúncia espanhola. Quem já tinha `es` salvo vê o valor marcado como sem tradução, com a orientação de escolher Português ou English; nada muda sem salvar. Testes no navegador cobrem as opções, o aviso e a preservação do valor. O aviso não foi conferido no Electron, e o efeito na pronúncia vem da leitura do código, sem audição.
