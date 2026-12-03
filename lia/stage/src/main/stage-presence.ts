@@ -265,7 +265,8 @@ export function createStagePresence(options: {
       if (!result?.ok)
         return undefined
       const { config, displays } = result.state
-      return { displays, monitorId: config.monitorId, allMonitors: config.allMonitors, pauseOnFullscreen: config.pauseOnFullscreen, scale: config.scale }
+      const { monitorId, allMonitors, scale, paused, pinned, hideOnHover, alwaysOnTop, pauseOnFullscreen } = config
+      return { displays, monitorId, allMonitors, scale, paused, pinned, hideOnHover, alwaysOnTop, pauseOnFullscreen }
     },
     takeAsset(event: Electron.IpcMainInvokeEvent) {
       if (!ownsOverlay(event))
@@ -301,7 +302,7 @@ export function createStagePresence(options: {
         // The product config rejects values outside its own range.
         return typeof scale === 'number' && (await current.set({ ...result.state.config, scale })).ok
       }
-      if (action !== 'paused' && action !== 'pinned' && action !== 'hideOnHover' && action !== 'pauseOnFullscreen')
+      if (action !== 'paused' && action !== 'pinned' && action !== 'hideOnHover' && action !== 'alwaysOnTop' && action !== 'pauseOnFullscreen')
         return false
       return (await current.set({ ...result.state.config, [action]: !result.state.config[action] })).ok
     },

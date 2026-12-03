@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Controles da Presença mostram o que está ligado.** Pausar movimento, fixar no lugar, ocultar ao passar o mouse, ocultar em tela cheia e o novo **Manter à frente das janelas** usam `aria-pressed`, com marca e borda quando ligados. Os rótulos que diziam "ou" e "alternar" passaram a nomear o estado, em pt-BR e en-US. O gate `check-native-presence.mjs` no Electron Windows conferiu os estados, a troca de nível da janela e a gravação. Passaram 119 testes do Stage, typecheck e lint. O leitor de tela não foi testado.
+
 - **Tamanho do avatar no desktop.** O Stage oferece 75%, 100%, 125% e 150% para a Presença. A janela muda de tamanho onde está, sem voltar à posição inicial, e a escolha fica na configuração do produto. O gate `check-native-presence.mjs` no Electron Windows, com VRM sintético, conferiu as dimensões, os botões alinhados e sem corte, a gravação e o retorno em 125% depois de reiniciar. Passaram 173 testes do core, 119 do Stage, typecheck e lint. Não foi visto com um VRM real nem em monitor com escala fracionária, e 50% (aceito pela configuração) não é oferecido.
 
 - **Primeiro uso em inglês.** A escolha "Como você quer começar?" da Home agora acompanha o idioma. A lacuna passou pela varredura anterior porque o teste simulava a configuração já concluída; uma varredura no Electron Windows real, em inglês e com perfil novo, a encontrou. Teste no navegador cobre os dois idiomas com a configuração pendente.

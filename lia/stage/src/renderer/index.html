@@ -44,6 +44,9 @@
       form > div > button[type="submit"]:not(#suggest-clock) { background: var(--lia-foundation-action); color: var(--lia-foundation-on-action); }
       form > div > button[type="submit"]:not(#suggest-clock):hover:not(:disabled) { background: var(--lia-foundation-action-hover); }
       button:disabled { opacity: .55; }
+      /* On state shows by mark and border, not by color alone; aria-pressed already tells assistive technology. */
+      [data-presence][aria-pressed="true"] { border-color: var(--lia-foundation-focus); box-shadow: inset 0 0 0 1px var(--lia-foundation-focus); }
+      [data-presence][aria-pressed="true"]::before { content: '✓ ' / ''; }
       :focus-visible, .proposal-actions button:focus { outline: 2px solid var(--lia-foundation-focus); outline-offset: 2px; }
       @media (forced-colors: active) { :focus-visible, .proposal-actions button:focus { outline-color: Highlight; } }
       #status { min-height: 1.6em; color: var(--lia-foundation-muted); }
@@ -216,9 +219,10 @@
           <button id="avatar-save" type="button" data-translate>Lembrar este avatar</button>
           <button id="avatar-show" type="button" data-translate>Mostrar no desktop</button>
           <button id="avatar-hide" type="button" disabled data-translate>Ocultar do desktop</button>
-          <button type="button" data-presence="paused" disabled data-translate>Pausar ou retomar</button>
-          <button type="button" data-presence="pinned" disabled data-translate>Fixar ou soltar</button>
-          <button type="button" data-presence="hideOnHover" disabled data-translate>Alternar ocultação ao passar o mouse</button>
+          <button type="button" data-presence="paused" aria-pressed="false" disabled data-translate>Pausar movimento</button>
+          <button type="button" data-presence="pinned" aria-pressed="false" disabled data-translate>Fixar no lugar</button>
+          <button type="button" data-presence="hideOnHover" aria-pressed="false" disabled data-translate>Ocultar ao passar o mouse</button>
+          <button type="button" data-presence="alwaysOnTop" aria-pressed="false" disabled data-translate>Manter à frente das janelas</button>
           <button type="button" data-presence="pauseOnFullscreen" aria-pressed="false" disabled data-translate>Ocultar avatar quando o chat estiver em tela cheia</button>
           <button type="button" data-presence="home" disabled data-translate>Voltar ao início</button>
           <button type="button" data-presence="set-home" disabled data-translate>Salvar posição inicial</button>
