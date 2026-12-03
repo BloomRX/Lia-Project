@@ -1,3 +1,5 @@
+const languageChanged = 'O idioma da Lia mudou. Feche e abra a conversa de novo para aplicar. O que não foi salvo se perde ao fechar.'
+
 const english = new Map([
   ['Voltar à conversa', 'Return to conversation'],
   ['Ações da Presença', 'Presence actions'],
@@ -455,6 +457,7 @@ const english = new Map([
   ['Preferência salva.', 'Preference saved.'],
   ['Escreva uma nota para salvar.', 'Write a note to save.'],
   ['Nota salva.', 'Note saved.'],
+  [languageChanged, 'The Lia language changed. Close the chat and open it again to apply it. Anything not saved is lost when it closes.'],
 ])
 
 export function stageLocale(value: unknown): 'pt-BR' | 'en-US' {
@@ -463,4 +466,11 @@ export function stageLocale(value: unknown): 'pt-BR' | 'en-US' {
 
 export function stageText(locale: string, text: string): string {
   return locale === 'en-US' ? english.get(text) ?? text : text
+}
+
+// A janela traduz os textos ao abrir. Se o idioma do produto mudar depois, o aviso sai no idioma novo; nada é recarregado sozinho,
+// para não perder rascunho, anexo nem uma conversa sem histórico.
+export function languageNotice(shown: 'pt-BR' | 'en-US', preference: unknown): { lang: 'pt-BR' | 'en-US', text: string } | undefined {
+  const lang = stageLocale(preference)
+  return lang === shown ? undefined : { lang, text: stageText(lang, languageChanged) }
 }
