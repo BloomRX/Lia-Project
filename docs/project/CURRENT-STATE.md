@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Diagnósticos diz quando uma leitura falha.** Se as marcas de inicialização ou o contrato com o stage não pudessem ser lidos, a tela mostrava "nenhuma marca registrada" e um quadro vazio, e a primeira falha impedia a leitura seguinte. Cada parte agora tem carregando, erro e "Tentar de novo" próprios, em português e inglês. Saiu também a leitura do estado do runtime, que a tela fazia e não mostrava. Testes no navegador com respostas simuladas; a falha não foi provocada no Electron.
+
 - **Salvar as Configurações não apaga mais o modelo da voz.** A gravação substitui o alvo de voz inteiro, e a tela reenviava serviço e voz sem o modelo, que ela não mostra: trocar só o idioma deixava a voz remota sem modelo, e o Stage passava a recusar a síntese. Agora a voz só é enviada quando a pessoa a altera, e o modelo é mantido quando o serviço é o mesmo. Testes no navegador cobrem os três casos; os dois do modelo falham com a gravação anterior. Não conferido no Electron nem com serviço de voz real.
 
 - **Cartão ativo deixa de ser texto livre.** Nas Configurações, qualquer texto que não fosse a Lia padrão ou o identificador de um cartão importado fazia toda conversa ser recusada, com uma mensagem sobre IA local. O campo virou uma lista: Lia (padrão), o cartão importado quando houver e, se um valor inválido já estiver salvo, ele mesmo, marcado como não reconhecido e com a orientação. Nada muda sem salvar; importar e editar continuam na seção Personalidade da conversa. Testes no navegador cobrem os três casos. Não conferido no Electron, e a recusa da conversa vem da leitura de `resolveRoute`.

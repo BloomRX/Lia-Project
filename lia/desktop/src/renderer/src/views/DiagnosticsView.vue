@@ -17,6 +17,8 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       stageState: 'Stage state', voices: 'Imported voices', config: 'Configuration document',
       timings: 'Startup evidence', noTimings: 'no marks recorded yet', bridge: 'Stage contract (read only)',
       paths: 'Canonical paths', userData: 'User data', voiceLibrary: 'Voice library',
+      loading: 'Loading…', retry: 'Try again',
+      timingsFailed: 'Could not read the startup marks.', bridgeFailed: 'Could not read the Stage contract.',
     }
   : {
       title: 'Diagnósticos', summary: 'Resumo', unknown: 'desconhecido', yes: 'sim', no: 'não',
@@ -24,16 +26,34 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       stageState: 'Estado do stage', voices: 'Vozes importadas', config: 'Documento de configuração',
       timings: 'Evidência de inicialização', noTimings: 'nenhuma marca registrada ainda', bridge: 'Contrato com o stage (somente leitura)',
       paths: 'Caminhos canônicos', userData: 'Dados do usuário', voiceLibrary: 'Biblioteca de vozes',
+      loading: 'Carregando…', retry: 'Tentar de novo',
+      timingsFailed: 'Não foi possível ler as marcas de inicialização.', bridgeFailed: 'Não foi possível ler o contrato com o stage.',
     })
 
+type LoadState = 'failed' | 'loading' | 'ready'
 const timings = ref<{ ms: number, name: string }[]>([])
+const timingsState = ref<LoadState>('loading')
 const bridge = ref<any>(undefined)
-const runtime = ref<any>(undefined)
+const bridgeState = ref<LoadState>('loading')
 
-onMounted(async () => {
-  timings.value = await props.api?.timings?.() ?? []
-  bridge.value = await props.api?.bridge?.()
-  runtime.value = await props.api?.runtimeState?.()
+// Each reading fails on its own: this page is where someone looks when
+// something is already wrong, so a failure must not read as an empty result.
+async function load(state: typeof timingsState, read: () => Promise<void>): Promise<void> {
+  state.value = 'loading'
+  try {
+    await read()
+    state.value = 'ready'
+  }
+  catch {
+    state.value = 'failed'
+  }
+}
+const loadTimings = () => load(timingsState, async () => { timings.value = await props.api?.timings?.() ?? [] })
+const loadBridge = () => load(bridgeState, async () => { bridge.value = await props.api?.bridge?.() })
+
+onMounted(() => {
+  void loadTimings()
+  void loadBridge()
 })
 
 function row(label: string, value: unknown): { label: string, value: string } {
@@ -70,7 +90,18 @@ function row(label: string, value: unknown): { label: string, value: string } {
 
     <div class="card">
       <h3>{{ copy.timings }}</h3>
-      <p v-if="!timings.length" class="dim">
+      <p v-if="timingsState === 'loading'" class="dim" role="status">
+        {{ copy.loading }}
+      </p>
+      <div v-else-if="timingsState === 'failed'">
+        <p role="alert">
+          {{ copy.timingsFailed }}
+        </p>
+        <button type="button" @click="loadTimings">
+          {{ copy.retry }}
+        </button>
+      </div>
+      <p v-else-if="!timings.length" class="dim">
         {{ copy.noTimings }}
       </p>
       <table v-else>
@@ -87,7 +118,18 @@ function row(label: string, value: unknown): { label: string, value: string } {
 
     <div class="card">
       <h3>{{ copy.bridge }}</h3>
-      <pre>{{ bridge }}</pre>
+      <p v-if="bridgeState === 'loading'" class="dim" role="status">
+        {{ copy.loading }}
+      </p>
+      <div v-else-if="bridgeState === 'failed'">
+        <p role="alert">
+          {{ copy.bridgeFailed }}
+        </p>
+        <button type="button" @click="loadBridge">
+          {{ copy.retry }}
+        </button>
+      </div>
+      <pre v-else>{{ bridge }}</pre>
     </div>
 
     <div class="card">
