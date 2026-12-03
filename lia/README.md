@@ -294,7 +294,8 @@ O controle de presença em `lia/core/src/presence/service.ts` recebe as
 operações de janela, tela e persistência por contrato. A prévia usa esse
 controle em uma janela transparente separada, com passagem de cliques.
 O chat abre e oculta o avatar e oferece controles de pausa, fixação e
-posição inicial, além da ocultação ao passar o ponteiro. **Tamanho do
+posição inicial, além da ocultação ao passar o ponteiro e de manter o
+avatar à frente das janelas. Os controles ligados aparecem marcados. **Tamanho do
 avatar** oferece 75%, 100%, 125% e 150%: a janela muda de tamanho onde
 está, dentro da área do monitor. A janela de presença encerra junto com a
 janela de chat.

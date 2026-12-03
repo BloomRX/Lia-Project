@@ -93,7 +93,9 @@ async function refreshMonitors() {
   const state = await window.liaStagePresence.displays()
   if (!state)
     throw new Error('presence-displays')
-  document.querySelector('[data-presence="pauseOnFullscreen"]').setAttribute('aria-pressed', String(state.pauseOnFullscreen))
+  // Toggle buttons carry aria-pressed in the markup; each one is named after its config field.
+  for (const toggle of commands.filter(command => command.hasAttribute('aria-pressed')))
+    toggle.setAttribute('aria-pressed', String(state[toggle.dataset.presence]))
   const options = [
     new Option(t('Monitor atual'), 'current'),
     new Option(t('Todos os monitores'), 'all'),
@@ -151,7 +153,7 @@ for (const command of commands) {
   command.addEventListener('click', () => void operate(async () => {
     if (!await window.liaStagePresence.command(command.dataset.presence))
       throw new Error('presence')
-    if (command.dataset.presence === 'pauseOnFullscreen')
+    if (command.hasAttribute('aria-pressed'))
       await refreshMonitors()
     status.textContent = t('Presença atualizada.')
   }))
