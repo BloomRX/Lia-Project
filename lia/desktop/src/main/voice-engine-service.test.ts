@@ -156,3 +156,29 @@ describe('createLiaVoiceEngineService (7.9G product Voice Engine surface)', () =
     expect(installImpl).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('voice install on a full disk', () => {
+  it('keeps the shortage on the surface until the next attempt', async () => {
+    let free: number | undefined = 100
+    const { deps } = makeDeps({
+      installImpl: async () => {
+        if (free !== undefined)
+          throw Object.assign(new Error('not enough free disk space'), { freeBytes: free, neededBytes: 500, step: 'disk' })
+      },
+    })
+    const service = createLiaVoiceEngineService(deps)
+    expect(await service.install()).toEqual({ status: 'failed' })
+    expect(await service.state()).toMatchObject({ diskShortage: { freeBytes: 100, neededBytes: 500 }, phase: 'error' })
+
+    free = undefined
+    expect(await service.install()).toEqual({ status: 'installed' })
+    expect((await service.state()).diskShortage).toBeUndefined()
+  })
+
+  it('does not invent a shortage for other failures', async () => {
+    const { deps } = makeDeps({ installError: new Error('pip failed') })
+    const service = createLiaVoiceEngineService(deps)
+    await service.install()
+    expect((await service.state()).diskShortage).toBeUndefined()
+  })
+})

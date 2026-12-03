@@ -15,6 +15,7 @@
 export const LIA_VOICE_ENGINE_STRINGS = {
   'en-US': {
     'lia.voice.engines.install.action': 'Install voice',
+    'lia.voice.engines.install.disk': 'Not enough disk space to install the voice: {free} MB free, about {needed} MB needed. Free up space on the drive where Lia keeps the voice and try again.',
     'lia.voice.engines.install.failed': 'The voice could not finish installing. Try again.',
     'lia.voice.engines.install.hint': 'Installs a new local Lia voice on this computer. It takes a few minutes on the first time.',
     'lia.voice.engines.kokoro.name': 'Kokoro',
@@ -53,6 +54,7 @@ export const LIA_VOICE_ENGINE_STRINGS = {
   },
   'pt-BR': {
     'lia.voice.engines.install.action': 'Instalar voz',
+    'lia.voice.engines.install.disk': 'Falta espaço em disco para instalar a voz: há {free} MB livres e são necessários cerca de {needed} MB. Libere espaço na unidade onde a Lia guarda a voz e tente novamente.',
     'lia.voice.engines.install.failed': 'Não foi possível concluir a instalação da voz. Tente novamente.',
     'lia.voice.engines.install.hint': 'Instala uma nova voz local da Lia neste computador. Na primeira vez, pode levar alguns minutos.',
     'lia.voice.engines.kokoro.name': 'Kokoro',

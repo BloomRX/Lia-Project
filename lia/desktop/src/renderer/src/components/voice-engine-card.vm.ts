@@ -23,6 +23,8 @@ export interface VoiceEngineRowVm {
 }
 
 export interface VoiceEngineCardVm {
+  /** Why the last install stopped, when the answer is known and actionable. */
+  failureText?: string
   /** Banner under the card title, when one applies. */
   hintKey?: LiaVoiceEngineStringKey
   locale: ReturnType<typeof pickVoiceEngineLocale>
@@ -62,7 +64,18 @@ export function voiceEngineCardVm(state: LiaVoiceEngineSurfaceState, languagePre
     }
   })
 
+  const shortage = state.phase === 'installing' ? undefined : state.diskShortage
+
   return {
+    ...(shortage
+      ? {
+          failureText: voiceEngineText(locale, 'lia.voice.engines.install.disk', {
+            // Round against the user's favour so the two numbers never look equal.
+            free: Math.floor(shortage.freeBytes / 1_048_576),
+            needed: Math.ceil(shortage.neededBytes / 1_048_576),
+          }),
+        }
+      : {}),
     locale,
     rows,
     title: voiceEngineText(locale, 'lia.voice.engines.title'),

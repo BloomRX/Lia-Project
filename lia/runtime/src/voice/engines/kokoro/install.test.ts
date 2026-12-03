@@ -7,7 +7,9 @@ import { describe, expect, it } from 'vitest'
 import { ensureKokoroInstalled, parsePyLauncherInventory } from './install'
 import { resolveKokoroLayout } from './layout'
 import {
+  KOKORO_FULL_INSTALL_FREE_BYTES,
   KOKORO_MODEL_BYTES,
+  KOKORO_MODEL_ONLY_FREE_BYTES,
   KOKORO_MODEL_SHA256,
   KOKORO_MODEL_SHARD_URLS,
   KOKORO_MODEL_URL_PRIMARY,
@@ -331,5 +333,44 @@ describe('kokoro install (engine-owned, sha256-pinned, idempotent)', () => {
   it('venv interpreter convention: Scripts/python.exe on win32, bin/python elsewhere', () => {
     expect(resolveKokoroLayout({ home: 'C:/Lia/runtimes', platform: 'win32' }).venvPython).toMatch(/Scripts[\\/]python\.exe$/)
     expect(resolveKokoroLayout({ home: '/run/lia', platform: 'linux' }).venvPython).toMatch(/bin[\\/]python$/)
+  })
+})
+
+describe('kokoro install: free disk space', () => {
+  it('refuses a from-scratch install on a full volume before running or downloading anything', async () => {
+    const log = freshLog()
+    const { deps, layout } = fakeDeps(log)
+    const freeBytes = KOKORO_FULL_INSTALL_FREE_BYTES - 1
+    deps.freeBytes = async () => freeBytes
+    await expect(ensureKokoroInstalled(layout, deps)).rejects.toMatchObject({
+      freeBytes,
+      neededBytes: KOKORO_FULL_INSTALL_FREE_BYTES,
+      step: 'disk',
+    })
+    expect([log.runs, log.downloads, log.appends, log.writes]).toEqual([[], [], [], []])
+  })
+
+  it('asks only for room for the model when that is all that is missing', async () => {
+    const log = freshLog()
+    const { deps, layout } = fakeDeps(log, { preInstalled: true })
+    deps.rmSync(layout.modelFile)
+    deps.freeBytes = async () => 0
+    await expect(ensureKokoroInstalled(layout, deps)).rejects.toMatchObject({ neededBytes: KOKORO_MODEL_ONLY_FREE_BYTES, step: 'disk' })
+    expect(log.downloads).toEqual([])
+  })
+
+  it('does not ask for space when nothing heavy is missing', async () => {
+    const log = freshLog()
+    const { deps, layout } = fakeDeps(log, { preInstalled: true })
+    deps.freeBytes = async () => 0
+    expect((await ensureKokoroInstalled(layout, deps)).installed).toBe(true)
+  })
+
+  it('installs when there is enough room or when the free space cannot be known', async () => {
+    for (const answer of [KOKORO_FULL_INSTALL_FREE_BYTES, undefined]) {
+      const { deps, layout } = fakeDeps(freshLog())
+      deps.freeBytes = async () => answer
+      expect((await ensureKokoroInstalled(layout, deps)).installed).toBe(true)
+    }
   })
 })
