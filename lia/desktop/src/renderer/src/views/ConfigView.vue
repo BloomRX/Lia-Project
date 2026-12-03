@@ -24,6 +24,10 @@ const form = reactive({
   voiceProviderId: '',
 })
 const saving = ref(false)
+// The product is translated to these. A value saved earlier outside them stays visible and unchanged until another one is saved.
+const translatedLanguages = ['', 'pt-BR', 'en-US']
+const savedLanguage = ref('')
+const untranslatedLanguage = computed(() => translatedLanguages.includes(savedLanguage.value) ? '' : savedLanguage.value)
 const feedback = ref<'saved' | 'failed' | 'loadFailed' | 'managedSelection' | 'staleSelection' | 'selectionReadFailed' | ''>('')
 const loading = ref(true)
 const readable = computed(() => config.value?.status === 'missing' || (config.value?.status === 'ok' && !!config.value.snapshot && typeof config.value.snapshot === 'object' && !Array.isArray(config.value.snapshot)))
@@ -52,6 +56,8 @@ const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value
       language: 'Product language',
       defaultLanguage: 'Default (Portuguese)',
       languageNote: 'Choose the language used by the Launcher. Some error messages may still appear in Portuguese.',
+      untranslated: 'no translation',
+      untranslatedNote: 'Lia has no translation for this language, and the local voice may read answers with its pronunciation. Choose Português or English and save.',
       save: 'Save configuration',
       saving: 'Saving…',
       saved: 'Configuration saved. New conversations will use these settings.',
@@ -87,6 +93,8 @@ const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value
       language: 'Idioma do produto',
       defaultLanguage: 'Padrão (Português)',
       languageNote: 'Escolha o idioma usado pelo Launcher. Algumas mensagens de erro ainda podem aparecer em português.',
+      untranslated: 'sem tradução',
+      untranslatedNote: 'A Lia não tem tradução para este idioma, e a voz local pode ler as respostas com a pronúncia dele. Escolha Português ou English e salve.',
       save: 'Salvar configuração',
       saving: 'Salvando…',
       saved: 'Configuração salva. Novas conversas usarão estes valores.',
@@ -120,6 +128,7 @@ async function reload() {
   form.voiceProviderId = snapshot?.voice?.tts?.preferred?.providerId ?? ''
   form.voiceId = snapshot?.voice?.tts?.preferred?.voiceId ?? ''
   form.language = snapshot?.preferences?.language ?? ''
+  savedLanguage.value = form.language
   feedback.value = ''
 }
 
@@ -265,11 +274,14 @@ async function save() {
             <option value="en-US">
               English (US)
             </option>
-            <option value="es">
-              Español
+            <option v-if="untranslatedLanguage" :value="untranslatedLanguage">
+              {{ untranslatedLanguage }} ({{ text.untranslated }})
             </option>
           </select>
         </label>
+        <p v-if="untranslatedLanguage && form.language === untranslatedLanguage" class="field-note" role="status">
+          {{ text.untranslatedNote }}
+        </p>
         <p class="dim field-note">
           {{ text.languageNote }}
         </p>
@@ -303,6 +315,7 @@ code { color: var(--lia-magenta); font-size: 12px; word-break: break-all; }
   padding: 8px 10px;
 }
 .field-note { font-size: 12px; margin: 0; }
+.field-note + .field-note { margin-top: 8px; }
 .actions { align-items: center; display: flex; gap: 12px; }
 .feedback { font-size: 13px; }
 </style>
