@@ -17,6 +17,7 @@ const stage = fileURLToPath(new URL('../../stage/', import.meta.url))
 const transcript = 'Transcrição sintética.'
 const option = 'Parar sozinho quando eu terminar de falar'
 const listening = 'Gravando… paro sozinho quando você terminar de falar.'
+const unheard = 'Ainda não ouvi sua voz. Confira o microfone escolhido.'
 const rate = 48_000
 const speech = { before: 0.5, during: 2, after: 12 }
 
@@ -170,9 +171,17 @@ try {
   assert.equal(await checkbox().isChecked(), true, 'A escolha deve sobreviver à reabertura.')
   await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).click()
   await page.getByText(listening, { exact: true }).waitFor()
-  await stillRecording(page, listening)
+  await stillRecording(page, unheard)
   const silentPeak = await peak(page)
   assert.ok(silentPeak < 0.012, `O arquivo silencioso não deveria ter som (pico ${silentPeak}).`)
+
+  // O aviso de que nada foi ouvido não depende da opção de parar sozinho.
+  await checkbox().uncheck()
+  await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).click()
+  await page.getByText('Gravando…', { exact: true }).waitFor()
+  await page.getByText(unheard, { exact: true }).waitFor()
+  await page.screenshot({ path: join(root, 'unheard.png'), fullPage: true })
+  await stillRecording(page, unheard)
   assert.equal(requests, 1)
 
   const report = {
@@ -181,6 +190,7 @@ try {
     optionOffKeptRecording: true,
     stoppedAfterMs,
     silenceKeptRecording: true,
+    unheardVoiceWarned: true,
     preferenceSurvivedRestart: true,
     speechPeak: offPeak,
     silentPeak,
