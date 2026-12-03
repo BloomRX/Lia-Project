@@ -457,6 +457,7 @@ const english = new Map([
   ['Preferência salva.', 'Preference saved.'],
   ['Escreva uma nota para salvar.', 'Write a note to save.'],
   ['Nota salva.', 'Note saved.'],
+  ['Capacidades publicadas', 'Published capabilities'],
   [languageChanged, 'The Lia language changed. Close the chat and open it again to apply it. Anything not saved is lost when it closes.'],
 ])
 
