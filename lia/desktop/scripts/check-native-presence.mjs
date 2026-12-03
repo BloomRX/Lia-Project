@@ -579,6 +579,17 @@ async function run() {
     await englishAction.getByRole('button', { name: 'Pending projects', exact: true }).waitFor()
     await englishAction.getByRole('button', { name: 'Return to conversation', exact: true }).waitFor()
     await englishAction.screenshot({ path: join(root, 'captures', 'presenca-en-US.png') })
+    // Idioma trocado com a Presença aberta: os botões trocam quando o ponteiro chega, nos dois sentidos, sem recarregar a janela.
+    await englishAction.evaluate(() => { window.liaSamePage = true })
+    for (const [language, projects, title] of [['pt-BR', 'Projetos pendentes', 'Ações da Presença'], ['en-US', 'Pending projects', 'Presence actions']]) {
+      await writeFile(configFile, JSON.stringify({ ...config, preferences: { ...config.preferences, language } }))
+      await englishAction.mouse.move(400, 400)
+      await englishAction.mouse.move(20, 20)
+      await englishAction.getByRole('button', { name: projects, exact: true }).waitFor()
+      assert.equal(await englishAction.title(), title)
+      assert.equal(await englishAction.evaluate(() => document.documentElement.lang), language)
+    }
+    assert.equal(await englishAction.evaluate(() => window.liaSamePage), true)
     await englishChat.close()
     const report = { syntheticVrm: true, expressionProjection: 'typed fixture phase and synthetic chat reply changed pixels; neutral restored', packagedAvatarOpened: true, live2dLimitationVisible: true, incompleteLive2dRejected: true, personaUnchanged: true, animatedFramesDiffer: true, invalidOverlayRejected: true, externalTextureRejected: true, moved, pinned: true, home: true, syntheticHover: hover, stageFullscreen, rendererMetrics: fullscreenResult.rendererMetrics, fullscreenPreferencePersisted: true, connectedDisplays: displays.displays.length, secondDisplayPlacement: secondDisplay ? 'PASS' : 'NOT RUN', syntheticDisplayRecovery: displayRecovery, hidden: true, closedWithChat: true,
       returnToChat: { actionWindowOnly: true, ignoredProgrammaticClick: true, restoredMinimizedWindow: true,
@@ -587,7 +598,7 @@ async function run() {
       pendingProjects: { actionWindowOnly: true, noProjectDataInPresence: true, ignoredProgrammaticClick: true,
         distinctHitAreas: true, emptyState: true, restoresStageAndFocusesList: true, opensWithoutToggleEvent: true, noAutomaticSwitch: true,
         defersUntilDialogCloses: true, canceledSwitchPreservesDraft: true,
-        opensChosenProject: true, zeroModelRequests: true, englishLabelsAfterRestart: true,
+        opensChosenProject: true, zeroModelRequests: true, englishLabelsAfterRestart: true, labelsFollowLanguageWhileOpen: 'on pointer enter, without reload',
         input: 'trusted Chromium click and injected cursor position' } }
     await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
     console.log(JSON.stringify(report))
