@@ -31,7 +31,7 @@ import { classifyInstallLocation, inspectInstallLocationTarget } from '@lia/core
 import { liaProductPaths } from '@lia/core/paths/product-paths'
 import { brainRoutingModeUpdate, readBrainRoutingMode, readLiaProductConfig, updateLiaProductConfig } from '@lia/core/product/config'
 import { createLiaSecretVault } from '@lia/core/secrets/vault'
-import { createLiaVoiceProfileStore, findMissingFiles } from '@lia/core/voices/profiles'
+import { createLiaVoiceProfileStore, findMissingFiles, VOICE_ENGINES } from '@lia/core/voices/profiles'
 
 import { createAiConnectionService } from './ai-connection-service'
 import { NativeStageManager } from './native-stage-manager'
@@ -243,6 +243,8 @@ export interface LiaHost {
     allowedSourcePaths: ReadonlySet<string>,
   ) => Promise<Awaited<ReturnType<ReturnType<typeof createLiaVoiceProfileStore>['importProfile']>>>
   listVoices: () => Promise<LiaCustomVoiceProfile[]>
+  /** False while no engine of this build accepts imported voice files. */
+  voiceImportAvailable: () => Promise<boolean>
   removeVoice: (id: unknown) => Promise<boolean>
   paths: LiaProductPaths
   productSnapshot: () => Promise<LiaProductConfigSnapshot | undefined>
@@ -1294,6 +1296,7 @@ export function createLiaHost(deps: LiaHostDeps): LiaHost {
       return result
     }),
     listVoices: async () => await voices.list(),
+    voiceImportAvailable: async () => VOICE_ENGINES.length > 0,
     removeVoice: id => withStageConfigurationLock(async () => {
       if (stage.holdsOwnedStage() || typeof id !== 'string' || !/^[\da-z][\da-z_-]{0,63}$/i.test(id) || !await voices.get(id))
         return false

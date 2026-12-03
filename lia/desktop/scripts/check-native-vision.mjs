@@ -187,9 +187,12 @@ try {
   // A área de transferência real só é escrita no CI, para não apagar a de quem roda o ensaio no próprio computador.
   let systemClipboard = null
   if (process.env.CI) {
-    await app.evaluate(({ clipboard, nativeImage }, base64) => {
-      clipboard.writeImage(nativeImage.createFromBuffer(Buffer.from(base64, 'base64')))
-    }, png.toString('base64'))
+    // Imagem feita de pixels: o Chromium não decodifica o PNG de 1 × 1 do ensaio, e escrevê-lo deixava a área vazia.
+    const written = await app.evaluate(({ clipboard, nativeImage }) => {
+      clipboard.writeImage(nativeImage.createFromBitmap(Buffer.alloc(3 * 2 * 4, 255), { width: 3, height: 2 }))
+      return clipboard.readImage().getSize()
+    })
+    assert.deepEqual(written, { width: 3, height: 2 }, 'A área de transferência não recebeu a imagem.')
     await page.waitForFunction(() => !document.querySelector('#image-pick').disabled)
     await field.focus()
     // Registra o que o Chromium entregou ao campo, para uma falha dizer onde a colagem parou.
@@ -200,7 +203,7 @@ try {
       }, { capture: true, once: true })
     })
     await page.keyboard.press('Control+V')
-    await page.getByText('PNG · 1 × 1 px', { exact: true }).waitFor().catch(async (error) => {
+    await page.getByText('PNG · 3 × 2 px', { exact: true }).waitFor().catch(async (error) => {
       const pasted = await page.evaluate(() => globalThis.liaPaste ?? null)
       const system = await app.evaluate(({ clipboard }) => ({ formats: clipboard.availableFormats(), image: clipboard.readImage().getSize() }))
       const screen = await page.evaluate(() => document.querySelector('#message').closest('form')?.textContent?.replace(/\s+/g, ' ').trim())

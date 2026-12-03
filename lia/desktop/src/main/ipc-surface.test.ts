@@ -23,6 +23,8 @@ const CHANNELS = [...SOURCE.matchAll(/ipcMain\.handle\('([^']+)'/g)].map(match =
  * contrato de ciclo de vida (D-04):
  *  - `lia:runtime:status` — descoberta autenticada do Runtime independente;
  *  - `lia:app:quit-all` — o único caminho que para o Runtime e sai.
+ * Em 03/12/2026 entrou `lia:voices:import-available`: só leitura, devolve um
+ * booleano, sem argumentos.
  * Ordem alfabética, sem duplicatas.
  */
 const EXPECTED_CHANNELS = [
@@ -52,6 +54,7 @@ const EXPECTED_CHANNELS = [
   'lia:voice-provisioning:retry',
   'lia:voice-provisioning:state',
   'lia:voices:import',
+  'lia:voices:import-available',
   'lia:voices:list',
   'lia:voices:pick',
 ]

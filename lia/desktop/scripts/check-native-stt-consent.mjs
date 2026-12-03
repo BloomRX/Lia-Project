@@ -148,6 +148,31 @@ try {
   }
   assert.deepEqual(await send(1), { ok: true, text: transcript })
   assert.deepEqual(requests, [{ authorized: true, audioMatches: true, webm: false, path: '/v1/audio/transcriptions' }])
+  // O idioma é lido a cada confirmação: com o produto em inglês, o mesmo diálogo sai em inglês e recusar não envia.
+  let englishDialog = null
+  if (!local && !nativeDialog) {
+    const productFile = join(root, 'lia-product.json')
+    const original = await readFile(productFile, 'utf8')
+    const product = JSON.parse(original)
+    product.preferences = { ...product.preferences, language: 'en-US' }
+    await writeFile(productFile, JSON.stringify(product))
+    await app.evaluate(({ dialog }) => {
+      globalThis.liaApproving = dialog.showMessageBox
+      dialog.showMessageBox = async (_owner, options) => {
+        globalThis.liaConsent = { message: options.message, detail: options.detail, buttons: options.buttons, defaultId: options.defaultId, cancelId: options.cancelId }
+        return { response: 0 }
+      }
+    })
+    assert.deepEqual(await page.evaluate(bytes => window.liaStageChat.transcribe(Uint8Array.from(bytes), 'audio/wav'), [...audio]), { ok: false, code: 'cancelled' })
+    const { detail, ...shown } = await app.evaluate(() => globalThis.liaConsent)
+    assert.deepEqual(shown, { message: 'Send this recording for transcription?', buttons: ['Cancel', 'Send recording'], defaultId: 0, cancelId: 0 })
+    assert.ok(detail.startsWith('The audio will be sent to '), detail)
+    assert.ok(detail.includes(destination.host), detail)
+    assert.equal(requests.length, 1)
+    await writeFile(productFile, original)
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = globalThis.liaApproving })
+    englishDialog = true
+  }
   let chromiumRecording = null
   if (!nativeDialog) {
     await page.evaluate(() => {
@@ -302,7 +327,7 @@ try {
         recordingDisabledDuringSend: local ? true : null, draftFocus, explicitReviewedSend: local ? true : null,
         cancelledPendingTranscription: local ? true : null, ignoredOpenDialog: local ? true : null } }
   }
-  const report = { configuredByLauncher: true, dialogResponse: local ? null : nativeDialog ? 'interactive' : 'injected in test', denialPreventedUpload: local ? null : true, approvalAllowedUpload: local ? null : true, service: local ? 'synthetic HTTP loopback without credentials' : 'synthetic HTTPS loopback', syntheticAudio: true, chromiumRecording }
+  const report = { configuredByLauncher: true, dialogResponse: local ? null : nativeDialog ? 'interactive' : 'injected in test', englishDialog, denialPreventedUpload: local ? null : true, approvalAllowedUpload: local ? null : true, service: local ? 'synthetic HTTP loopback without credentials' : 'synthetic HTTPS loopback', syntheticAudio: true, chromiumRecording }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }
