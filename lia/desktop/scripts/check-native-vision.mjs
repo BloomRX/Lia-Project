@@ -165,8 +165,19 @@ try {
   const box = await field.boundingBox()
   const target = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
   const devtools = await page.context().newCDPSession(page)
-  for (const type of ['dragEnter', 'dragOver', 'drop'])
-    await devtools.send('Input.dispatchDragEvent', { type, ...target, data: { items: [], files: [dropped], dragOperationsMask: 1 } })
+  const drop = async (file) => {
+    for (const type of ['dragEnter', 'dragOver', 'drop'])
+      await devtools.send('Input.dispatchDragEvent', { type, ...target, data: { items: [], files: [file], dragOperationsMask: 1 } })
+  }
+  // Um arquivo que não é imagem é recusado com a mensagem do botão, sem anexar e sem sair da conversa.
+  const refused = join(root, 'arrastado.txt')
+  await writeFile(refused, 'não é uma imagem')
+  const chatUrl = page.url()
+  await drop(refused)
+  await page.getByText('Escolha uma imagem PNG ou JPEG de até 3 MB.', { exact: true }).waitFor()
+  assert.equal(await attached.isHidden(), true)
+  assert.equal(page.url(), chatUrl)
+  await drop(dropped)
   await page.getByText('PNG · 1 × 1 px', { exact: true }).waitFor()
   assert.equal(await attached.isVisible(), true)
   assert.equal(seen.length, 3, 'Arrastar não pode enviar nada.')
