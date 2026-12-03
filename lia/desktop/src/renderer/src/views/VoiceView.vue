@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import VoiceEngineCard from '../components/VoiceEngineCard.vue'
+import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
 /**
  * Voice page (migrated to the Lia design system in 8.0A-4, over the Phase
@@ -23,20 +24,222 @@ import VoiceEngineCard from '../components/VoiceEngineCard.vue'
  * leftover (library location) remains collapsed behind the Advanced
  * disclosure, exactly as before.
  */
-const props = defineProps<{ api: any, status: any }>()
+const props = defineProps<{ api: any, status: any, language?: string }>()
 const emit = defineEmits<{ (e: 'refresh'): void }>()
+
+const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
+  ? {
+      title: 'Voice',
+      intro: 'Choose how Lia speaks to you.',
+      stageSynthesis: 'Synthesis on the Stage',
+      stageSynthesisChoice: 'local engine or configured HTTPS service',
+      ownVoice: 'My own voice',
+      ownVoiceChoice: 'library of imported profiles',
+      voiceSystem: 'Voice system',
+      customLocation: 'custom location',
+      defaultLocation: 'Lia default location',
+      changeLocation: 'Change location',
+      useDefaultLocation: 'Use the default',
+      locationNote: 'The location applies to the whole voice system (program, environment and models — several GB). Changing the location does not move an existing installation.',
+      importedVoices: 'Your imported voices',
+      noImportedVoices: 'No imported voices yet.',
+      unknownEngine: 'unknown',
+      fileCount: 'file(s)',
+      removeVoice: 'Remove voice',
+      removeVoiceLabel: (name: string) => `Remove voice ${name}`,
+      newVoiceName: 'Name for the new voice (optional)',
+      defaultVoiceName: 'My voice',
+      wait: 'Please wait…',
+      importVoice: 'Import voice',
+      importNote: 'The files are copied into Lia’s canonical library — nothing is duplicated into another folder. The current Stage does not yet use imported profiles to synthesize replies.',
+      advanced: 'Advanced',
+      canonicalLibrary: 'Canonical library:',
+      stageSynthesisHint: 'Use the installed local engine or configure an HTTPS service in the synthesis section.',
+      localVoice: 'Local voice',
+      localSynthesisActive: 'Local synthesis is active.',
+      selectLocalEngine: 'Select local engine',
+      compatibleSynthesis: 'OpenAI-compatible synthesis',
+      apiAddress: 'API address',
+      apiAddressExample: 'https://example.com/v1',
+      model: 'Model',
+      voice: 'Voice',
+      apiKey: 'API key',
+      saveAndUse: 'Save and use',
+      backToLocalEngine: 'Return to the local engine',
+      customVoiceSection: 'Custom voice on a local server',
+      customVoiceHint: (service: string) => `Use a WAV voice you have permission to use. The ${service} server must be running on this computer, on port 7851, with the file in its library.`,
+      wavName: 'WAV file name',
+      wavExample: 'my-voice.wav',
+      listVoices: 'Check available voices',
+      useCustomVoice: 'Select custom voice',
+      stopPreview: 'Stop preview',
+      playPreview: 'Play preview',
+      customVoiceActive: 'Custom voice is active.',
+      compatibleTranscription: 'OpenAI-compatible speech recognition',
+      transcribeWhere: 'Where to transcribe',
+      remoteService: 'Remote service (HTTPS)',
+      localServer: 'Server on this computer',
+      transcriptionAddress: 'Transcription API address',
+      transcriptionModel: 'Transcription model',
+      transcriptionKey: 'Transcription key',
+      saveTranscription: 'Save recognition',
+      messages: {
+        previewPreparing: 'Preparing the preview…',
+        previewDisabled: 'Voice is turned off in Lia’s preferences.',
+        previewPlaying: 'Playing the preview.',
+        previewFailed: 'Could not play the preview. Check the local server and the WAV name.',
+        previewStopped: 'Preview stopped.',
+        previewFinished: 'Preview finished.',
+        catalogAvailable: 'Local library available.',
+        catalogEmpty: 'The server replied but reported no WAV voices.',
+        catalogFailed: 'Could not look up the voices on the local server.',
+        customSaved: 'Custom voice selected.',
+        customSaveFailed: 'Could not save the voice. Check the WAV file name.',
+        localOptionsFailed: 'Could not load the local voices.',
+        transcriptionSaved: 'Speech recognition selected.',
+        transcriptionSaveFailed: 'Could not save speech recognition. Check the fields and end the conversation before trying again.',
+        speechSaved: 'Compatible synthesis selected.',
+        speechSaveFailed: 'Could not save synthesis. Check the fields and end the conversation before trying again.',
+        localSelected: 'Local engine selected.',
+        localSelectFailed: 'Could not select the local engine.',
+        locationChanged: 'New location set. If the voice system was already installed in another folder, the new location will apply to a future installation — nothing was moved.',
+        // O processo principal responde em português; o inglês sai pelo código da recusa.
+        locationRejected: (_detail?: string, code?: string) => ({
+          'empty': 'Choose a folder for the voice system.',
+          'not-absolute': 'Choose a valid folder on this computer (for example D:\\Lia\\VoiceRuntime).',
+          'filesystem-root': 'The voice system cannot be installed at the root of a drive. Choose a folder.',
+          'system-root': 'Choose a folder outside the system folders (Windows, Program Files).',
+          'too-long': 'That path is too long. Choose a folder closer to the drive.',
+          'exists-as-file': 'That path is a file, not a folder. Choose a folder.',
+        } as Record<string, string>)[code ?? ''] ?? 'That location could not be used.',
+        locationReset: 'Default location restored.',
+        voiceRemoved: 'Voice removed from the library.',
+        voiceRemoveBlocked: 'Could not remove the voice. End the conversation and try again.',
+        voiceRemoveFailed: 'Could not remove the voice.',
+        noFileChosen: 'No file chosen.',
+        voiceImported: (name?: string) => `"${name}" imported into the library.`,
+        voiceImportFailed: (detail?: string) => `Could not import: ${detail ?? 'unknown error'}`,
+      },
+    }
+  : {
+      title: 'Voz',
+      intro: 'Escolha como a Lia fala com você.',
+      stageSynthesis: 'Síntese no Stage',
+      stageSynthesisChoice: 'motor local ou serviço HTTPS configurado',
+      ownVoice: 'Minha própria voz',
+      ownVoiceChoice: 'biblioteca de perfis importados',
+      voiceSystem: 'Sistema de voz',
+      customLocation: 'local personalizado',
+      defaultLocation: 'local padrão da Lia',
+      changeLocation: 'Alterar local',
+      useDefaultLocation: 'Usar o padrão',
+      locationNote: 'O local vale para o sistema de voz inteiro (programa, ambiente e modelos — vários GB). Alterar o local não move uma instalação existente.',
+      importedVoices: 'Suas vozes importadas',
+      noImportedVoices: 'Nenhuma voz importada ainda.',
+      unknownEngine: 'desconhecido',
+      fileCount: 'arquivo(s)',
+      removeVoice: 'Remover voz',
+      removeVoiceLabel: (name: string) => `Remover voz ${name}`,
+      newVoiceName: 'Nome da nova voz (opcional)',
+      defaultVoiceName: 'Minha voz',
+      wait: 'Aguarde…',
+      importVoice: 'Importar voz',
+      importNote: 'Os arquivos são copiados para a biblioteca canônica da Lia — nada é duplicado em outra pasta. O Stage atual ainda não usa perfis importados para sintetizar respostas.',
+      advanced: 'Avançado',
+      canonicalLibrary: 'Biblioteca canônica:',
+      stageSynthesisHint: 'Use o motor local instalado ou configure um serviço HTTPS na seção de síntese.',
+      localVoice: 'Voz local',
+      localSynthesisActive: 'Síntese local ativa.',
+      selectLocalEngine: 'Selecionar motor local',
+      compatibleSynthesis: 'Síntese compatível com OpenAI',
+      apiAddress: 'Endereço da API',
+      apiAddressExample: 'https://exemplo.com/v1',
+      model: 'Modelo',
+      voice: 'Voz',
+      apiKey: 'Chave da API',
+      saveAndUse: 'Salvar e usar',
+      backToLocalEngine: 'Voltar ao motor local',
+      customVoiceSection: 'Voz personalizada em servidor local',
+      customVoiceHint: (service: string) => `Use uma voz WAV de que você tem permissão de uso. O servidor ${service} deve estar em execução neste computador, na porta 7851, com o arquivo na biblioteca dele.`,
+      wavName: 'Nome do arquivo WAV',
+      wavExample: 'minha-voz.wav',
+      listVoices: 'Consultar vozes disponíveis',
+      useCustomVoice: 'Selecionar voz personalizada',
+      stopPreview: 'Parar prévia',
+      playPreview: 'Ouvir prévia',
+      customVoiceActive: 'Voz personalizada ativa.',
+      compatibleTranscription: 'Reconhecimento de fala compatível com OpenAI',
+      transcribeWhere: 'Onde transcrever',
+      remoteService: 'Serviço remoto (HTTPS)',
+      localServer: 'Servidor neste computador',
+      transcriptionAddress: 'Endereço da API de transcrição',
+      transcriptionModel: 'Modelo de transcrição',
+      transcriptionKey: 'Chave de transcrição',
+      saveTranscription: 'Salvar reconhecimento',
+      messages: {
+        previewPreparing: 'Preparando a prévia…',
+        previewDisabled: 'A voz está desativada nas preferências da Lia.',
+        previewPlaying: 'Reproduzindo a prévia.',
+        previewFailed: 'Não foi possível ouvir a prévia. Confira o servidor local e o nome do WAV.',
+        previewStopped: 'Prévia interrompida.',
+        previewFinished: 'Prévia concluída.',
+        catalogAvailable: 'Biblioteca local disponível.',
+        catalogEmpty: 'O servidor respondeu, mas não informou vozes WAV.',
+        catalogFailed: 'Não foi possível consultar as vozes do servidor local.',
+        customSaved: 'Voz personalizada selecionada.',
+        customSaveFailed: 'Não foi possível salvar a voz. Confira o nome do arquivo WAV.',
+        localOptionsFailed: 'Não foi possível carregar as vozes locais.',
+        transcriptionSaved: 'Reconhecimento de fala selecionado.',
+        transcriptionSaveFailed: 'Não foi possível salvar o reconhecimento de fala. Confira os campos e encerre a conversa antes de tentar novamente.',
+        speechSaved: 'Síntese compatível selecionada.',
+        speechSaveFailed: 'Não foi possível salvar a síntese. Confira os campos e encerre a conversa antes de tentar novamente.',
+        localSelected: 'Motor local selecionado.',
+        localSelectFailed: 'Não foi possível selecionar o motor local.',
+        locationChanged: 'Novo local definido. Se o sistema de voz já estava instalado em outra pasta, o novo local valerá para uma futura instalação — nada foi movido.',
+        locationRejected: (detail?: string) => detail ?? 'Esse local não pôde ser usado.',
+        locationReset: 'Local padrão restaurado.',
+        voiceRemoved: 'Voz removida da biblioteca.',
+        voiceRemoveBlocked: 'Não foi possível remover a voz. Encerre a conversa e tente novamente.',
+        voiceRemoveFailed: 'Não foi possível remover a voz.',
+        noFileChosen: 'Nenhum arquivo escolhido.',
+        voiceImported: (name?: string) => `"${name}" importada para a biblioteca.`,
+        // A biblioteca de vozes responde em inglês; o português sai pelo código do erro.
+        voiceImportFailed: (detail?: string, code?: string) => `Não foi possível importar: ${({
+          cancelled: 'a importação foi cancelada.',
+          duplicateId: 'dois arquivos receberam o mesmo papel.',
+          duplicateName: 'já existe uma voz com esse nome.',
+          emptyName: 'dê um nome para a voz.',
+          engineUnknown: 'nenhum motor de voz que aceite esta importação está disponível.',
+          fileMissing: 'um arquivo escolhido não pôde ser lido ou está vazio.',
+          invalidExtension: 'um arquivo tem um formato que este motor de voz não usa.',
+          notFound: 'a voz não foi encontrada.',
+          pathTraversal: 'um arquivo tem um nome ou caminho que não pode ser usado.',
+          tooLarge: 'um arquivo passa do tamanho máximo.',
+        } as Record<string, string>)[code ?? ''] ?? detail ?? 'erro desconhecido'}`,
+      },
+    })
+
+/** Notices keep a key (plus raw detail) so they follow a language change. */
+type Notice = { key: keyof typeof copy.value.messages, detail?: string, code?: string } | undefined
+
+function noticeText(notice: Notice) {
+  if (!notice)
+    return ''
+  const message = copy.value.messages[notice.key]
+  return typeof message === 'function' ? message(notice.detail, notice.code) : message
+}
 
 const profiles = ref<any[]>([])
 const advanced = ref(false)
 const kind = ref<'custom' | 'ready'>('ready')
 const busy = ref(false)
-const feedback = ref('')
+const feedback = ref<Notice>()
 const importName = ref('')
 const runtimeLocation = ref<any>(undefined)
 const speech = ref({ baseUrl: '', modelId: '', voiceId: '', apiKey: '', hasKey: false })
 const speechBusy = ref(false)
 const customSpeech = ref({ active: false, voiceId: '' })
-const customFeedback = ref('')
+const customFeedback = ref<Notice>()
 const customSpeechServiceName = 'AllTalk V2'
 const previewAudio = ref<HTMLAudioElement>()
 const previewState = ref<'' | 'loading' | 'playing'>('')
@@ -66,14 +269,14 @@ async function playCustomPreview() {
   const active = {}
   previewRequest = active
   previewState.value = 'loading'
-  customFeedback.value = 'Preparando a prévia…'
+  customFeedback.value = { key: 'previewPreparing' }
   try {
     const result = await props.api?.customSpeechPreview?.(customSpeech.value.voiceId)
     if (previewRequest !== active)
       return
     if (result?.code === 'disabled') {
       clearPreview()
-      customFeedback.value = 'A voz está desativada nas preferências da Lia.'
+      customFeedback.value = { key: 'previewDisabled' }
       return
     }
     if (!result?.ok || !(result.audio instanceof ArrayBuffer))
@@ -83,13 +286,13 @@ async function playCustomPreview() {
     await player.play()
     if (previewRequest === active) {
       previewState.value = 'playing'
-      customFeedback.value = 'Reproduzindo a prévia.'
+      customFeedback.value = { key: 'previewPlaying' }
     }
   }
   catch {
     if (previewRequest === active) {
       clearPreview()
-      customFeedback.value = 'Não foi possível ouvir a prévia. Confira o servidor local e o nome do WAV.'
+      customFeedback.value = { key: 'previewFailed' }
     }
   }
 }
@@ -112,10 +315,10 @@ async function checkCustomSpeech() {
     if (!result?.ok)
       throw new Error('custom-speech-catalog')
     customVoices.value = result.voices
-    customFeedback.value = customVoices.value.length ? 'Biblioteca local disponível.' : 'O servidor respondeu, mas não informou vozes WAV.'
+    customFeedback.value = { key: customVoices.value.length ? 'catalogAvailable' : 'catalogEmpty' }
   }
   catch {
-    customFeedback.value = 'Não foi possível consultar as vozes do servidor local.'
+    customFeedback.value = { key: 'catalogFailed' }
   }
   finally {
     speechBusy.value = false
@@ -128,16 +331,16 @@ async function saveCustomSpeech() {
     if (!await props.api?.useCustomSpeech?.(customSpeech.value.voiceId))
       throw new Error('custom-speech-save')
     await Promise.all([loadCustomSpeech(), loadLocalSpeech()])
-    customFeedback.value = 'Voz personalizada selecionada.'
+    customFeedback.value = { key: 'customSaved' }
   }
   catch {
-    customFeedback.value = 'Não foi possível salvar a voz. Confira o nome do arquivo WAV.'
+    customFeedback.value = { key: 'customSaveFailed' }
   }
   finally {
     speechBusy.value = false
   }
 }
-const speechFeedback = ref('')
+const speechFeedback = ref<Notice>()
 const localSpeech = ref<{ voices: string[], active: boolean, voiceId: string }>({ voices: [], active: false, voiceId: '' })
 const voiceLabels: Record<string, string> = { pf_dora: 'Dora', pm_alex: 'Alex', pm_santa: 'Santa' }
 
@@ -149,13 +352,13 @@ async function loadLocalSpeech() {
     localSpeech.value = options
   }
   catch {
-    feedback.value = 'Não foi possível carregar as vozes locais.'
+    feedback.value = { key: 'localOptionsFailed' }
   }
 }
 
 const transcription = ref({ baseUrl: '', modelId: '', apiKey: '', hasKey: false, local: false })
 const transcriptionBusy = ref(false)
-const transcriptionFeedback = ref('')
+const transcriptionFeedback = ref<Notice>()
 
 async function loadTranscription(local?: boolean) {
   const connection = await props.api?.transcriptionConnection?.(local)
@@ -165,7 +368,7 @@ async function loadTranscription(local?: boolean) {
 
 async function changeTranscriptionMode() {
   transcriptionBusy.value = true
-  transcriptionFeedback.value = ''
+  transcriptionFeedback.value = undefined
   const { local } = transcription.value
   transcription.value = { local, baseUrl: '', modelId: '', apiKey: '', hasKey: false }
   try {
@@ -178,17 +381,17 @@ async function changeTranscriptionMode() {
 
 async function saveTranscription() {
   transcriptionBusy.value = true
-  transcriptionFeedback.value = ''
+  transcriptionFeedback.value = undefined
   try {
     const { baseUrl, modelId, apiKey, local } = transcription.value
     const saved = await props.api?.transcriptionConnectionSave?.({ baseUrl, modelId, local, ...(!local && apiKey ? { apiKey } : {}) })
     if (!saved)
       throw new Error('transcription-save')
     await loadTranscription()
-    transcriptionFeedback.value = 'Reconhecimento de fala selecionado.'
+    transcriptionFeedback.value = { key: 'transcriptionSaved' }
   }
   catch {
-    transcriptionFeedback.value = 'Não foi possível salvar o reconhecimento de fala. Confira os campos e encerre a conversa antes de tentar novamente.'
+    transcriptionFeedback.value = { key: 'transcriptionSaveFailed' }
   }
   finally {
     transcription.value.apiKey = ''
@@ -204,16 +407,16 @@ async function loadSpeech() {
 
 async function saveSpeech() {
   speechBusy.value = true
-  speechFeedback.value = ''
+  speechFeedback.value = undefined
   try {
     const { baseUrl, modelId, voiceId, apiKey } = speech.value
     if (!await props.api?.speechConnectionSave?.({ baseUrl, modelId, voiceId, ...(apiKey ? { apiKey } : {}) }))
       throw new Error('speech-save')
     await Promise.all([loadSpeech(), loadLocalSpeech(), loadCustomSpeech()])
-    speechFeedback.value = 'Síntese compatível selecionada.'
+    speechFeedback.value = { key: 'speechSaved' }
   }
   catch {
-    speechFeedback.value = 'Não foi possível salvar a síntese. Confira os campos e encerre a conversa antes de tentar novamente.'
+    speechFeedback.value = { key: 'speechSaveFailed' }
   }
   finally {
     speech.value.apiKey = ''
@@ -228,10 +431,10 @@ async function useLocalSpeech(fromSettings = false) {
     const saved = await props.api?.useLocalSpeech?.(localSpeech.value.voiceId || undefined)
     if (saved)
       await Promise.all([loadLocalSpeech(), loadCustomSpeech()])
-    notice.value = saved ? 'Motor local selecionado.' : 'Não foi possível selecionar o motor local.'
+    notice.value = { key: saved ? 'localSelected' : 'localSelectFailed' }
   }
   catch {
-    notice.value = 'Não foi possível selecionar o motor local.'
+    notice.value = { key: 'localSelectFailed' }
   }
   finally {
     speechBusy.value = false
@@ -240,7 +443,7 @@ async function useLocalSpeech(fromSettings = false) {
 
 async function reload() {
   profiles.value = await props.api?.listVoices?.() ?? []
-  feedback.value = ''
+  feedback.value = undefined
 }
 
 async function reloadLocation() {
@@ -258,15 +461,15 @@ onMounted(async () => {
 
 async function changeLocation() {
   busy.value = true
-  feedback.value = ''
+  feedback.value = undefined
   try {
     const result = await props.api.pickRuntimeLocation()
     if (result?.status === 'ok') {
-      feedback.value = 'Novo local definido. Se o sistema de voz já estava instalado em outra pasta, o novo local valerá para uma futura instalação — nada foi movido.'
+      feedback.value = { key: 'locationChanged' }
       await reloadLocation()
     }
     else if (result?.status === 'rejected') {
-      feedback.value = result.message ?? 'Esse local não pôde ser usado.'
+      feedback.value = { key: 'locationRejected', detail: result.message, code: result.reason }
     }
     // 'canceled' is a normal outcome: nothing changes.
   }
@@ -277,11 +480,11 @@ async function changeLocation() {
 
 async function resetLocation() {
   busy.value = true
-  feedback.value = ''
+  feedback.value = undefined
   try {
     await props.api.clearRuntimeLocation()
     await reloadLocation()
-    feedback.value = 'Local padrão restaurado.'
+    feedback.value = { key: 'locationReset' }
   }
   finally {
     busy.value = false
@@ -292,19 +495,19 @@ async function removeVoice(id: string) {
   if (busy.value)
     return
   busy.value = true
-  feedback.value = ''
+  feedback.value = undefined
   try {
     const result = await props.api.removeVoice(id)
     if (result === 'removed') {
       await reload()
-      feedback.value = 'Voz removida da biblioteca.'
+      feedback.value = { key: 'voiceRemoved' }
     }
     else if (result !== 'cancelled') {
-      feedback.value = 'Não foi possível remover a voz. Encerre a conversa e tente novamente.'
+      feedback.value = { key: 'voiceRemoveBlocked' }
     }
   }
   catch {
-    feedback.value = 'Não foi possível remover a voz.'
+    feedback.value = { key: 'voiceRemoveFailed' }
   }
   finally {
     busy.value = false
@@ -313,14 +516,14 @@ async function removeVoice(id: string) {
 
 async function importVoice() {
   busy.value = true
-  feedback.value = ''
+  feedback.value = undefined
   try {
     const paths = await props.api.pickVoiceFiles()
     if (!paths?.length) {
-      feedback.value = 'Nenhum arquivo escolhido.'
+      feedback.value = { key: 'noFileChosen' }
       return
     }
-    const name = importName.value.trim() || 'Minha voz'
+    const name = importName.value.trim() || copy.value.defaultVoiceName
     const result = await props.api.importVoice({
       // No engine id: the core defers the import cleanly until a modular
       // voice engine is hosted here.
@@ -329,12 +532,13 @@ async function importVoice() {
       sources: paths.map((path: string) => ({ path, role: 'referenceAudio' })),
     })
     if (result?.ok) {
-      feedback.value = `"${result.value.name}" importada para a biblioteca.`
       importName.value = ''
+      // `reload` limpa o aviso, então a confirmação vem depois dele.
       await reload()
+      feedback.value = { key: 'voiceImported', detail: result.value.name }
     }
     else {
-      feedback.value = `Não foi possível importar: ${result?.message ?? result?.error ?? 'erro desconhecido'}`
+      feedback.value = { key: 'voiceImportFailed', detail: result?.message ?? result?.error, code: result?.error }
     }
   }
   finally {
@@ -347,9 +551,9 @@ async function importVoice() {
   <section class="voice">
     <!-- 8.0A-4 page header: product words, no implementation jargon. -->
     <header class="voice-header">
-      <h2>Voz</h2>
+      <h2>{{ copy.title }}</h2>
       <p class="voice-intro">
-        Escolha como a Lia fala com você.
+        {{ copy.intro }}
       </p>
     </header>
 
@@ -364,62 +568,60 @@ async function importVoice() {
     <div class="choices">
       <label class="choice" :class="{ active: kind === 'ready' }" @click="kind = 'ready'">
         <input v-model="kind" type="radio" value="ready">
-        <strong>Síntese no Stage</strong>
-        <span class="dim">motor local ou serviço HTTPS configurado</span>
+        <strong>{{ copy.stageSynthesis }}</strong>
+        <span class="dim">{{ copy.stageSynthesisChoice }}</span>
       </label>
       <label class="choice" :class="{ active: kind === 'custom' }" @click="kind = 'custom'">
         <input v-model="kind" type="radio" value="custom">
-        <strong>Minha própria voz</strong>
-        <span class="dim">biblioteca de perfis importados</span>
+        <strong>{{ copy.ownVoice }}</strong>
+        <span class="dim">{{ copy.ownVoiceChoice }}</span>
       </label>
     </div>
 
     <template v-if="kind === 'custom'">
       <LiaPanel>
-        <h3>Sistema de voz</h3>
+        <h3>{{ copy.voiceSystem }}</h3>
         <!-- Location preference: the actions are preserved exactly; the
              normal surface names the choice in product words only. -->
         <div class="location-row">
-          <span v-if="runtimeLocation?.customActive" class="badge">local personalizado</span>
-          <span v-else class="dim">local padrão da Lia</span>
+          <span v-if="runtimeLocation?.customActive" class="badge">{{ copy.customLocation }}</span>
+          <span v-else class="dim">{{ copy.defaultLocation }}</span>
           <span class="location-actions">
             <LiaButton :disabled="busy" @click="changeLocation">
-              Alterar local
+              {{ copy.changeLocation }}
             </LiaButton>
             <LiaButton v-if="runtimeLocation?.customActive" :disabled="busy" @click="resetLocation">
-              Usar o padrão
+              {{ copy.useDefaultLocation }}
             </LiaButton>
           </span>
         </div>
         <p class="dim field-note">
-          O local vale para o sistema de voz inteiro (programa, ambiente e modelos — vários GB).
-          Alterar o local não move uma instalação existente.
+          {{ copy.locationNote }}
         </p>
       </LiaPanel>
 
       <LiaPanel>
-        <h3>Suas vozes importadas</h3>
+        <h3>{{ copy.importedVoices }}</h3>
         <p v-if="!profiles.length" class="dim">
-          Nenhuma voz importada ainda.
+          {{ copy.noImportedVoices }}
         </p>
         <ul v-else class="profile-list">
           <li v-for="p in profiles" :key="p.id" class="profile-row">
             <span class="profile-name">{{ p.name }}</span>
-            <span class="dim profile-meta">({{ p.engine || 'desconhecido' }}, {{ p.files?.length ?? 0 }} arquivo(s))</span>
-            <LiaButton :disabled="busy" :aria-label="`Remover voz ${p.name}`" @click="removeVoice(p.id)">
-              Remover voz
+            <span class="dim profile-meta">({{ p.engine || copy.unknownEngine }}, {{ p.files?.length ?? 0 }} {{ copy.fileCount }})</span>
+            <LiaButton :disabled="busy" :aria-label="copy.removeVoiceLabel(p.name)" @click="removeVoice(p.id)">
+              {{ copy.removeVoice }}
             </LiaButton>
           </li>
         </ul>
         <div class="import-row">
-          <input v-model="importName" class="name" placeholder="Nome da nova voz (opcional)">
+          <input v-model="importName" class="name" :placeholder="copy.newVoiceName">
           <LiaButton variant="primary" :disabled="busy" @click="importVoice">
-            {{ busy ? 'Aguarde…' : 'Importar voz' }}
+            {{ busy ? copy.wait : copy.importVoice }}
           </LiaButton>
         </div>
         <p class="dim field-note">
-          Os arquivos são copiados para a biblioteca canônica da Lia — nada é duplicado em outra pasta.
-          O Stage atual ainda não usa perfis importados para sintetizar respostas.
+          {{ copy.importNote }}
         </p>
       </LiaPanel>
 
@@ -427,97 +629,97 @@ async function importVoice() {
            behind its disclosure, exactly as before 8.0A-4. -->
       <div class="advanced">
         <button class="advanced-toggle" @click="advanced = !advanced">
-          Avançado {{ advanced ? '▾' : '▸' }}
+          {{ copy.advanced }} {{ advanced ? '▾' : '▸' }}
         </button>
         <p v-if="advanced" class="dim advanced-body">
-          Biblioteca canônica: <code>{{ status?.paths?.voicesRoot }}</code>
+          {{ copy.canonicalLibrary }} <code>{{ status?.paths?.voicesRoot }}</code>
         </p>
       </div>
     </template>
 
     <LiaPanel v-else>
-      <h3>Síntese no Stage</h3>
+      <h3>{{ copy.stageSynthesis }}</h3>
       <p class="dim">
-        Use o motor local instalado ou configure um serviço HTTPS na seção de síntese.
+        {{ copy.stageSynthesisHint }}
       </p>
       <div class="local-speech-field">
-        <label for="local-speech-voice">Voz local</label>
+        <label for="local-speech-voice">{{ copy.localVoice }}</label>
         <select id="local-speech-voice" v-model="localSpeech.voiceId" :disabled="speechBusy || !localSpeech.voices.length">
           <option v-for="voiceId in localSpeech.voices" :key="voiceId" :value="voiceId">
             {{ voiceLabels[voiceId] ?? voiceId }}
           </option>
         </select>
       </div>
-      <p v-if="localSpeech.active" class="dim">Síntese local ativa.</p>
+      <p v-if="localSpeech.active" class="dim">{{ copy.localSynthesisActive }}</p>
       <div class="ready-actions">
         <LiaButton variant="primary" :disabled="busy || speechBusy || !localSpeech.voices.includes(localSpeech.voiceId)" @click="useLocalSpeech()">
-          Selecionar motor local
+          {{ copy.selectLocalEngine }}
         </LiaButton>
       </div>
     </LiaPanel>
 
     <p v-if="feedback" class="feedback" role="status">
-      {{ feedback }}
+      {{ noticeText(feedback) }}
     </p>
     <details class="speech-settings">
-      <summary>Síntese compatível com OpenAI</summary>
+      <summary>{{ copy.compatibleSynthesis }}</summary>
       <form @submit.prevent="saveSpeech">
         <fieldset :disabled="speechBusy">
-          <label>Endereço da API <input v-model.trim="speech.baseUrl" required type="url" maxlength="4096" placeholder="https://exemplo.com/v1"></label>
-          <label>Modelo <input v-model.trim="speech.modelId" required maxlength="256"></label>
-          <label>Voz <input v-model.trim="speech.voiceId" required maxlength="256"></label>
-          <label>Chave da API <input v-model.trim="speech.apiKey" :required="!speech.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
+          <label>{{ copy.apiAddress }} <input v-model.trim="speech.baseUrl" required type="url" maxlength="4096" :placeholder="copy.apiAddressExample"></label>
+          <label>{{ copy.model }} <input v-model.trim="speech.modelId" required maxlength="256"></label>
+          <label>{{ copy.voice }} <input v-model.trim="speech.voiceId" required maxlength="256"></label>
+          <label>{{ copy.apiKey }} <input v-model.trim="speech.apiKey" :required="!speech.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
           <div class="speech-actions">
-            <button type="submit">Salvar e usar</button>
-            <button type="button" @click="useLocalSpeech(true)">Voltar ao motor local</button>
+            <button type="submit">{{ copy.saveAndUse }}</button>
+            <button type="button" @click="useLocalSpeech(true)">{{ copy.backToLocalEngine }}</button>
           </div>
         </fieldset>
       </form>
-      <p class="feedback" role="status">{{ speechFeedback }}</p>
+      <p class="feedback" role="status">{{ noticeText(speechFeedback) }}</p>
     </details>
     <details class="speech-settings">
-      <summary>Voz personalizada em servidor local</summary>
-      <p class="dim">Use uma voz WAV de que você tem permissão de uso. O servidor {{ customSpeechServiceName }} deve estar em execução neste computador, na porta 7851, com o arquivo na biblioteca dele.</p>
+      <summary>{{ copy.customVoiceSection }}</summary>
+      <p class="dim">{{ copy.customVoiceHint(customSpeechServiceName) }}</p>
       <form @submit.prevent="saveCustomSpeech">
         <fieldset :disabled="speechBusy">
-          <label>Nome do arquivo WAV <input v-model.trim="customSpeech.voiceId" required list="custom-voice-catalog" maxlength="124" placeholder="minha-voz.wav"></label>
+          <label>{{ copy.wavName }} <input v-model.trim="customSpeech.voiceId" required list="custom-voice-catalog" maxlength="124" :placeholder="copy.wavExample"></label>
           <datalist id="custom-voice-catalog">
             <option v-for="name in customVoices" :key="name" :value="name"></option>
           </datalist>
           <div class="speech-actions">
-            <button type="button" @click="checkCustomSpeech">Consultar vozes disponíveis</button>
-            <button type="submit">Selecionar voz personalizada</button>
+            <button type="button" @click="checkCustomSpeech">{{ copy.listVoices }}</button>
+            <button type="submit">{{ copy.useCustomVoice }}</button>
           </div>
         </fieldset>
       </form>
       <div class="speech-actions">
-        <button v-if="previewState" type="button" @click="cancelPreview(); customFeedback = 'Prévia interrompida.'">
-          Parar prévia
+        <button v-if="previewState" type="button" @click="cancelPreview(); customFeedback = { key: 'previewStopped' }">
+          {{ copy.stopPreview }}
         </button>
-        <button v-else type="button" :disabled="speechBusy || !customSpeech.voiceId" @click="playCustomPreview">Ouvir prévia</button>
+        <button v-else type="button" :disabled="speechBusy || !customSpeech.voiceId" @click="playCustomPreview">{{ copy.playPreview }}</button>
       </div>
-      <audio id="custom-preview-audio" ref="previewAudio" hidden @ended="clearPreview(); customFeedback = 'Prévia concluída.'"></audio>
-      <p v-if="customSpeech.active" class="dim">Voz personalizada ativa.</p>
-      <p class="feedback" role="status">{{ customFeedback }}</p>
+      <audio id="custom-preview-audio" ref="previewAudio" hidden @ended="clearPreview(); customFeedback = { key: 'previewFinished' }"></audio>
+      <p v-if="customSpeech.active" class="dim">{{ copy.customVoiceActive }}</p>
+      <p class="feedback" role="status">{{ noticeText(customFeedback) }}</p>
     </details>
     <details class="speech-settings">
-      <summary>Reconhecimento de fala compatível com OpenAI</summary>
+      <summary>{{ copy.compatibleTranscription }}</summary>
       <form @submit.prevent="saveTranscription">
         <fieldset :disabled="transcriptionBusy">
           <label>
-            Onde transcrever
+            {{ copy.transcribeWhere }}
             <select v-model="transcription.local" @change="changeTranscriptionMode">
-              <option :value="false">Serviço remoto (HTTPS)</option>
-              <option :value="true">Servidor neste computador</option>
+              <option :value="false">{{ copy.remoteService }}</option>
+              <option :value="true">{{ copy.localServer }}</option>
             </select>
           </label>
-          <label>Endereço da API de transcrição <input v-model.trim="transcription.baseUrl" required type="url" maxlength="4096" :placeholder="transcription.local ? 'http://127.0.0.1:8080/v1' : 'https://exemplo.com/v1'"></label>
-          <label>Modelo de transcrição <input v-model.trim="transcription.modelId" required maxlength="256"></label>
-          <label v-if="!transcription.local">Chave de transcrição <input v-model.trim="transcription.apiKey" :required="!transcription.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
-          <button type="submit">Salvar reconhecimento</button>
+          <label>{{ copy.transcriptionAddress }} <input v-model.trim="transcription.baseUrl" required type="url" maxlength="4096" :placeholder="transcription.local ? 'http://127.0.0.1:8080/v1' : copy.apiAddressExample"></label>
+          <label>{{ copy.transcriptionModel }} <input v-model.trim="transcription.modelId" required maxlength="256"></label>
+          <label v-if="!transcription.local">{{ copy.transcriptionKey }} <input v-model.trim="transcription.apiKey" :required="!transcription.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
+          <button type="submit">{{ copy.saveTranscription }}</button>
         </fieldset>
       </form>
-      <p class="feedback" role="status">{{ transcriptionFeedback }}</p>
+      <p class="feedback" role="status">{{ noticeText(transcriptionFeedback) }}</p>
     </details>
   </section>
 </template>

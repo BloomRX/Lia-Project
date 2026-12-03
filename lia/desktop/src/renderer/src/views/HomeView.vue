@@ -52,7 +52,7 @@ const stopFeedback = ref<string | undefined>(undefined)
 const firstRunBusy = ref(false)
 const firstRunDone = ref(false)
 
-const aiChip = computed(() => homeAiChipVm(props.status))
+const aiChip = computed(() => homeAiChipVm(props.status, props.language))
 const blockerHint = computed(() => homeBlockerHintVm(props.status, props.language))
 const conversationLabel = computed(() => homeConversationLabelVm(props.status, props.language))
 const readinessKnown = computed(() => typeof props.status?.ai?.ready === 'boolean')
@@ -282,7 +282,7 @@ async function encerrarConversa() {
           {{ aiChip.label }}
         </LiaStatusChip>
         <LiaStatusChip :variant="voiceVariant">
-          voz: {{ voiceChip.label }}
+          {{ language?.startsWith('en') ? 'voice' : 'voz' }}: {{ voiceChip.label }}
         </LiaStatusChip>
       </div>
       <p v-if="blockerHint" id="home-readiness-hint" class="home-hint">

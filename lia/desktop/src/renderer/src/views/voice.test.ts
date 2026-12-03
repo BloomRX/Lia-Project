@@ -235,7 +235,8 @@ describe('8.0A-4 Voice page: design-system migration', () => {
     const view = VOICE_VIEW()
 
     // Header, in product words.
-    expect(view).toContain('<h2>Voz</h2>')
+    expect(view).toContain('<h2>{{ copy.title }}</h2>')
+    expect(view).toContain("title: 'Voz'")
     // The engine card appears ALWAYS, exactly once, before the kind choice.
     expect(view).toContain('<VoiceEngineCard v-if="props.api" :api="props.api" @changed="emit(\'refresh\')" />')
     expect(view.indexOf('<VoiceEngineCard')).toBeLessThan(view.indexOf('class="choices"'))
@@ -245,6 +246,6 @@ describe('8.0A-4 Voice page: design-system migration', () => {
       expect(view, action).toContain(action)
 
     // The shell still feeds the same props to the page.
-    expect(view).toContain('defineProps<{ api: any, status: any }>()')
+    expect(view).toContain('defineProps<{ api: any, status: any, language?: string }>()')
   })
 })

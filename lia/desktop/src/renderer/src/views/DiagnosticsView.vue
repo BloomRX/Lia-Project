@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+
+import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
 /**
  * Diagnostics / Advanced (Phase 7, architecture item 8): runtime health,
@@ -7,7 +9,22 @@ import { onMounted, ref } from 'vue'
  * of item 15) and the stage log tail. Non-technical phrasing on the
  * surface; paths and logs one click deeper.
  */
-const props = defineProps<{ api: any, status: any }>()
+const props = defineProps<{ api: any, status: any, language?: string }>()
+const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
+  ? {
+      title: 'Diagnostics', summary: 'Summary', unknown: 'unknown', yes: 'yes', no: 'no',
+      voiceInstalled: 'Voice system installed', voiceState: 'Voice system state', stageAvailable: 'Stage (companion) available',
+      stageState: 'Stage state', voices: 'Imported voices', config: 'Configuration document',
+      timings: 'Startup evidence', noTimings: 'no marks recorded yet', bridge: 'Stage contract (read only)',
+      paths: 'Canonical paths', userData: 'User data', voiceLibrary: 'Voice library',
+    }
+  : {
+      title: 'Diagnósticos', summary: 'Resumo', unknown: 'desconhecido', yes: 'sim', no: 'não',
+      voiceInstalled: 'Sistema de voz instalado', voiceState: 'Estado do sistema de voz', stageAvailable: 'Stage (companhia) disponível',
+      stageState: 'Estado do stage', voices: 'Vozes importadas', config: 'Documento de configuração',
+      timings: 'Evidência de inicialização', noTimings: 'nenhuma marca registrada ainda', bridge: 'Contrato com o stage (somente leitura)',
+      paths: 'Caminhos canônicos', userData: 'Dados do usuário', voiceLibrary: 'Biblioteca de vozes',
+    })
 
 const timings = ref<{ ms: number, name: string }[]>([])
 const bridge = ref<any>(undefined)
@@ -26,20 +43,20 @@ function row(label: string, value: unknown): { label: string, value: string } {
 
 <template>
   <section class="diag">
-    <h2>Diagnósticos</h2>
+    <h2>{{ copy.title }}</h2>
 
     <div class="card">
-      <h3>Resumo</h3>
+      <h3>{{ copy.summary }}</h3>
       <table>
         <tbody>
           <tr
             v-for="r in [
-              row('Sistema de voz instalado', status?.voice?.installed === undefined ? 'desconhecido' : (status.voice.installed ? 'sim' : 'não')),
-              row('Estado do sistema de voz', status?.voice?.phase),
-              row('Stage (companhia) disponível', status?.stage?.available ? 'sim' : 'não'),
-              row('Estado do stage', status?.stage?.state?.phase),
-              row('Vozes importadas', status?.voices?.count),
-              row('Documento de configuração', status?.config?.status),
+              row(copy.voiceInstalled, status?.voice?.installed === undefined ? copy.unknown : (status.voice.installed ? copy.yes : copy.no)),
+              row(copy.voiceState, status?.voice?.phase),
+              row(copy.stageAvailable, status?.stage?.available ? copy.yes : copy.no),
+              row(copy.stageState, status?.stage?.state?.phase),
+              row(copy.voices, status?.voices?.count),
+              row(copy.config, status?.config?.status),
             ]" :key="r.label"
           >
             <td class="dim">
@@ -52,9 +69,9 @@ function row(label: string, value: unknown): { label: string, value: string } {
     </div>
 
     <div class="card">
-      <h3>Evidência de inicialização</h3>
+      <h3>{{ copy.timings }}</h3>
       <p v-if="!timings.length" class="dim">
-        nenhuma marca registrada ainda
+        {{ copy.noTimings }}
       </p>
       <table v-else>
         <tbody>
@@ -69,17 +86,17 @@ function row(label: string, value: unknown): { label: string, value: string } {
     </div>
 
     <div class="card">
-      <h3>Contrato com o stage (somente leitura)</h3>
+      <h3>{{ copy.bridge }}</h3>
       <pre>{{ bridge }}</pre>
     </div>
 
     <div class="card">
-      <h3>Caminhos canônicos</h3>
+      <h3>{{ copy.paths }}</h3>
       <p class="dim">
-        Dados do usuário: <code>{{ status?.paths?.userDataDir }}</code> ({{ status?.paths?.source }})
+        {{ copy.userData }}: <code>{{ status?.paths?.userDataDir }}</code> ({{ status?.paths?.source }})
       </p>
       <p class="dim">
-        Biblioteca de vozes: <code>{{ status?.paths?.voicesRoot }}</code>
+        {{ copy.voiceLibrary }}: <code>{{ status?.paths?.voicesRoot }}</code>
       </p>
     </div>
   </section>

@@ -205,18 +205,22 @@ async function bootstrap(): Promise<void> {
       return { ok: false, code: 'cancelled' }
     return host.aiConnection.remove(providerId, revision)
   })
+  // Idioma salvo no produto, lido na hora de abrir cada diálogo nativo.
+  const englishDialogs = async () => (await host.productSnapshot().catch(() => undefined))
+    ?.preferences?.language?.toLowerCase().startsWith('en') === true
   ipcMain.handle('lia:voice:speech-connection', event => ownsWindow(event) ? host.speechConnection().catch(() => undefined) : undefined)
   ipcMain.handle('lia:voices:remove', async (event, id: unknown) => {
     if (!mainWindow || !ownsWindow(event) || typeof id !== 'string' || !/^[\da-z][\da-z_-]{0,63}$/i.test(id))
       return 'failed'
     const profile = (await host.listVoices()).find(item => item.id === id)
+    const english = await englishDialogs()
     if (!profile || !mainWindow || !ownsWindow(event))
       return 'failed'
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: 'warning', title: 'Lia',
-      message: 'Remover esta voz importada?',
-      detail: 'As cópias da biblioteca da Lia serão removidas. Os arquivos originais serão preservados.',
-      buttons: ['Cancelar', 'Remover voz'], defaultId: 0, cancelId: 0, noLink: true,
+      message: english ? 'Remove this imported voice?' : 'Remover esta voz importada?',
+      detail: english ? 'The copies in the Lia library will be removed. Your original files will be kept.' : 'As cópias da biblioteca da Lia serão removidas. Os arquivos originais serão preservados.',
+      buttons: english ? ['Cancel', 'Remove voice'] : ['Cancelar', 'Remover voz'], defaultId: 0, cancelId: 0, noLink: true,
     })
     if (response !== 1 || !ownsWindow(event))
       return 'cancelled'
@@ -295,12 +299,13 @@ async function bootstrap(): Promise<void> {
   })
   registerLiaIpc(host, timer, {
     pickVoiceFiles: async () => {
+      const english = await englishDialogs()
       if (!mainWindow)
         return []
       const picked = await dialog.showOpenDialog(mainWindow, {
-        filters: [{ extensions: ['flac', 'm4a', 'mp3', 'ogg', 'wav'], name: 'Arquivos de áudio' }],
+        filters: [{ extensions: ['flac', 'm4a', 'mp3', 'ogg', 'wav'], name: english ? 'Audio files' : 'Arquivos de áudio' }],
         properties: ['multiSelections', 'openFile'],
-        title: 'Escolha os arquivos da voz',
+        title: english ? 'Choose the voice files' : 'Escolha os arquivos da voz',
       })
       return picked.canceled ? [] : picked.filePaths
     },
@@ -312,11 +317,12 @@ async function bootstrap(): Promise<void> {
     voiceProvisioning,
     // Phase 7.4 Part J: native folder picker for the heavy runtime root.
     pickDirectory: async () => {
+      const english = await englishDialogs()
       if (!mainWindow)
         return null
       const picked = await dialog.showOpenDialog(mainWindow, {
         properties: ['createDirectory', 'openDirectory'],
-        title: 'Escolha a pasta do sistema de voz',
+        title: english ? 'Choose the voice system folder' : 'Escolha a pasta do sistema de voz',
       })
       return picked.canceled || picked.filePaths.length === 0 ? null : picked.filePaths[0]
     },

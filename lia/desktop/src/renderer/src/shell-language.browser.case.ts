@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-vue'
 import { page } from 'vitest/browser'
 
+import { LIA_AI_PROVIDER_CATALOG } from '../../../../core/src/providers/catalog'
+
 import App from './App.vue'
 import ConfigView from './views/ConfigView.vue'
+import VoiceView from './views/VoiceView.vue'
 
 import './styles.css'
 import './styles/lia-tokens.css'
@@ -171,5 +174,103 @@ describe('saved Launcher language in the real DOM', () => {
     event('lia-app.config-updated')
     await vi.waitFor(() => expect(api.productConfig).toHaveBeenCalledTimes(reads + 1))
     expect(screen.container.querySelector('.settings')?.textContent).toContain('Settings')
+  })
+})
+
+// Palavras que só existem em português; nomes próprios como Kokoro, Lia e Stage passam.
+const portuguese = /[ãõçáéíóúâêôà]|\b(?:não|sim|voz|vozes|conexão|salvar|escolha|remover|testar|chave|servidor|ouvir|parar|instalar|atualizar|biblioteca|importar|pasta|estado|resumo|caminhos|dados|nenhum|nenhuma|configurar|selecionar|aguarde|carregando|entrar|sair)\b/i
+
+// Tudo o que a pessoa lê ou ouve de um leitor de tela, menos o nome dos idiomas no seletor.
+function readable(container: HTMLElement) {
+  const clone = container.cloneNode(true) as HTMLElement
+  for (const option of clone.querySelectorAll('option[value="pt-BR"], style, script'))
+    option.remove()
+  const texts: string[] = []
+  const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT)
+  while (walker.nextNode())
+    texts.push(walker.currentNode.textContent!.trim())
+  for (const element of clone.querySelectorAll('*')) {
+    for (const name of ['aria-label', 'placeholder', 'title', 'alt'])
+      texts.push(element.getAttribute(name) ?? '')
+  }
+  return texts.filter(Boolean)
+}
+
+describe('English Launcher pages', () => {
+  it.each(['Home', 'AI & Resources', 'Voice', 'Diagnostics', 'Settings'])('shows no Portuguese on %s', async (name) => {
+    const { api } = fixture('en-US')
+    // Os métodos que o caso não descreve respondem vazio, como um serviço ausente.
+    const methods = new Map<string | symbol, unknown>(Object.entries(api))
+    // O catálogo real: parte dos textos dele só existe em português.
+    methods.set('aiProviders', vi.fn().mockResolvedValue(structuredClone(LIA_AI_PROVIDER_CATALOG)))
+    Object.assign(window, {
+      liaApi: new Proxy({}, {
+        get: (_target, key) => {
+          if (!methods.has(key))
+            methods.set(key, vi.fn().mockResolvedValue(undefined))
+          return methods.get(key)
+        },
+      }),
+    })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.querySelector('.settings')?.textContent).toContain('Settings'))
+    button(screen.container, name).click()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    const texts = readable(screen.container)
+    expect(texts.length).toBeGreaterThan(8)
+    expect(texts.filter(text => portuguese.test(text))).toEqual([])
+    if (name === 'AI & Resources')
+      expect(texts).toContain('OpenAI-compatible')
+    if (name === 'Voice') {
+      // A biblioteca própria e o detalhe avançado ficam escondidos até serem abertos.
+      screen.container.querySelector<HTMLInputElement>('input[value=custom]')!.closest('label')!.click()
+      await new Promise(resolve => setTimeout(resolve, 200))
+      screen.container.querySelector<HTMLButtonElement>('.advanced-toggle')!.click()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const custom = readable(screen.container)
+      expect(custom).toContain('Import voice')
+      expect(custom.filter(text => portuguese.test(text))).toEqual([])
+    }
+  })
+})
+
+describe('voice import notices', () => {
+  async function importWith(language: string, result: unknown) {
+    const api = new Map<string | symbol, unknown>([
+      ['pickVoiceFiles', vi.fn().mockResolvedValue(['C:/vozes/minha.wav'])],
+      ['importVoice', vi.fn().mockResolvedValue(result)],
+      ['listVoices', vi.fn().mockResolvedValue([])],
+      ['onLiaEvent', vi.fn(() => () => {})],
+    ])
+    const stub = new Proxy({}, {
+      get: (_target, key) => {
+        if (!api.has(key))
+          api.set(key, vi.fn().mockResolvedValue(undefined))
+        return api.get(key)
+      },
+    })
+    Object.assign(window, { liaApi: stub })
+    const screen = await render(VoiceView, { props: { api: stub, status: {}, language } })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    screen.container.querySelector<HTMLInputElement>('input[value=custom]')!.closest('label')!.click()
+    const label = language === 'en-US' ? 'Import voice' : 'Importar voz'
+    await vi.waitFor(() => expect(screen.container.textContent).toContain(label))
+    button(screen.container, label).click()
+    return screen
+  }
+
+  it('keeps the success confirmation on screen after the list reloads', async () => {
+    const screen = await importWith('pt-BR', { ok: true, value: { name: 'Aurora' } })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(screen.container.textContent).toContain('Aurora')
+  })
+
+  it('translates a library refusal by its code in Portuguese and keeps the English detail', async () => {
+    const refusal = { ok: false, error: 'duplicateName', message: 'A voice named "Aurora" already exists.' }
+    const portugueseScreen = await importWith('pt-BR', refusal)
+    await vi.waitFor(() => expect(portugueseScreen.container.textContent).toContain('Não foi possível importar: já existe uma voz com esse nome.'))
+    portugueseScreen.unmount()
+    const englishScreen = await importWith('en-US', refusal)
+    await vi.waitFor(() => expect(englishScreen.container.textContent).toContain('Could not import: A voice named "Aurora" already exists.'))
   })
 })
