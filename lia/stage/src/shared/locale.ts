@@ -99,6 +99,7 @@ const english = new Map([
   ['Ocultar avatar quando o chat estiver em tela cheia', 'Hide avatar when chat is fullscreen'],
   ['Alternar ocultação ao passar o mouse', 'Toggle hide on hover'],
   ['Monitor do avatar', 'Avatar display'],
+  ['Tamanho do avatar', 'Avatar size'],
   ['Monitor atual', 'Current display'],
   ['Todos os monitores', 'All displays'],
   ['Monitor', 'Display'],

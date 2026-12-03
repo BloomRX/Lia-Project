@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Tamanho do avatar no desktop.** O Stage oferece 75%, 100%, 125% e 150% para a Presença. A janela muda de tamanho onde está, sem voltar à posição inicial, e a escolha fica na configuração do produto. O gate `check-native-presence.mjs` no Electron Windows, com VRM sintético, conferiu as dimensões, os botões alinhados e sem corte, a gravação e o retorno em 125% depois de reiniciar. Passaram 173 testes do core, 119 do Stage, typecheck e lint. Não foi visto com um VRM real nem em monitor com escala fracionária, e 50% (aceito pela configuração) não é oferecido.
+
 - **Primeiro uso em inglês.** A escolha "Como você quer começar?" da Home agora acompanha o idioma. A lacuna passou pela varredura anterior porque o teste simulava a configuração já concluída; uma varredura no Electron Windows real, em inglês e com perfil novo, a encontrou. Teste no navegador cobre os dois idiomas com a configuração pendente.
 
 - **Launcher em inglês.** Com a interface em inglês, as páginas Voz, IA & Recursos e Diagnósticos, o indicador de IA da Home, os textos do catálogo de provedores e os diálogos nativos de voz agora aparecem em inglês. O aviso de voz importada deixa de ser apagado pela recarga da lista, e os códigos de recusa viram frases em pt-BR ou en-US. Testes no navegador varrem Home, IA & Recursos, Voz, Diagnósticos e Configurações atrás de texto em português; os gates Electron de consentimento de STT local e AllTalk (serviços sintéticos, em pt-BR) passaram. **Limites:** mensagens de erro vindas do processo principal ainda podem aparecer em português (a nota em Configurações diz isso), e os diálogos nativos em inglês não foram abertos no Windows.

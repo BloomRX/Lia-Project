@@ -165,10 +165,14 @@ export function createPresenceService(options: {
         }
         if (disposed || win.isDestroyed())
           return { ok: false, code: 'unavailable' }
-        const reposition = config.mode !== next.mode || config.scale !== next.scale
+        const reposition = config.mode !== next.mode
           || config.monitorId !== next.monitorId || config.home?.x !== next.home?.x || config.home?.y !== next.home?.y
+        const resize = config.scale !== next.scale
         config = next
         apply(reposition)
+        // A new size alone keeps the avatar where it is instead of sending it home.
+        if (resize && !reposition)
+          recover()
         return snapshot()
       })
     },
