@@ -52,6 +52,21 @@ const stopFeedback = ref<string | undefined>(undefined)
 const firstRunBusy = ref(false)
 const firstRunDone = ref(false)
 
+const firstRunCopy = computed(() => props.language?.startsWith('en')
+  ? {
+      title: 'How would you like to start?',
+      complete: 'Full',
+      completeNote: 'Conversation and voice. Lia prepares the voice automatically.',
+      textOnly: 'Text only',
+      textOnlyNote: 'Conversation without voice. You can turn it on later.',
+    }
+  : {
+      title: 'Como você quer começar?',
+      complete: 'Completa',
+      completeNote: 'Conversa e voz. A Lia prepara a voz automaticamente.',
+      textOnly: 'Somente texto',
+      textOnlyNote: 'Conversa sem voz. Você pode ativá-la depois.',
+    })
 const aiChip = computed(() => homeAiChipVm(props.status, props.language))
 const blockerHint = computed(() => homeBlockerHintVm(props.status, props.language))
 const conversationLabel = computed(() => homeConversationLabelVm(props.status, props.language))
@@ -252,23 +267,23 @@ async function encerrarConversa() {
          hero or the status surfaces, and choosing never leaves Home. -->
     <LiaPanel v-if="firstRunVisible" class="home-first-run">
       <h2 class="home-first-run-title">
-        Como você quer começar?
+        {{ firstRunCopy.title }}
       </h2>
       <div class="home-first-run-choices">
         <div class="home-first-run-choice">
           <LiaButton variant="primary" :disabled="firstRunBusy" @click="chooseFirstRun('complete')">
-            Completa
+            {{ firstRunCopy.complete }}
           </LiaButton>
           <p class="home-first-run-note">
-            Conversa e voz. A Lia prepara a voz automaticamente.
+            {{ firstRunCopy.completeNote }}
           </p>
         </div>
         <div class="home-first-run-choice">
           <LiaButton :disabled="firstRunBusy" @click="chooseFirstRun('textOnly')">
-            Somente texto
+            {{ firstRunCopy.textOnly }}
           </LiaButton>
           <p class="home-first-run-note">
-            Conversa sem voz. Você pode ativá-la depois.
+            {{ firstRunCopy.textOnlyNote }}
           </p>
         </div>
       </div>
