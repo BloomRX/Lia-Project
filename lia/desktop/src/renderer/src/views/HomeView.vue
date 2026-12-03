@@ -232,7 +232,7 @@ async function encerrarConversa() {
         Lia
       </h1>
       <p class="home-subtitle">
-        sua companhia de desktop
+        {{ language?.startsWith('en') ? 'your desktop companion' : 'sua companhia de desktop' }}
       </p>
 
       <!-- B. Primary action: the SAME launch path, untouched behavior. -->
