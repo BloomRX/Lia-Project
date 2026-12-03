@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Primeiro uso em inglês.** A escolha "Como você quer começar?" da Home agora acompanha o idioma. A lacuna passou pela varredura anterior porque o teste simulava a configuração já concluída; uma varredura no Electron Windows real, em inglês e com perfil novo, a encontrou. Teste no navegador cobre os dois idiomas com a configuração pendente.
+
 - **Launcher em inglês.** Com a interface em inglês, as páginas Voz, IA & Recursos e Diagnósticos, o indicador de IA da Home, os textos do catálogo de provedores e os diálogos nativos de voz agora aparecem em inglês. O aviso de voz importada deixa de ser apagado pela recarga da lista, e os códigos de recusa viram frases em pt-BR ou en-US. Testes no navegador varrem Home, IA & Recursos, Voz, Diagnósticos e Configurações atrás de texto em português; os gates Electron de consentimento de STT local e AllTalk (serviços sintéticos, em pt-BR) passaram. **Limites:** mensagens de erro vindas do processo principal ainda podem aparecer em português (a nota em Configurações diz isso), e os diálogos nativos em inglês não foram abertos no Windows.
 
 - **Botões da Presença acompanham o idioma.** Com a Presença aberta, os dois botões abaixo do avatar trocam de idioma quando o ponteiro chega ou a janela reaparece, sem recarregar. O rótulo acessível do catálogo do Hub ganhou o inglês que faltava, e um teste varre o Stage para recusar texto marcado para tradução sem inglês. Passaram 119 testes do Stage, o typecheck, o lint e o gate `check-native-presence.mjs` no Electron Windows, com o ponteiro enviado pela automação.

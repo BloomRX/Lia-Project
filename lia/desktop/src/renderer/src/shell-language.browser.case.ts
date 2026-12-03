@@ -234,6 +234,25 @@ describe('English Launcher pages', () => {
   })
 })
 
+describe('first-run choice language', () => {
+  it.each([
+    ['en-US', ['How would you like to start?', 'Full', 'Text only', 'Conversation without voice. You can turn it on later.']],
+    ['pt-BR', ['Como você quer começar?', 'Completa', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
+  ])('follows %s while setup is not done', async (language, expected) => {
+    const { api } = fixture(language)
+    api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language }, setup: { completed: false } } })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.querySelector('.home-first-run')).toBeTruthy())
+    await vi.waitFor(() => {
+      const texts = readable(screen.container.querySelector('.home-first-run')!)
+      for (const text of expected)
+        expect(texts).toContain(text)
+      if (language === 'en-US')
+        expect(texts.filter(item => portuguese.test(item))).toEqual([])
+    })
+  })
+})
+
 describe('voice import notices', () => {
   async function importWith(language: string, result: unknown) {
     const api = new Map<string | symbol, unknown>([
