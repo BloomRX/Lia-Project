@@ -158,6 +158,21 @@ try {
   await submit.click()
   await page.getByText('Lia: Imagem recebida.', { exact: true }).nth(1).waitFor()
   assert.deepEqual(seen[2], { authorized: true, model: visionModel, imageMatches: true, path: '/v1/chat/completions' })
+  // Soltar um arquivo no campo usa o arraste do próprio Chromium, com um arquivo no disco.
+  await page.waitForFunction(() => !document.querySelector('#image-pick').disabled)
+  const dropped = join(root, 'arrastada.png')
+  await writeFile(dropped, png)
+  const box = await field.boundingBox()
+  const target = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  const devtools = await page.context().newCDPSession(page)
+  for (const type of ['dragEnter', 'dragOver', 'drop'])
+    await devtools.send('Input.dispatchDragEvent', { type, ...target, data: { items: [], files: [dropped], dragOperationsMask: 1 } })
+  await page.getByText('PNG · 1 × 1 px', { exact: true }).waitFor()
+  assert.equal(await attached.isVisible(), true)
+  assert.equal(seen.length, 3, 'Arrastar não pode enviar nada.')
+  assert.equal(await field.inputValue(), '')
+  await attached.click()
+  assert.equal(await attached.isHidden(), true)
   // A área de transferência real só é escrita no CI, para não apagar a de quem roda o ensaio no próprio computador.
   let systemClipboard = null
   if (process.env.CI) {
@@ -173,7 +188,7 @@ try {
   }
   assert.ok(!(await page.locator('body').textContent()).includes(token))
   await page.screenshot({ path: join(root, 'stage.png'), fullPage: true })
-  const report = { provider: 'synthetic HTTPS loopback', syntheticCredential: true, encryptedVault: true, visionThenText: true, pastedImage: true, systemClipboard, localImageCopy: { dialogResponse: 'injected', cancellationPreservedDestination: true, verifiedBytes: true, refusedOverwrite: true, sessionAudit: true } }
+  const report = { provider: 'synthetic HTTPS loopback', syntheticCredential: true, encryptedVault: true, visionThenText: true, pastedImage: true, draggedImage: true, systemClipboard, localImageCopy: { dialogResponse: 'injected', cancellationPreservedDestination: true, verifiedBytes: true, refusedOverwrite: true, sessionAudit: true } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }

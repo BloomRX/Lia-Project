@@ -2,7 +2,7 @@
 
 ## 0. Estado agora
 
-- **Colar imagem na conversa.** No Stage, Ctrl + V no campo Mensagem anexa a imagem copiada pelo mesmo caminho do botão **Anexar imagem**: mesmos formatos e limite, nada é enviado sem a ação de envio. Quando há texto copiado junto, cola o texto. O gate `check-native-vision.mjs` no Electron Windows conferiu o evento de colagem, o anexo, o envio explícito ao modelo de visão sintético e a colagem de texto. A área de transferência real do Windows só é exercitada no CI.
+- **Colar ou arrastar imagem na conversa.** No Stage, Ctrl + V no campo Mensagem, ou soltar um arquivo de imagem nele, anexa pelo mesmo caminho do botão **Anexar imagem**: mesmos formatos e limite, nada é enviado sem a ação de envio. Quando há texto copiado junto, cola o texto. O gate `check-native-vision.mjs` no Electron Windows conferiu o evento de colagem, o arraste de um arquivo pelo Chromium, o anexo, o envio explícito ao modelo de visão sintético e a colagem de texto. A área de transferência real do Windows só é exercitada no CI, e o arraste a partir do Explorador não foi feito à mão.
 
 - **Aviso quando a voz não é ouvida.** Durante a gravação, se nada parecido com fala aparecer em 5 s, o Stage diz **Ainda não ouvi sua voz. Confira o microfone escolhido.** e continua gravando; o aviso some quando a fala aparece. Vale com ou sem a parada automática, em pt-BR e en-US. O gate `check-native-speech-end.mjs` no Electron Windows conferiu o aviso com microfone sintético silencioso e a ausência dele quando havia fala. Pendente: microfone real e fala muito baixa, que pode receber o aviso.
 

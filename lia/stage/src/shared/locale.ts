@@ -12,7 +12,7 @@ const english = new Map([
   ['Cancelar', 'Cancel'],
   ['Gravar mensagem', 'Record a message'],
   ['Cancelar gravação', 'Cancel recording'],
-  ['Ctrl + Shift + M grava ou para. Esc cancela. Ctrl + Enter envia pelo campo Mensagem. Ctrl + V cola uma imagem.', 'Ctrl + Shift + M starts or stops recording. Esc cancels. Ctrl + Enter sends from the Message field. Ctrl + V pastes an image.'],
+  ['Ctrl + Shift + M grava ou para. Esc cancela. Ctrl + Enter envia pelo campo Mensagem. Ctrl + V cola uma imagem, e dá para arrastá-la até o campo.', 'Ctrl + Shift + M starts or stops recording. Esc cancels. Ctrl + Enter sends from the Message field. Ctrl + V pastes an image, and you can drag one onto the field.'],
   ['Ouvir resposta', 'Listen to reply'],
   ['Resposta da Lia', 'Lia’s reply'],
   ['Histórico da conversa', 'Conversation history'],
