@@ -6,6 +6,7 @@ import { LIA_AI_PROVIDER_CATALOG } from '../../../../core/src/providers/catalog'
 
 import App from './App.vue'
 import ConfigView from './views/ConfigView.vue'
+import DiagnosticsView from './views/DiagnosticsView.vue'
 import VoiceView from './views/VoiceView.vue'
 
 import './styles.css'
@@ -435,5 +436,36 @@ describe('saving Settings and the voice selection', () => {
   it('does not carry the model over to another voice service', async () => {
     expect(await saveAfter(container => type(container, 'identificador do serviço de voz', 'kokoro')))
       .toEqual({ tts: { preferred: { providerId: 'kokoro', voiceId: 'voz-um' } } })
+  })
+})
+
+describe('Diagnostics load states', () => {
+  const marks = [{ ms: 12, name: 'janela pronta' }]
+
+  it('says what failed instead of showing an empty result, and retries only that part', async () => {
+    const api = {
+      timings: vi.fn().mockRejectedValueOnce(new Error('ipc')).mockResolvedValue(marks),
+      bridge: vi.fn().mockResolvedValue({ model: 'modelo-um' }),
+    }
+    const screen = await render(DiagnosticsView, { props: { api, status: {} } })
+    await vi.waitFor(() => expect(screen.container.querySelector('[role=alert]')?.textContent).toContain('Não foi possível ler as marcas de inicialização.'))
+    expect(screen.container.textContent).not.toContain('nenhuma marca registrada ainda')
+    expect(screen.container.querySelector('pre')?.textContent).toContain('modelo-um')
+
+    button(screen.container, 'Tentar de novo').click()
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('janela pronta'))
+    expect(screen.container.querySelector('[role=alert]')).toBeNull()
+    expect(api.bridge).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the loading state and translates the failure of the stage contract', async () => {
+    const pending = Promise.withResolvers<never>()
+    const api = { timings: vi.fn().mockResolvedValue([]), bridge: vi.fn(() => pending.promise) }
+    const screen = await render(DiagnosticsView, { props: { api, status: {}, language: 'en-US' } })
+    await vi.waitFor(() => expect(screen.container.querySelector('[role=status]')?.textContent).toContain('Loading…'))
+    expect(screen.container.querySelector('pre')).toBeNull()
+    pending.reject(new Error('ipc'))
+    await vi.waitFor(() => expect(screen.container.querySelector('[role=alert]')?.textContent).toContain('Could not read the Stage contract.'))
+    button(screen.container, 'Try again')
   })
 })
