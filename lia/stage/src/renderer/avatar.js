@@ -13,6 +13,7 @@ const actions = document.querySelector('#avatar-actions')
 const show = document.querySelector('#avatar-show')
 const hide = document.querySelector('#avatar-hide')
 const monitor = document.querySelector('#avatar-monitor')
+const size = document.querySelector('#avatar-scale')
 const commands = Array.from(document.querySelectorAll('[data-presence]'))
 let view
 let selectedAvatar
@@ -30,6 +31,7 @@ function updateActions() {
   save.disabled = busy
   forget.disabled = busy || !savedAvatar
   monitor.disabled = busy || !presenceOpen || monitor.options.length === 0
+  size.disabled = busy || !presenceOpen || size.options.length === 0
   for (const command of commands)
     command.disabled = busy || !presenceOpen
 }
@@ -104,6 +106,10 @@ async function refreshMonitors() {
   monitor.value = state.allMonitors ? 'all' : String(state.monitorId ?? 'current')
   if (!monitor.value)
     monitor.value = 'current'
+  // A saved size outside the offered steps stays listed, so the control never shows a wrong value.
+  const scales = [...new Set([0.75, 1, 1.25, 1.5, state.scale])].sort((a, b) => a - b)
+  size.replaceChildren(...scales.map(value => new Option(`${Math.round(value * 100)}%`, String(value))))
+  size.value = String(state.scale)
 }
 
 async function operate(operation) {
@@ -156,6 +162,13 @@ monitor.addEventListener('change', () => void operate(async () => {
   await refreshMonitors()
   if (!changed)
     throw new Error('presence-displays')
+  status.textContent = t('Presença atualizada.')
+}))
+size.addEventListener('change', () => void operate(async () => {
+  const changed = await window.liaStagePresence.command({ scale: Number(size.value) })
+  await refreshMonitors()
+  if (!changed)
+    throw new Error('presence-scale')
   status.textContent = t('Presença atualizada.')
 }))
 window.addEventListener('focus', () => {

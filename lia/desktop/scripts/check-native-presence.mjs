@@ -532,6 +532,30 @@ async function run() {
       return { shrank: reduced.height === 180, restored: recovered.width === before.width && recovered.height === before.height }
     })
     assert.deepEqual(displayRecovery, { shrank: true, restored: true })
+    // Tamanho do avatar: a janela redimensiona no lugar, os botões continuam alinhados e legíveis, e a escolha é gravada.
+    const sizePicker = chat.getByRole('combobox', { name: 'Tamanho do avatar' })
+    assert.equal(await sizePicker.inputValue(), '1')
+    const sizes = []
+    for (const [scale, name] of [['1.5', '150'], ['0.75', '75'], ['1.25', '125']]) {
+      await chat.evaluate(() => { document.querySelector('#avatar-status').textContent = '' })
+      await sizePicker.selectOption(scale)
+      await chat.getByText('Presença atualizada.', { exact: true }).waitFor()
+      const sized = await bounds()
+      // Windows can round DIP sizes when a display uses fractional scaling.
+      assert.ok(Math.abs(sized.width - 240 * Number(scale)) <= 1 && Math.abs(sized.height - 360 * Number(scale)) <= 1, JSON.stringify({ scale, sized }))
+      assert.equal(JSON.parse(await readFile(join(root, 'lia-product.json'), 'utf8')).presence.scale, Number(scale))
+      await assertActionAlignment()
+      await delay(250)
+      const sizedAction = app.windows().find(page => page.url().endsWith('/presence-action.html'))
+      const clipped = await sizedAction.evaluate(() => Array.from(document.querySelectorAll('button'))
+        .filter(button => button.scrollWidth > button.clientWidth || button.scrollHeight > button.clientHeight)
+        .map(button => button.textContent.trim()))
+      assert.deepEqual(clipped, [], 'Botões da Presença cortados em ' + name + '%.')
+      await overlay.screenshot({ path: join(root, 'captures', 'presenca-tamanho-' + name + '.png') })
+      await sizedAction.screenshot({ path: join(root, 'captures', 'presenca-botoes-' + name + '.png') })
+      sizes.push({ scale: Number(scale), width: sized.width, height: sized.height })
+    }
+    await chat.locator('#avatar-actions').screenshot({ path: join(root, 'captures', 'controle-de-tamanho.png') })
     await chat.getByRole('button', { name: 'Ocultar do desktop', exact: true }).click()
     await chat.getByText('Avatar oculto.', { exact: true }).waitFor()
     assert.equal(app.windows().length, 1)
@@ -579,6 +603,11 @@ async function run() {
     await englishAction.getByRole('button', { name: 'Pending projects', exact: true }).waitFor()
     await englishAction.getByRole('button', { name: 'Return to conversation', exact: true }).waitFor()
     await englishAction.screenshot({ path: join(root, 'captures', 'presenca-en-US.png') })
+    // O tamanho escolhido antes de reiniciar volta com a Presença.
+    const englishSize = englishChat.getByRole('combobox', { name: 'Avatar size' })
+    assert.equal(await englishSize.inputValue(), '1.25')
+    const restoredSize = await bounds()
+    assert.ok(Math.abs(restoredSize.width - 300) <= 1 && Math.abs(restoredSize.height - 450) <= 1, JSON.stringify(restoredSize))
     // Idioma trocado com a Presença aberta: os botões trocam quando o ponteiro chega, nos dois sentidos, sem recarregar a janela.
     await englishAction.evaluate(() => { window.liaSamePage = true })
     for (const [language, projects, title] of [['pt-BR', 'Projetos pendentes', 'Ações da Presença'], ['en-US', 'Pending projects', 'Presence actions']]) {
@@ -591,7 +620,7 @@ async function run() {
     }
     assert.equal(await englishAction.evaluate(() => window.liaSamePage), true)
     await englishChat.close()
-    const report = { syntheticVrm: true, expressionProjection: 'typed fixture phase and synthetic chat reply changed pixels; neutral restored', packagedAvatarOpened: true, live2dLimitationVisible: true, incompleteLive2dRejected: true, personaUnchanged: true, animatedFramesDiffer: true, invalidOverlayRejected: true, externalTextureRejected: true, moved, pinned: true, home: true, syntheticHover: hover, stageFullscreen, rendererMetrics: fullscreenResult.rendererMetrics, fullscreenPreferencePersisted: true, connectedDisplays: displays.displays.length, secondDisplayPlacement: secondDisplay ? 'PASS' : 'NOT RUN', syntheticDisplayRecovery: displayRecovery, hidden: true, closedWithChat: true,
+    const report = { avatarSizes: { resizedInPlace: sizes, restoredAfterRestart: true }, syntheticVrm: true, expressionProjection: 'typed fixture phase and synthetic chat reply changed pixels; neutral restored', packagedAvatarOpened: true, live2dLimitationVisible: true, incompleteLive2dRejected: true, personaUnchanged: true, animatedFramesDiffer: true, invalidOverlayRejected: true, externalTextureRejected: true, moved, pinned: true, home: true, syntheticHover: hover, stageFullscreen, rendererMetrics: fullscreenResult.rendererMetrics, fullscreenPreferencePersisted: true, connectedDisplays: displays.displays.length, secondDisplayPlacement: secondDisplay ? 'PASS' : 'NOT RUN', syntheticDisplayRecovery: displayRecovery, hidden: true, closedWithChat: true,
       returnToChat: { actionWindowOnly: true, ignoredProgrammaticClick: true, restoredMinimizedWindow: true,
         sameConversation: true, draftPreserved: true, nativeFocusDisabledOnOverlay: true,
         alignmentFollowsAvatar: true, actionLoadFailureClosedBothWindows: true, input: 'trusted Chromium click and injected cursor position' },
