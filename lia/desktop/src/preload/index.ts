@@ -45,6 +45,7 @@ const api = {
   secretPresent: (providerId: string) => ipcRenderer.invoke('lia:secrets:presence', providerId),
   importVoice: (request: unknown) => ipcRenderer.invoke('lia:voices:import', request),
   pickVoiceFiles: () => ipcRenderer.invoke('lia:voices:pick'),
+  voiceImportAvailable: () => ipcRenderer.invoke('lia:voices:import-available'),
   requestQuit: () => ipcRenderer.invoke('lia:app:quit'),
   runtimeLocation: () => ipcRenderer.invoke('lia:runtime-location:status'),
   pickRuntimeLocation: () => ipcRenderer.invoke('lia:runtime-location:pick'),

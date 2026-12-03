@@ -513,6 +513,8 @@ describe('voice import through the host', () => {
     const sourceFile = join(home.userData, 'picked-voice.wav')
     await writeFile(sourceFile, 'fake-audio')
 
+    // The renderer asks this before offering the action at all.
+    expect(await host.voiceImportAvailable()).toBe(false)
     const before = await host.listVoices()
     // Any engine id - real legacy or invented - names no runnable engine.
     const imported = await host.importVoice(
