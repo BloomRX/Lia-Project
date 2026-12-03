@@ -178,7 +178,7 @@ describe('saved Launcher language in the real DOM', () => {
 })
 
 // Palavras que só existem em português; nomes próprios como Kokoro, Lia e Stage passam.
-const portuguese = /[ãõçáéíóúâêôà]|\b(?:não|sim|voz|vozes|conexão|salvar|escolha|remover|testar|chave|servidor|ouvir|parar|instalar|atualizar|biblioteca|importar|pasta|estado|resumo|caminhos|dados|nenhum|nenhuma|configurar|selecionar|aguarde|carregando|entrar|sair)\b/i
+const portuguese = /[ãõçáéíóúâêôà]|\b(?:não|sim|voz|vozes|conexão|salvar|escolha|remover|testar|chave|servidor|ouvir|parar|instalar|atualizar|biblioteca|importar|pasta|estado|resumo|caminhos|dados|nenhum|nenhuma|configurar|selecionar|aguarde|carregando|entrar|sair|sua|seu|companhia|uma|conversa)\b/i
 
 // Tudo o que a pessoa lê ou ouve de um leitor de tela, menos o nome dos idiomas no seletor.
 function readable(container: HTMLElement) {
