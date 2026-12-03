@@ -345,6 +345,9 @@ test('uses a bound chat credential only for the configured HTTPS origin', async 
     { ok: false, code: 'memory-note-local-only' })
   assert.deepEqual(await send('oi', new AbortController().signal, undefined, false, undefined, markdownSelection),
     { ok: false, code: 'memory-note-local-only' })
+  assert.deepEqual(await send('oi', new AbortController().signal, undefined, undefined, undefined, undefined, async () => {
+    assert.fail('A remote provider must never read the selected Skill')
+  }), { ok: false, code: 'skill-context-local-only' })
   assert.deepEqual(await send.suggestProjectStep(memorySelection, new AbortController().signal),
     { ok: false, code: 'local-only' })
   assert.equal(calls, 0)
