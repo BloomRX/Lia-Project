@@ -39,7 +39,7 @@ function fixture(language = 'pt-BR') {
 }
 
 async function chooseLanguage(container: HTMLElement, language: string) {
-  const select = container.querySelector('select')!
+  const select = container.querySelector<HTMLSelectElement>('select[name=language]')!
   select.value = language
   select.dispatchEvent(new Event('change', { bubbles: true }))
   container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
@@ -68,7 +68,7 @@ describe('saved Launcher language in the real DOM', () => {
     const screen = await render(App)
     await vi.waitFor(() => expect(api.onLiaEvent).toHaveBeenCalled())
     button(screen.container, 'Configuração').click()
-    await vi.waitFor(() => expect(screen.container.querySelector('select')?.value).toBe('pt-BR'))
+    await vi.waitFor(() => expect(screen.container.querySelector<HTMLSelectElement>('select[name=language]')?.value).toBe('pt-BR'))
     await chooseLanguage(screen.container, 'en-US')
     await vi.waitFor(() => expect(screen.container.querySelector('.settings')?.textContent).toContain('Settings'))
     expect(screen.container.textContent).toContain('Home')
@@ -95,7 +95,7 @@ describe('saved Launcher language in the real DOM', () => {
     const screen = await render(App)
     await vi.waitFor(() => expect(screen.container.querySelector('.settings')?.textContent).toContain('Settings'))
     button(screen.container, 'Settings').click()
-    await vi.waitFor(() => expect(screen.container.querySelector('select')?.value).toBe('en-US'))
+    await vi.waitFor(() => expect(screen.container.querySelector<HTMLSelectElement>('select[name=language]')?.value).toBe('en-US'))
     api.updateConfig.mockRejectedValueOnce(new Error('PRIVATE_SENTINEL'))
     await chooseLanguage(screen.container, 'pt-BR')
     await vi.waitFor(() => expect(screen.container.textContent).toContain('Could not save the configuration. Try again.'))
@@ -114,7 +114,7 @@ describe('saved Launcher language in the real DOM', () => {
     expect(screen.container.textContent).toContain('Loading configuration…')
     expect(screen.container.querySelector('form')).toBeNull()
     finishLoad({ status: 'ok', snapshot: { preferences: { language: 'en-US' } } })
-    await vi.waitFor(() => expect(screen.container.querySelector('select')).not.toBeNull())
+    await vi.waitFor(() => expect(screen.container.querySelector<HTMLSelectElement>('select[name=language]')).not.toBeNull())
     await chooseLanguage(screen.container, 'pt-BR')
     await vi.waitFor(() => expect(button(screen.container, 'Saving…').disabled).toBe(true))
     finishSave({ status: 'failed', message: 'PRIVATE_SENTINEL' })
@@ -328,12 +328,12 @@ describe('voice import notices', () => {
 })
 
 describe('product language choices', () => {
-  const choices = (container: HTMLElement) => [...container.querySelector('select')!.options].map(item => item.value)
+  const choices = (container: HTMLElement) => [...container.querySelector<HTMLSelectElement>('select[name=language]')!.options].map(item => item.value)
 
   async function settings(language: string) {
     const { api } = fixture(language)
     const screen = await render(ConfigView, { props: { api, status: {}, language } })
-    await vi.waitFor(() => expect(screen.container.querySelector('select')).not.toBeNull())
+    await vi.waitFor(() => expect(screen.container.querySelector<HTMLSelectElement>('select[name=language]')).not.toBeNull())
     return { api, screen }
   }
 
@@ -345,7 +345,7 @@ describe('product language choices', () => {
   it('keeps an untranslated saved language, explains it and does not change it on its own', async () => {
     const { api, screen } = await settings('es')
     expect(choices(screen.container)).toEqual(['', 'pt-BR', 'en-US', 'es'])
-    expect(screen.container.querySelector('select')!.value).toBe('es')
+    expect(screen.container.querySelector<HTMLSelectElement>('select[name=language]')!.value).toBe('es')
     expect(screen.container.textContent).toContain('A Lia não tem tradução para este idioma')
     button(screen.container, 'Salvar configuração').click()
     await vi.waitFor(() => expect(api.updateConfig).toHaveBeenCalledTimes(1))
@@ -354,5 +354,86 @@ describe('product language choices', () => {
     await chooseLanguage(screen.container, 'pt-BR')
     await vi.waitFor(() => expect(choices(screen.container)).toEqual(['', 'pt-BR', 'en-US']))
     expect(screen.container.textContent).not.toContain('não tem tradução')
+  })
+})
+
+describe('active card choices', () => {
+  const card = (container: HTMLElement) => container.querySelector<HTMLSelectElement>('select[name=activeCard]')!
+  const imported = 'card-' + 'a'.repeat(64)
+
+  async function settings(activeCardId: string) {
+    const { api } = fixture()
+    api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language: 'pt-BR' }, persona: { activeCardId } } })
+    const screen = await render(ConfigView, { props: { api, status: {}, language: 'pt-BR' } })
+    await vi.waitFor(() => expect(card(screen.container)).not.toBeNull())
+    return { api, screen }
+  }
+
+  async function savedCard(api: { updateConfig: ReturnType<typeof vi.fn> }, container: HTMLElement) {
+    button(container, 'Salvar configuração').click()
+    await vi.waitFor(() => expect(api.updateConfig).toHaveBeenCalledTimes(1))
+    return api.updateConfig.mock.calls[0]![0].update.persona
+  }
+
+  it.each([['', undefined], ['lia', { activeCardId: 'lia' }], ['lia-default', { activeCardId: 'lia-default' }]])('keeps the default card saved as "%s"', async (id, persona) => {
+    const { api, screen } = await settings(id)
+    expect([...card(screen.container).options].map(item => item.value)).toEqual([id])
+    expect(card(screen.container).selectedOptions[0]!.textContent!.trim()).toBe('Lia (padrão)')
+    expect(await savedCard(api, screen.container)).toEqual(persona)
+  })
+
+  it('keeps an imported card and allows going back to the default', async () => {
+    const { api, screen } = await settings(imported)
+    expect([...card(screen.container).options].map(item => item.value)).toEqual(['lia-default', imported])
+    expect(card(screen.container).selectedOptions[0]!.textContent).toContain('Cartão importado na conversa')
+    card(screen.container).value = 'lia-default'
+    card(screen.container).dispatchEvent(new Event('change', { bubbles: true }))
+    expect(await savedCard(api, screen.container)).toEqual({ activeCardId: 'lia-default' })
+  })
+
+  it('explains a value that would stop every conversation without changing it on its own', async () => {
+    const { api, screen } = await settings('aurora')
+    expect(card(screen.container).value).toBe('aurora')
+    expect(screen.container.textContent).toContain('Este valor não é um cartão, e a conversa não funciona com ele.')
+    expect(await savedCard(api, screen.container)).toEqual({ activeCardId: 'aurora' })
+  })
+})
+
+describe('saving Settings and the voice selection', () => {
+  const preferred = { providerId: 'openai-compatible-audio-speech', modelId: 'modelo-de-voz', voiceId: 'voz-um' }
+
+  async function saveAfter(change: (container: HTMLElement) => void) {
+    const { api } = fixture()
+    api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language: 'pt-BR' }, voice: { tts: { preferred } } } })
+    const screen = await render(ConfigView, { props: { api, status: {}, language: 'pt-BR' } })
+    await vi.waitFor(() => expect(screen.container.querySelector('select[name=language]')).not.toBeNull())
+    change(screen.container)
+    button(screen.container, 'Salvar configuração').click()
+    await vi.waitFor(() => expect(api.updateConfig).toHaveBeenCalledTimes(1))
+    return (api.updateConfig.mock.calls[0]![0].update as { voice?: unknown }).voice
+  }
+
+  function type(container: HTMLElement, placeholder: string, value: string) {
+    const input = container.querySelector<HTMLInputElement>('input[placeholder="' + placeholder + '"]')!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  it('does not rewrite a voice that was not touched, which would drop its model', async () => {
+    expect(await saveAfter((container) => {
+      const language = container.querySelector<HTMLSelectElement>('select[name=language]')!
+      language.value = 'en-US'
+      language.dispatchEvent(new Event('change', { bubbles: true }))
+    })).toBeUndefined()
+  })
+
+  it('keeps the model when only the voice of the same service changes', async () => {
+    expect(await saveAfter(container => type(container, 'ex.: identificador da voz importada', 'voz-dois')))
+      .toEqual({ tts: { preferred: { ...preferred, voiceId: 'voz-dois' } } })
+  })
+
+  it('does not carry the model over to another voice service', async () => {
+    expect(await saveAfter(container => type(container, 'identificador do serviço de voz', 'kokoro')))
+      .toEqual({ tts: { preferred: { providerId: 'kokoro', voiceId: 'voz-um' } } })
   })
 })
