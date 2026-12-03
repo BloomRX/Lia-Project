@@ -19,6 +19,10 @@ const script = [
   '[Console]::WriteLine("flushed")',
 ].join('\n')
 
+// A primeira abertura do Windows PowerShell depois de ligar o computador pode passar de 5 s
+// (8 s já observados no CI). Com o limite curto, o primeiro salvamento de uma chave falhava.
+const powershellTimeoutMs = 15_000
+
 const phases = ['not-started', 'started', 'identity', 'rules', 'opened', 'flushed'] as const
 type PrivateWritePhase = typeof phases[number]
 type PrivateWriteReason = 'spawn' | 'pipe' | 'interrupted' | 'exit'
@@ -52,7 +56,7 @@ export async function writePrivateWindowsFile(path: string, data: string, signal
       env: { SystemRoot: windowsDirectory, WINDIR: windowsDirectory, LIA_VAULT_PENDING_PATH: path },
       signal,
       stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 5000,
+      timeout: powershellTimeoutMs,
       windowsHide: true,
     })
     // Keep only a fixed phase enum. Never retain errors or output text.
