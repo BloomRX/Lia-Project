@@ -1,4 +1,5 @@
 import { t } from './locale.js'
+import { createSpeechEnd } from './speech-end.ts'
 
 const record = document.querySelector('#record')
 const cancel = document.querySelector('#record-cancel')
@@ -6,6 +7,8 @@ const status = document.querySelector('#record-status')
 const draft = document.querySelector('#message')
 const microphone = document.querySelector('#microphone')
 const microphoneStatus = document.querySelector('#microphone-status')
+const autoStop = document.querySelector('#record-auto-stop')
+const autoStopKey = 'lia.recording.auto-stop'
 const mimeType = 'audio/webm;codecs=opus'
 let current
 let listing = 0
@@ -44,8 +47,45 @@ void refreshMicrophones()
 navigator.mediaDevices?.addEventListener('devicechange', () => void refreshMicrophones())
 microphone.addEventListener('change', () => { microphoneStatus.textContent = '' })
 
+try {
+  autoStop.checked = localStorage.getItem(autoStopKey) === '1'
+}
+catch {}
+autoStop.addEventListener('change', () => {
+  try {
+    localStorage.setItem(autoStopKey, autoStop.checked ? '1' : '0')
+  }
+  catch {}
+})
+
+// Só mede o volume do microfone já aberto; nada é tocado, guardado ou enviado.
+function watchSpeechEnd(stream, onEnd) {
+  const context = new AudioContext()
+  const analyser = context.createAnalyser()
+  analyser.fftSize = 4096
+  context.createMediaStreamSource(stream).connect(analyser)
+  const samples = new Float32Array(analyser.fftSize)
+  const ended = createSpeechEnd()
+  let last = performance.now()
+  const timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(samples)
+    const now = performance.now()
+    const level = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length)
+    if (ended(level, now - last))
+      onEnd()
+    last = now
+  }, 100)
+  void context.resume().catch(() => {})
+  return () => {
+    clearInterval(timer)
+    void context.close().catch(() => {})
+  }
+}
+
 function release(job) {
   clearTimeout(job.timer)
+  job.stopListening?.()
+  job.stopListening = undefined
   job.stream?.getTracks().forEach(track => track.stop())
 }
 
@@ -65,6 +105,7 @@ async function finish(job, message, cancelMicrophone = false, focusDraft = false
   record.disabled = false
   cancel.disabled = true
   microphone.disabled = false
+  autoStop.disabled = false
   status.textContent = message
   record.dispatchEvent(new CustomEvent('lia:recording-audio-hold', { detail: false }))
   record.dispatchEvent(new CustomEvent('lia:recording-session', { detail: false }))
@@ -94,6 +135,7 @@ record.addEventListener('click', async () => {
   record.disabled = true
   cancel.disabled = false
   microphone.disabled = true
+  autoStop.disabled = true
   record.dispatchEvent(new CustomEvent('lia:recording-session', { detail: true }))
   const deviceId = microphone.value
   status.textContent = t('Aguardando acesso ao microfone…')
@@ -167,6 +209,20 @@ record.addEventListener('click', async () => {
     record.textContent = t('Parar e transcrever')
     record.disabled = false
     status.textContent = t('Gravando…')
+    if (autoStop.checked) {
+      try {
+        job.stopListening = watchSpeechEnd(job.stream, () => {
+          if (recorder.state !== 'recording')
+            return
+          record.disabled = true
+          recorder.stop()
+        })
+        status.textContent = t('Gravando… paro sozinho quando você terminar de falar.')
+      }
+      catch {
+        status.textContent = t('Gravando… não consegui acompanhar o silêncio; pare pelo botão.')
+      }
+    }
   }
   catch (error) {
     const key = error?.name === 'NotFoundError' || error?.name === 'OverconstrainedError'

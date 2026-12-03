@@ -124,6 +124,7 @@ jobs:
           node --experimental-strip-types scripts/check-native-vision.mjs $cert $key
           node --experimental-strip-types scripts/check-native-stt-consent.mjs $cert $key
           node --experimental-strip-types scripts/check-native-stt-consent.mjs --local
+          node scripts/check-native-speech-end.mjs
           node --experimental-strip-types scripts/check-native-speech.mjs $cert $key
           node scripts/check-native-alltalk.mjs
       - name: Preparar Chromium para gates do Launcher
