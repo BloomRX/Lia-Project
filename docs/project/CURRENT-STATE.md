@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Idioma trocado com a conversa aberta.** Ao voltar à janela, o Stage compara o idioma do produto com o que carregou e mostra um aviso no idioma novo, pedindo para fechar e abrir a conversa. Nada é recarregado, então o rascunho fica. Passaram 117 testes do Stage, o typecheck e o gate `check-native-history.mjs` no Electron Windows, sem voz local. O gate dispara na página o evento `focus`: a chegada dele pelo foco real da janela só foi vista numa sonda local. Uma execução do gate falhou antes, na leitura das cores da Foundation logo na abertura, e não se repetiu.
+
 - **Recusa de troca de conversa explicada.** O Stage só diz que o limite de 12 conversas foi atingido ao criar a 13ª. Qualquer outra recusa, como uma operação ainda em andamento, pede para aguardar e tentar de novo. A escolha vem de `conversationRefusal`, coberta por teste unitário, e as mensagens existem em pt-BR e en-US. A recusa por operação em andamento não foi provocada no Electron. O gate `check-native-history.mjs` no Electron Windows, sem voz local, criou conversas até 12, viu a mensagem do limite, manteve 12 e voltou à conversa anterior. Passaram também 115 testes do Stage, typecheck e lint. O gate com voz Kokoro e as demais suítes ficaram para o CI da PR.
 
 - **Sugestão local de sequência.** No Stage, a pessoa pode pedir passos seguintes, revisar cada linha e decidir se guarda a lista. O modelo recebe o ponto, o próximo passo e seu estado. Guardar preserva o passo atual e seu resultado. [Fluxo e gates](LIA-MEMORY-V2.1-A.md#sugerir-uma-sequência-com-ia-local)

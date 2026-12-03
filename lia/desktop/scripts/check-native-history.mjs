@@ -920,8 +920,28 @@ try {
   await page.locator('#conversation').selectOption(firstAlfa)
   await page.waitForFunction(id => document.querySelector('#conversation').value === id, firstAlfa)
   await page.waitForFunction(() => document.querySelector('#history-status').textContent === '')
-  await app.close()
+  // Idioma trocado com a janela aberta: ao voltar a ela, um aviso no idioma novo, sem recarregar a página nem perder o rascunho.
   const configPath = join(root, 'lia-product.json')
+  const portugueseConfig = await readFile(configPath, 'utf8')
+  // Trazer a janela para a frente depende do Windows deixar; o gate dispara na página o mesmo evento `focus` que a janela recebe.
+  const refocus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const notice = page.locator('#language-notice')
+  assert.equal(await notice.isHidden(), true)
+  const messageField = page.getByLabel('Mensagem', { exact: true })
+  await messageField.fill('Rascunho durante a troca de idioma.')
+  const switched = JSON.parse(portugueseConfig)
+  switched.preferences = { ...switched.preferences, language: 'en-US' }
+  await writeFile(configPath, JSON.stringify(switched))
+  await refocus()
+  await page.getByText('The Lia language changed. Close the chat and open it again to apply it. Anything not saved is lost when it closes.', { exact: true }).waitFor()
+  assert.equal(await notice.getAttribute('lang'), 'en-US')
+  assert.equal(await messageField.inputValue(), 'Rascunho durante a troca de idioma.')
+  await page.screenshot({ path: join(root, 'language-notice.png') })
+  await writeFile(configPath, portugueseConfig)
+  await refocus()
+  await notice.waitFor({ state: 'hidden' })
+  await messageField.fill('')
+  await app.close()
   const config = JSON.parse(await readFile(configPath, 'utf8'))
   config.preferences = { ...config.preferences, language: 'en-US' }
   await writeFile(configPath, JSON.stringify(config))
@@ -969,6 +989,7 @@ try {
   report.clockConfirmation = { dialogResponse: 'injected', deniedWithoutRequest: true,
     localReadingWithoutModel: true, manualRoundTrip: true }
   report.identityStableWithImportedPersona = true
+  report.languageChangeWhileOpen = { noticeInNewLanguage: true, draftPreserved: true, hiddenWhenRestored: true, focus: 'focus event dispatched in the page' }
   report.singleMessageRemoved = { dialogResponse: 'injected', remainingReplyVisible: true }
   report.scopedMemory = { explicitScope: true, projectIsolation: true, conversationIsolation: true, globalsRecalled: true, restart: true, scopedExport: true }
   report.projectCheckpoint = projectCheckpoint
