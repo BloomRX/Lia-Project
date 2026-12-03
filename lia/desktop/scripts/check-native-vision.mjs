@@ -192,8 +192,20 @@ try {
     }, png.toString('base64'))
     await page.waitForFunction(() => !document.querySelector('#image-pick').disabled)
     await field.focus()
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.paste())
-    await page.getByText('PNG · 1 × 1 px', { exact: true }).waitFor()
+    // Registra o que o Chromium entregou ao campo, para uma falha dizer onde a colagem parou.
+    await page.evaluate(() => {
+      document.querySelector('#message').addEventListener('paste', (event) => {
+        const items = [...event.clipboardData.items].map(item => `${item.kind}:${item.type}`)
+        globalThis.liaPaste = { types: [...event.clipboardData.types], items }
+      }, { capture: true, once: true })
+    })
+    await page.keyboard.press('Control+V')
+    await page.getByText('PNG · 1 × 1 px', { exact: true }).waitFor().catch(async (error) => {
+      const pasted = await page.evaluate(() => globalThis.liaPaste ?? null)
+      const system = await app.evaluate(({ clipboard }) => ({ formats: clipboard.availableFormats(), image: clipboard.readImage().getSize() }))
+      const screen = await page.evaluate(() => document.querySelector('#message').closest('form')?.textContent?.replace(/\s+/g, ' ').trim())
+      throw new Error(`${error.message}\nEvento de colar: ${JSON.stringify(pasted)}\nÁrea de transferência: ${JSON.stringify(system)}\nFormulário: ${screen}`)
+    })
     await attached.click()
     systemClipboard = true
   }
