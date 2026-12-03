@@ -138,9 +138,42 @@ try {
     { authorized: true, model: visionModel, imageMatches: true, path: '/v1/chat/completions' },
     { authorized: true, model: textModel, imageMatches: false, path: '/v1/chat/completions' },
   ])
+  // Colar uma imagem na Mensagem anexa pelo mesmo caminho do botão; texto colado continua sendo texto.
+  const paste = text => field.evaluate((element, args) => {
+    const data = new DataTransfer()
+    if (args.text)
+      data.setData('text/plain', args.text)
+    data.items.add(new File([Uint8Array.from(args.bytes)], 'recorte.png', { type: 'image/png' }))
+    return element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  }, { text, bytes: [...png] })
+  const attached = page.getByRole('button', { name: 'Remover imagem', exact: true })
+  await field.fill('')
+  assert.equal(await paste('texto junto da imagem'), true)
+  assert.equal(await attached.isHidden(), true)
+  assert.equal(await paste(''), false)
+  await page.getByText('PNG · 1 × 1 px', { exact: true }).waitFor()
+  assert.equal(await attached.isVisible(), true)
+  assert.equal(seen.length, 2, 'Colar não pode enviar nada.')
+  await field.fill('Imagem colada')
+  await submit.click()
+  await page.getByText('Lia: Imagem recebida.', { exact: true }).nth(1).waitFor()
+  assert.deepEqual(seen[2], { authorized: true, model: visionModel, imageMatches: true, path: '/v1/chat/completions' })
+  // A área de transferência real só é escrita no CI, para não apagar a de quem roda o ensaio no próprio computador.
+  let systemClipboard = null
+  if (process.env.CI) {
+    await app.evaluate(({ clipboard, nativeImage }, base64) => {
+      clipboard.writeImage(nativeImage.createFromBuffer(Buffer.from(base64, 'base64')))
+    }, png.toString('base64'))
+    await page.waitForFunction(() => !document.querySelector('#image-pick').disabled)
+    await field.focus()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.paste())
+    await page.getByText('PNG · 1 × 1 px', { exact: true }).waitFor()
+    await attached.click()
+    systemClipboard = true
+  }
   assert.ok(!(await page.locator('body').textContent()).includes(token))
   await page.screenshot({ path: join(root, 'stage.png'), fullPage: true })
-  const report = { provider: 'synthetic HTTPS loopback', syntheticCredential: true, encryptedVault: true, visionThenText: true, localImageCopy: { dialogResponse: 'injected', cancellationPreservedDestination: true, verifiedBytes: true, refusedOverwrite: true, sessionAudit: true } }
+  const report = { provider: 'synthetic HTTPS loopback', syntheticCredential: true, encryptedVault: true, visionThenText: true, pastedImage: true, systemClipboard, localImageCopy: { dialogResponse: 'injected', cancellationPreservedDestination: true, verifiedBytes: true, refusedOverwrite: true, sessionAudit: true } }
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))
 }
