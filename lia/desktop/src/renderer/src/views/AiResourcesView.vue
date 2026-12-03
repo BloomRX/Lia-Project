@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'v
 
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
+import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
 /**
  * AI Settings (PROMPT-39). The renderer is a VIEW: it lists the providers the
@@ -11,7 +12,7 @@ import LiaPanel from '../components/lia/LiaPanel.vue'
  * provider is available - Main owns all of that.
  */
 const props = defineProps<{ api: any, status?: any, language?: string }>()
-const english = computed(() => props.language?.toLowerCase().startsWith('en') === true)
+const english = computed(() => pickVoiceEngineLocale(props.language) === 'en-US')
 const text = computed(() => english.value
   ? {
       title: 'Artificial intelligence',
@@ -71,6 +72,8 @@ const text = computed(() => english.value
       stopFailed: 'Could not end the conversation. Please try again.',
       current: 'Current connection',
       notConfigured: 'No connection saved yet.',
+      remove: 'Remove connection',
+      removed: 'Connection removed.',
     }
   : {
       title: 'Inteligência artificial',
@@ -130,6 +133,8 @@ const text = computed(() => english.value
       stopFailed: 'Não foi possível encerrar a conversa. Tente novamente.',
       current: 'Conexão atual',
       notConfigured: 'Nenhuma conexão salva ainda.',
+      remove: 'Remover conexão',
+      removed: 'Conexão removida.',
     })
 
 interface ProviderCard {
@@ -151,7 +156,8 @@ const activeId = ref('')
 const loading = ref(true)
 const busy = ref('')
 const failed = ref(false)
-const feedback = ref('')
+/** A text key or an error code, never the sentence: it follows a language change. */
+const notice = ref<{ key: keyof typeof text.value } | { code: string }>()
 const stageRunning = ref(false)
 const hasKey = ref(false)
 const selected = ref(false)
@@ -166,7 +172,23 @@ const confirmHost = ref(false)
 const addressInput = ref<HTMLInputElement>()
 let active = true
 
-const activeProvider = computed(() => providers.value.find(provider => provider.definitionId === activeId.value))
+// O catálogo do core traz alguns textos só em português.
+const englishCatalog: Record<string, Partial<ProviderCard>> = {
+  'groq': { description: 'Fast answers in the cloud, with conversation and tool use.' },
+  'openai-compatible': {
+    label: 'OpenAI-compatible',
+    description: 'Any service compatible with the OpenAI chat API.',
+    unavailableReason: 'The full path to the Stage has not been implemented and tested in this version.',
+  },
+}
+const shownProviders = computed(() => english.value
+  ? providers.value.map(provider => ({
+      ...provider,
+      ...englishCatalog[provider.definitionId],
+      models: provider.models?.map(model => ({ ...model, label: model.label.replace('(visão)', '(vision)') })),
+    }))
+  : providers.value)
+const activeProvider = computed(() => shownProviders.value.find(provider => provider.definitionId === activeId.value))
 const manageable = computed(() => activeProvider.value?.availability === 'ready')
 const localOnly = computed(() => activeProvider.value?.localOnly === true)
 function hostOf(value: string) {
@@ -229,16 +251,21 @@ const errors = computed<Record<string, string>>(() => english.value
       'local-endpoint': 'Informe um endereço local com 127.0.0.1 ou [::1].',
       'local-credential': 'A conexão local funciona sem chave.',
     })
+const feedback = computed(() => {
+  if (!notice.value)
+    return ''
+  return 'key' in notice.value ? text.value[notice.value.key] : errors.value[notice.value.code] ?? text.value.fallback
+})
 
 function showError(code?: string) {
   stageRunning.value = code === 'stage-running'
   failed.value = true
-  feedback.value = errors.value[code ?? ''] ?? text.value.fallback
+  notice.value = { code: code ?? '' }
 }
 
 function resetFeedback() {
   failed.value = false
-  feedback.value = ''
+  notice.value = undefined
 }
 
 function applyState(state: any) {
@@ -332,7 +359,7 @@ async function save() {
       return
     }
     applyState(result.state)
-    feedback.value = localOnly.value && !result.state.selected ? text.value.localSaved : text.value.saved
+    notice.value = { key: localOnly.value && !result.state.selected ? 'localSaved' : 'saved' }
   }
   catch {
     if (active)
@@ -362,7 +389,7 @@ async function removeConnection() {
     }
     applyState(result.state)
     removed = true
-    feedback.value = english.value ? 'Connection removed.' : 'Conexão removida.'
+    notice.value = { key: 'removed' }
   }
   catch {
     if (active)
@@ -393,7 +420,7 @@ async function discover() {
       return
     }
     discovered.value = Array.isArray(result.models) ? result.models : []
-    feedback.value = discovered.value.length ? text.value.found : text.value.empty
+    notice.value = { key: discovered.value.length ? 'found' : 'empty' }
   }
   catch {
     if (active)
@@ -418,7 +445,7 @@ async function test() {
       showError(result?.code)
       return
     }
-    feedback.value = localOnly.value ? text.value.localVerified : text.value.verified
+    notice.value = { key: localOnly.value ? 'localVerified' : 'verified' }
   }
   catch {
     if (active)
@@ -437,17 +464,17 @@ async function stopConversation() {
     if (!active)
       return
     if (result?.phase !== 'stopped') {
-      feedback.value = text.value.stopFailed
+      notice.value = { key: 'stopFailed' }
       failed.value = true
       return
     }
     stageRunning.value = false
     resetFeedback()
-    feedback.value = text.value.stopped
+    notice.value = { key: 'stopped' }
   }
   catch {
     if (active) {
-      feedback.value = text.value.stopFailed
+      notice.value = { key: 'stopFailed' }
       failed.value = true
     }
   }
@@ -478,7 +505,7 @@ onBeforeUnmount(() => {
         <fieldset class="providers" :disabled="!!busy">
           <legend>{{ text.providers }}</legend>
           <button
-            v-for="provider in providers"
+            v-for="provider in shownProviders"
             :key="provider.definitionId"
             type="button"
             class="provider-card"
@@ -540,7 +567,7 @@ onBeforeUnmount(() => {
               {{ busy === 'models' ? text.finding : text.find }}
             </LiaButton>
             <LiaButton v-if="connectionId" type="button" :disabled="!!busy || stageRunning" @click="removeConnection">
-              {{ english ? 'Remove connection' : 'Remover conexão' }}
+              {{ text.remove }}
             </LiaButton>
           </div>
 

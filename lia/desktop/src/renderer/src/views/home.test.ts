@@ -81,6 +81,8 @@ describe('the primary action keeps the existing launch path (B, F)', () => {
     expect(homeAiChipVm({ ai: { ready: true } })).toEqual({ label: 'IA pronta', variant: 'ready' })
     expect(homeAiChipVm({ ai: { ready: false } })).toEqual({ label: 'IA a configurar', variant: 'warning' })
     expect(homeAiChipVm(undefined)).toEqual({ label: 'IA a configurar', variant: 'warning' })
+    expect(homeAiChipVm({ ai: { ready: true } }, 'en-US')).toEqual({ label: 'AI ready', variant: 'ready' })
+    expect(homeAiChipVm({ ai: { ready: false } }, 'en-US')).toEqual({ label: 'AI needs setup', variant: 'warning' })
 
     // The honest blocker appears only while IA is unconfigured.
     expect(homeBlockerHintVm({ ai: { ready: false } })).toContain('IA & Recursos')

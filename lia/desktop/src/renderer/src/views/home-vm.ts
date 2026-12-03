@@ -13,11 +13,12 @@ export interface HomeAiChipVm {
 }
 
 /** IA/conversation readiness, in product words (never infrastructure detail). */
-export function homeAiChipVm(status: unknown): HomeAiChipVm {
+export function homeAiChipVm(status: unknown, language?: string): HomeAiChipVm {
   const ready = Boolean((status as Record<string, any> | undefined)?.ai?.ready)
+  const english = language?.startsWith('en')
   return ready
-    ? { label: 'IA pronta', variant: 'ready' }
-    : { label: 'IA a configurar', variant: 'warning' }
+    ? { label: english ? 'AI ready' : 'IA pronta', variant: 'ready' }
+    : { label: english ? 'AI needs setup' : 'IA a configurar', variant: 'warning' }
 }
 
 /**
