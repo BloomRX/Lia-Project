@@ -202,6 +202,10 @@ grava a amostra em inglês pelo microfone virtual do Chromium no Stage e
 confere o texto no rascunho. O log e o relatório ficam na pasta temporária
 impressa pelo script. O motor, o modelo e a amostra ficam fora do pacote.
 
+Acrescente `--auto-stop` depois da porta para conferir a parada automática:
+o script marca **Parar sozinho quando eu terminar de falar**, não clica em
+parar e exige que as pausas da amostra não encerrem a gravação.
+
 Para repetir a amostra pt-BR, gere `smoke-c.wav` pelo ensaio
 `node tools/kokoro-smoke.mjs <diretório-de-evidências>` com Kokoro instalado.
 Converta para PCM de 16 bits, mono e 16 kHz com FFmpeg

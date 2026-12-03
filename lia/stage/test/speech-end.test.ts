@@ -6,7 +6,7 @@ import { createSpeechEnd, SPEECH_END } from '../src/renderer/speech-end.ts'
 // Alimenta o detector com leituras de 100 ms e devolve em que instante ele encerrou.
 function endsAt(levels: number[], stepMs = 100) {
   const ended = createSpeechEnd()
-  const index = levels.findIndex(level => ended(level, stepMs))
+  const index = levels.findIndex(level => ended(level, stepMs) === 'ended')
   return index < 0 ? null : (index + 1) * stepMs
 }
 
@@ -39,12 +39,21 @@ test('quem começa a falar no primeiro instante também é ouvido', () => {
   assert.equal(endsAt([...run(0.2, 1_000), ...run(0.002, 4_000)]), 1_000 + SPEECH_END.silenceMs)
 })
 
+test('diz que ainda não ouviu até a fala aparecer', () => {
+  const speech = createSpeechEnd()
+  assert.equal(speech(0, 100), 'silent')
+  assert.equal(speech(0.002, 100), 'silent')
+  assert.equal(speech(0.2, 100), 'silent')
+  assert.equal(speech(0.2, 100), 'heard')
+  assert.equal(speech(0.002, 100), 'heard')
+})
+
 test('leituras atrasadas pela janela escondida não encurtam o silêncio exigido', () => {
   const ended = createSpeechEnd()
-  assert.equal(ended(0.2, 100), false)
-  assert.equal(ended(0.2, 100), false)
+  ended(0.2, 100)
+  assert.equal(ended(0.2, 100), 'heard')
   const quietReadings = Math.ceil(SPEECH_END.silenceMs / SPEECH_END.maxStepMs)
   for (let reading = 1; reading < quietReadings; reading++)
-    assert.equal(ended(0.002, 1_000), false)
-  assert.equal(ended(0.002, 1_000), true)
+    assert.equal(ended(0.002, 1_000), 'heard')
+  assert.equal(ended(0.002, 1_000), 'ended')
 })

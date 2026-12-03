@@ -9,6 +9,7 @@ const microphone = document.querySelector('#microphone')
 const microphoneStatus = document.querySelector('#microphone-status')
 const autoStop = document.querySelector('#record-auto-stop')
 const autoStopKey = 'lia.recording.auto-stop'
+const noSpeechHintMs = 5_000
 const mimeType = 'audio/webm;codecs=opus'
 let current
 let listing = 0
@@ -59,20 +60,20 @@ autoStop.addEventListener('change', () => {
 })
 
 // Só mede o volume do microfone já aberto; nada é tocado, guardado ou enviado.
-function watchSpeechEnd(stream, onEnd) {
+function watchSpeech(stream, onReading) {
   const context = new AudioContext()
   const analyser = context.createAnalyser()
   analyser.fftSize = 4096
   context.createMediaStreamSource(stream).connect(analyser)
   const samples = new Float32Array(analyser.fftSize)
-  const ended = createSpeechEnd()
-  let last = performance.now()
+  const speech = createSpeechEnd()
+  const started = performance.now()
+  let last = started
   const timer = setInterval(() => {
     analyser.getFloatTimeDomainData(samples)
     const now = performance.now()
     const level = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length)
-    if (ended(level, now - last))
-      onEnd()
+    onReading(speech(level, now - last), now - started)
     last = now
   }, 100)
   void context.resume().catch(() => {})
@@ -208,20 +209,29 @@ record.addEventListener('click', async () => {
     }, 60_000)
     record.textContent = t('Parar e transcrever')
     record.disabled = false
-    status.textContent = t('Gravando…')
-    if (autoStop.checked) {
-      try {
-        job.stopListening = watchSpeechEnd(job.stream, () => {
-          if (recorder.state !== 'recording')
-            return
+    const stopsAlone = autoStop.checked
+    const recording = stopsAlone ? t('Gravando… paro sozinho quando você terminar de falar.') : t('Gravando…')
+    status.textContent = recording
+    try {
+      job.stopListening = watchSpeech(job.stream, (state, elapsedMs) => {
+        if (recorder.state !== 'recording')
+          return
+        if (stopsAlone && state === 'ended') {
           record.disabled = true
           recorder.stop()
-        })
-        status.textContent = t('Gravando… paro sozinho quando você terminar de falar.')
-      }
-      catch {
+          return
+        }
+        const text = state === 'silent' && elapsedMs >= noSpeechHintMs
+          ? t('Ainda não ouvi sua voz. Confira o microfone escolhido.')
+          : recording
+        // A região é anunciada por leitores de tela: só muda quando o aviso muda.
+        if (status.textContent !== text)
+          status.textContent = text
+      })
+    }
+    catch {
+      if (stopsAlone)
         status.textContent = t('Gravando… não consegui acompanhar o silêncio; pare pelo botão.')
-      }
     }
   }
   catch (error) {

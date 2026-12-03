@@ -1,4 +1,4 @@
-// Diz quando a pessoa parou de falar, a partir do volume (RMS, de 0 a 1) de trechos curtos do microfone.
+// Diz se a pessoa já falou e quando parou, a partir do volume (RMS, de 0 a 1) de trechos curtos do microfone.
 // Sem fala percebida, nunca encerra: aí continuam valendo o botão e o limite de 60 segundos.
 export const SPEECH_END = {
   silenceMs: 1_800,
@@ -15,7 +15,7 @@ export function createSpeechEnd() {
   let loud = 0
   let quiet = 0
   let heard = false
-  return (level: number, elapsedMs: number): boolean => {
+  return (level: number, elapsedMs: number): 'silent' | 'heard' | 'ended' => {
     // Uma janela escondida atrasa as leituras; o atraso não conta como silêncio longo.
     const step = Math.min(elapsedMs, SPEECH_END.maxStepMs)
     // Zero exato é microfone ainda sem dados, não o ruído do ambiente.
@@ -33,6 +33,8 @@ export function createSpeechEnd() {
       loud = 0
       quiet += step
     }
-    return heard && quiet >= SPEECH_END.silenceMs
+    if (!heard)
+      return 'silent'
+    return quiet >= SPEECH_END.silenceMs ? 'ended' : 'heard'
   }
 }

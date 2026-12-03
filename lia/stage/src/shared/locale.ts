@@ -282,6 +282,7 @@ const english = new Map([
   ['Não foi possível transcrever a gravação.', 'Could not transcribe the recording.'],
   ['Parar e transcrever', 'Stop and transcribe'],
   ['Gravando…', 'Recording…'],
+  ['Ainda não ouvi sua voz. Confira o microfone escolhido.', 'I have not heard your voice yet. Check the selected microphone.'],
   ['Gravando… paro sozinho quando você terminar de falar.', 'Recording… I will stop on my own when you finish speaking.'],
   ['Gravando… não consegui acompanhar o silêncio; pare pelo botão.', 'Recording… I could not watch for silence; use the button to stop.'],
   ['Parar sozinho quando eu terminar de falar', 'Stop on its own when I finish speaking'],
