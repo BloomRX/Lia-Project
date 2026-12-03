@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Esc para o áudio.** No Stage, Esc faz o mesmo que **Parar áudio**, inclusive durante o preparo da síntese. Durante a gravação, Esc continua cancelando a gravação, e com um diálogo aberto não interfere. O gate `check-native-speech.mjs` no Electron Windows, com HTTPS sintético e reprodução silenciada, conferiu a parada pelo teclado e falha sem o atalho; o gate de transcrição conferiu o cancelamento da gravação.
+
 - **Colar ou arrastar imagem na conversa.** No Stage, Ctrl + V no campo Mensagem, ou soltar um arquivo de imagem nele, anexa pelo mesmo caminho do botão **Anexar imagem**: mesmos formatos e limite, nada é enviado sem a ação de envio. Quando há texto copiado junto, cola o texto. O gate `check-native-vision.mjs` no Electron Windows conferiu o evento de colagem, o arraste de um arquivo pelo Chromium, o anexo, o envio explícito ao modelo de visão sintético e a colagem de texto. A área de transferência real do Windows só é exercitada no CI, e o arraste a partir do Explorador não foi feito à mão.
 
 - **Cofre tolera a primeira abertura lenta do PowerShell.** A escrita privada e o DPAPI desistiam em 5 s. No CI, a primeira abertura já levou 8 s e a escrita foi interrompida antes de começar; no primeiro uso, isso faria o salvamento de uma chave falhar. O limite passou a 15 s, sem mudar a DACL nem o formato do cofre. Com um atraso artificial de 6 s no Windows, o limite antigo falhou nos dois caminhos e o novo passou; sem atraso, o gate de escrita privada, 430 testes do runtime e o typecheck passaram. Pendente: um PowerShell travado agora segura o salvamento por até 15 s, e outro processo que tente gravar nesse intervalo continua desistindo em 5 s.

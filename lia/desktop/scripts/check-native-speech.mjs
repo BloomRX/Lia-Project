@@ -157,8 +157,13 @@ try {
   assert.equal(await page.locator('audio').getAttribute('src'), null)
   await speak.click()
   await page.waitForFunction(() => document.querySelector('audio').currentTime > 0)
-  await page.getByRole('button', { name: 'Parar áudio' }).click()
-  const report = { service: 'synthetic HTTPS loopback', configuredByLauncher: true, consent: 'injected response', deniedWithoutRequest: true, authorizedSpeech: true, mutedPlayback: true, playbackStopped: true }
+  // Esc faz o mesmo que "Parar áudio", com o foco no campo Mensagem.
+  await page.getByLabel('Mensagem', { exact: true }).focus()
+  await page.keyboard.press('Escape')
+  await page.getByText('Áudio interrompido.', { exact: true }).waitFor()
+  assert.equal(await page.locator('audio').getAttribute('src'), null)
+  assert.equal(await page.getByRole('button', { name: 'Parar áudio' }).isDisabled(), true)
+  const report = { service: 'synthetic HTTPS loopback', configuredByLauncher: true, consent: 'injected response', deniedWithoutRequest: true, authorizedSpeech: true, mutedPlayback: true, playbackStopped: true, escapeStopped: true }
   report.playbackFailureRecovered = true
   report.pendingSpeechCancelledAndRetried = true
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2))
