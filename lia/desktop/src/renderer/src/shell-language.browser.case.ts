@@ -398,3 +398,42 @@ describe('active card choices', () => {
     expect(await savedCard(api, screen.container)).toEqual({ activeCardId: 'aurora' })
   })
 })
+
+describe('saving Settings and the voice selection', () => {
+  const preferred = { providerId: 'openai-compatible-audio-speech', modelId: 'modelo-de-voz', voiceId: 'voz-um' }
+
+  async function saveAfter(change: (container: HTMLElement) => void) {
+    const { api } = fixture()
+    api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language: 'pt-BR' }, voice: { tts: { preferred } } } })
+    const screen = await render(ConfigView, { props: { api, status: {}, language: 'pt-BR' } })
+    await vi.waitFor(() => expect(screen.container.querySelector('select[name=language]')).not.toBeNull())
+    change(screen.container)
+    button(screen.container, 'Salvar configuração').click()
+    await vi.waitFor(() => expect(api.updateConfig).toHaveBeenCalledTimes(1))
+    return (api.updateConfig.mock.calls[0]![0].update as { voice?: unknown }).voice
+  }
+
+  function type(container: HTMLElement, placeholder: string, value: string) {
+    const input = container.querySelector<HTMLInputElement>('input[placeholder="' + placeholder + '"]')!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  it('does not rewrite a voice that was not touched, which would drop its model', async () => {
+    expect(await saveAfter((container) => {
+      const language = container.querySelector<HTMLSelectElement>('select[name=language]')!
+      language.value = 'en-US'
+      language.dispatchEvent(new Event('change', { bubbles: true }))
+    })).toBeUndefined()
+  })
+
+  it('keeps the model when only the voice of the same service changes', async () => {
+    expect(await saveAfter(container => type(container, 'ex.: identificador da voz importada', 'voz-dois')))
+      .toEqual({ tts: { preferred: { ...preferred, voiceId: 'voz-dois' } } })
+  })
+
+  it('does not carry the model over to another voice service', async () => {
+    expect(await saveAfter(container => type(container, 'identificador do serviço de voz', 'kokoro')))
+      .toEqual({ tts: { preferred: { providerId: 'kokoro', voiceId: 'voz-um' } } })
+  })
+})

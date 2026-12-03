@@ -180,6 +180,13 @@ async function save() {
           ...(typeof currentPreferred.modelId === 'string' ? { modelId: currentPreferred.modelId } : {}),
         }
       : null
+    // The writer replaces the whole voice target, and this screen has no model field: an untouched voice is
+    // not sent, and a new voice of the same service keeps its model.
+    const currentVoice = config.value?.snapshot?.voice?.tts?.preferred
+    const voiceTouched = form.voiceProviderId !== (currentVoice?.providerId ?? '') || form.voiceId !== (currentVoice?.voiceId ?? '')
+    const keptModel = currentVoice?.providerId === form.voiceProviderId && currentVoice?.modelId
+      ? { modelId: currentVoice.modelId }
+      : {}
     const result = await props.api.updateConfig({
       expectedPreferred,
       secrets,
@@ -189,8 +196,8 @@ async function save() {
         provider: form.providerId
           ? { chat: { preferred: { modelId: form.modelId || undefined, providerId: form.providerId } } }
           : undefined,
-        voice: form.voiceProviderId
-          ? { tts: { preferred: { providerId: form.voiceProviderId, voiceId: form.voiceId || undefined } } }
+        voice: voiceTouched && form.voiceProviderId
+          ? { tts: { preferred: { providerId: form.voiceProviderId, ...keptModel, voiceId: form.voiceId || undefined } } }
           : undefined,
       },
     })
