@@ -253,6 +253,39 @@ describe('first-run choice language', () => {
   })
 })
 
+describe('voice import without an engine', () => {
+  it.each([
+    ['pt-BR', 'Importar voz', 'A importação de novas vozes está desativada nesta versão'],
+    ['en-US', 'Import voice', 'Importing new voices is turned off in this version'],
+  ])('disables the action and says why in %s', async (language, label, reason) => {
+    const pickVoiceFiles = vi.fn().mockResolvedValue(['C:/vozes/minha.wav'])
+    const api = new Map<string | symbol, unknown>([
+      ['pickVoiceFiles', pickVoiceFiles],
+      ['voiceImportAvailable', vi.fn().mockResolvedValue(false)],
+      ['listVoices', vi.fn().mockResolvedValue([])],
+      ['onLiaEvent', vi.fn(() => () => {})],
+    ])
+    const stub = new Proxy({}, {
+      get: (_target, key) => {
+        if (!api.has(key))
+          api.set(key, vi.fn().mockResolvedValue(undefined))
+        return api.get(key)
+      },
+    })
+    Object.assign(window, { liaApi: stub })
+    const screen = await render(VoiceView, { props: { api: stub, status: {}, language } })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    screen.container.querySelector<HTMLInputElement>('input[value=custom]')!.closest('label')!.click()
+    await vi.waitFor(() => expect(screen.container.textContent).toContain(reason))
+    const action = button(screen.container, label)
+    expect(action.disabled).toBe(true)
+    expect(action.getAttribute('aria-describedby')).toBe('voice-import-unavailable')
+    expect(screen.container.querySelector<HTMLInputElement>('.import-row input')!.disabled).toBe(true)
+    action.click()
+    expect(pickVoiceFiles).not.toHaveBeenCalled()
+  })
+})
+
 describe('voice import notices', () => {
   async function importWith(language: string, result: unknown) {
     const api = new Map<string | symbol, unknown>([
