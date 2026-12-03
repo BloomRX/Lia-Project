@@ -359,6 +359,18 @@ describe('kokoro install: free disk space', () => {
     expect(log.downloads).toEqual([])
   })
 
+  it('still asks for the full room after an attempt that died inside pip left a venv behind', async () => {
+    const log = freshLog()
+    const { deps, layout } = fakeDeps(log, {
+      runScript: (_command, args) => args.includes('pip') ? { code: 1, stderr: 'No space left on device', stdout: '' } : undefined,
+    })
+    await expect(ensureKokoroInstalled(layout, deps)).rejects.toMatchObject({ step: 'pip' })
+    expect(deps.existsSync(layout.venvPython)).toBe(true)
+
+    deps.freeBytes = async () => KOKORO_MODEL_ONLY_FREE_BYTES
+    await expect(ensureKokoroInstalled(layout, deps)).rejects.toMatchObject({ neededBytes: KOKORO_FULL_INSTALL_FREE_BYTES, step: 'disk' })
+  })
+
   it('does not ask for space when nothing heavy is missing', async () => {
     const log = freshLog()
     const { deps, layout } = fakeDeps(log, { preInstalled: true })

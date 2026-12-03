@@ -322,7 +322,11 @@ export async function ensureKokoroInstalled(layout: KokoroLayout, deps: KokoroIn
   deps.mkdirSync(layout.tmpDir)
 
   // 0. Free space, only when something heavy is still missing ------------------
-  const neededBytes = !deps.existsSync(layout.venvPython)
+  const pinsMatch = state?.pipRequirements?.join('|') === KOKORO_PIP_REQUIREMENTS.join('|')
+  // A venv alone proves nothing: an attempt that died inside pip leaves one
+  // behind. The voices bundle is built by that venv AFTER pip, so it does.
+  const packagesReady = deps.existsSync(layout.venvPython) && (pinsMatch || deps.existsSync(layout.voicesNpz))
+  const neededBytes = !packagesReady
     ? KOKORO_FULL_INSTALL_FREE_BYTES
     : deps.existsSync(layout.modelFile) ? 0 : KOKORO_MODEL_ONLY_FREE_BYTES
   if (neededBytes > 0) {
@@ -341,7 +345,6 @@ export async function ensureKokoroInstalled(layout: KokoroLayout, deps: KokoroIn
   }
 
   // 3. Pinned pip requirements -------------------------------------------------
-  const pinsMatch = state?.pipRequirements?.join('|') === KOKORO_PIP_REQUIREMENTS.join('|')
   if (!deps.existsSync(layout.venvPython) || !pinsMatch) {
     const args = ['-m', 'pip', 'install', '--disable-pip-version-check', ...KOKORO_PIP_REQUIREMENTS]
     const pip = await deps.run(layout.venvPython, args)
