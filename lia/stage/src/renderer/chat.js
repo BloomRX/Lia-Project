@@ -54,6 +54,7 @@ const voiceAutoPlay = document.querySelector('#voice-autoplay')
 const voiceAutoPlayStatus = document.querySelector('#voice-autoplay-status')
 const historyEnabled = document.querySelector('#history-enabled')
 const historyClear = document.querySelector('#history-clear')
+const historyExport = document.querySelector('#history-export')
 const historyStatus = document.querySelector('#history-status')
 const historyImport = document.querySelector('#history-import')
 const historyImportFile = document.querySelector('#history-import-file')
@@ -490,6 +491,8 @@ function updateClearAction() {
   updateDraftActions()
   const blocked = !activeConversation || historyEnabled.disabled || send.disabled
   historyClear.disabled = blocked || !messages.childElementCount
+  // Só há o que exportar quando a conversa está guardada.
+  historyExport.disabled = historyClear.disabled || !historyEnabled.checked
   for (const remove of messages.querySelectorAll('.message-remove'))
     remove.disabled = blocked || unsavedMessages
   for (const createNote of messages.querySelectorAll('.message-note'))
@@ -533,7 +536,7 @@ async function changeConversation(action, id) {
         ? 'Trocar de conversa? O rascunho e as mensagens não guardadas serão descartados.' : undefined
   if (prompt && !window.confirm(t(prompt)))
     return
-  const controls = [send, conversation, newConversation, newProject, deleteConversation, historyEnabled, historyClear, record, imagePick, imageRemove]
+  const controls = [send, conversation, newConversation, newProject, deleteConversation, historyEnabled, historyClear, historyExport, record, imagePick, imageRemove]
   controls.forEach(control => { control.disabled = true })
   message.readOnly = true
   historyImport.disabled = true
@@ -675,6 +678,7 @@ async function selectPersona(file, traits) {
 async function changeHistory(action) {
   historyEnabled.disabled = true
   historyClear.disabled = true
+  historyExport.disabled = true
   historyImport.disabled = true
   try {
     if (!await window.liaStageChat.changeHistory(action))
@@ -711,6 +715,28 @@ historyClear.addEventListener('click', () => {
   if (!historyClear.disabled && window.confirm(t('Apagar as mensagens desta conversa?')))
     void changeHistory('clear')
 })
+historyExport.addEventListener('click', async () => {
+  if (historyExport.disabled)
+    return
+  historyExport.disabled = true
+  try {
+    const result = await window.liaStageChat.exportHistory(activeConversation)
+    // O que está só na tela não vai para o arquivo, e a pessoa precisa saber antes de limpar a conversa.
+    const done = unsavedMessages ? 'Conversa exportada sem as mensagens que estão só na tela. O arquivo é texto simples, sem proteção.'
+      : 'Conversa exportada como texto simples, sem proteção.'
+    historyStatus.textContent = result.ok ? t(done)
+      : result.code === 'cancelled' ? ''
+        : t(result.code === 'empty' ? 'Não há mensagens guardadas para exportar.' : 'Não foi possível exportar. Escolha um arquivo novo.')
+  }
+  catch {
+    historyStatus.textContent = t('Não foi possível exportar. Escolha um arquivo novo.')
+  }
+  finally {
+    updateClearAction()
+    if (!historyExport.disabled)
+      historyExport.focus()
+  }
+})
 historyImport.addEventListener('click', () => historyImportFile.click())
 historyImportFile.addEventListener('change', async () => {
   const file = historyImportFile.files[0]
@@ -726,6 +752,7 @@ historyImportFile.addEventListener('change', async () => {
   historyImport.disabled = true
   historyEnabled.disabled = true
   historyClear.disabled = true
+  historyExport.disabled = true
   try {
     const turns = await window.liaStageChat.importHistory(await file.text())
     if (!turns)
