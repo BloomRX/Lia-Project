@@ -182,6 +182,35 @@ describe('kokoro install (engine-owned, sha256-pinned, idempotent)', () => {
     expect(markerOrder).toBeGreaterThan(log.writes.findIndex(write => write.path === layout.workerFile))
   })
 
+  it('recreates a venv that was interrupted before pip got into it', async () => {
+    const log = freshLog()
+    let broken = true
+    const { deps, layout } = fakeDeps(log, {
+      runScript: (_command, args) => {
+        if (broken && args.includes('pip'))
+          return { code: 1, stderr: 'No module named pip', stdout: '' }
+        if (args.includes('venv'))
+          broken = false
+        return undefined
+      },
+    })
+    deps.writeFileSync(layout.venvPython, '')
+
+    expect((await ensureKokoroInstalled(layout, deps)).installed).toBe(true)
+    expect(log.removals).toContain(layout.venvDir)
+    expect(log.runs.filter(call => call.args.includes('venv'))).toHaveLength(1)
+  })
+
+  it('keeps a venv whose pip works when only the packages are missing', async () => {
+    const log = freshLog()
+    const { deps, layout } = fakeDeps(log)
+    deps.writeFileSync(layout.venvPython, '')
+
+    expect((await ensureKokoroInstalled(layout, deps)).installed).toBe(true)
+    expect(log.removals).not.toContain(layout.venvDir)
+    expect(log.runs.some(call => call.args.includes('venv'))).toBe(false)
+  })
+
   it('falls back to jsDelivr shards (concatenated in order) when HF fails', async () => {
     const log = freshLog()
     const { deps, layout } = fakeDeps(log, { failHf: true })
