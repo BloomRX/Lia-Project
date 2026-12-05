@@ -1,26 +1,52 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
 import { _electron } from 'playwright'
 
 assert.equal(process.platform, 'win32')
+const { values } = parseArgs({ options: { 'packaged-stage': { type: 'string' } } })
 const stage = fileURLToPath(new URL('../../stage/', import.meta.url))
+const hash = async file => createHash('sha256').update(await readFile(file)).digest('hex')
+let packaged
+if (values['packaged-stage'] !== undefined) {
+  assert.ok(isAbsolute(values['packaged-stage']), 'Informe o caminho absoluto do Stage empacotado.')
+  const executable = await realpath(values['packaged-stage'])
+  assert.equal(basename(executable).toLowerCase(), 'liastage.exe')
+  const archive = await realpath(join(dirname(executable), 'resources', 'app.asar'))
+  packaged = { executable, archive, asarSha256: await hash(archive), verifiedLaunches: 0 }
+}
 const root = await mkdtemp(join(process.env.RUNNER_TEMP ?? tmpdir(), 'lia-microphone-restart-'))
 const profile = join(root, 'profile')
 const selected = 'lia-test-headset'
-const report = { result: 'FAIL', deviceInventory: 'synthetic', microphoneCapture: false, checks: {}, exitCodes: [] }
+const report = { result: 'FAIL', deviceInventory: 'synthetic', microphoneCapture: false, packaged, checks: {}, exitCodes: [] }
 let app
 
 async function openStage() {
   app = await _electron.launch({
-    executablePath: join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    args: [join(stage, 'out', 'main', 'index.js')],
+    executablePath: packaged?.executable ?? join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    args: packaged ? [] : [join(stage, 'out', 'main', 'index.js')],
     env: { ...process.env, LIA_USER_DATA: root, LIA_STAGE_PROFILE_DIR: profile },
   })
+  const runtime = await app.evaluate(({ app }) => ({
+    packaged: app.isPackaged, executable: process.execPath, archive: app.getAppPath(),
+    electron: process.versions.electron, profile: app.getPath('userData'),
+  }))
+  assert.equal(runtime.packaged, Boolean(packaged))
+  assert.equal(await realpath(runtime.profile), await realpath(profile))
+  report.electron = runtime.electron
+  if (packaged) {
+    const archive = await realpath(runtime.archive)
+    assert.equal(await realpath(runtime.executable), packaged.executable)
+    assert.equal(archive, packaged.archive)
+    assert.equal(await hash(archive), packaged.asarSha256)
+    packaged.verifiedLaunches++
+  }
   const page = await app.firstWindow()
   page.setDefaultTimeout(5_000)
   await page.getByRole('button', { name: 'Gravar mensagem', exact: true }).waitFor()

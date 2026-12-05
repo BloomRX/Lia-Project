@@ -283,6 +283,13 @@ injetado no Electron e recusa a aquisição para evitar uma gravação real:
 node lia/desktop/scripts/check-native-microphone-restart.mjs
 ```
 
+Para executar a mesma verificação na build privada já preparada, passe
+`--packaged-stage="<caminho absoluto para LiaStage.exe>"`. O ensaio
+confere executável, perfil e SHA-256 do ASAR em cada abertura.
+Na build privada de `009679d4`, as três aberturas confirmaram a restauração
+da escolha e a recusa de trocar automaticamente para o padrão. O inventário
+e a recusa de captura foram injetados. O aceite físico segue pendente.
+
 Em 05/12/2026, o teste falhou na revisão anterior ao reencontrar o microfone
 padrão após reiniciar. No candidato, confirmou escolha restaurada sem captura,
 inventário restrito, ausência de troca automática de dispositivo e retorno ao
