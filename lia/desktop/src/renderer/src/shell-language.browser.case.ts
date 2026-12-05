@@ -277,8 +277,8 @@ describe('English Launcher pages', () => {
 
 describe('first-run choice language', () => {
   it.each([
-    ['en-US', ['How would you like to start?', 'Full', 'Text only', 'Conversation without voice. You can turn it on later.']],
-    ['pt-BR', ['Como você quer começar?', 'Completa', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
+    ['en-US', ['How would you like to start?', 'Text and voice', 'Text only', 'Conversation without voice. You can turn it on later.']],
+    ['pt-BR', ['Como você quer começar?', 'Texto e voz', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
   ])('follows %s while setup is not done', async (language, expected) => {
     const { api } = fixture(language)
     api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language }, setup: { completed: false } } })

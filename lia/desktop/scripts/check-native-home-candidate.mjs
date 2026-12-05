@@ -92,6 +92,8 @@ try {
         return {
           art: rect('.home-hero-visual'), action: rect('.home-action'), narrative: rect('.home-narrative'),
           status: rect('.home-status'), firstRun: document.querySelector('.home-first-run') ? rect('.home-first-run') : undefined,
+          optionHeights: [...document.querySelectorAll('.home-first-run-choice button')].map(item => item.getBoundingClientRect().height),
+          wideScrim: getComputedStyle(document.querySelector('.home-composition'), '::after').backgroundImage.startsWith('linear-gradient'),
           stage: rect('.stage'), horizontalOverflow: stage.scrollWidth > stage.clientWidth,
           voiceIndicators: [...document.querySelectorAll('.lia-status-chip')].filter(chip => chip.textContent.trim().startsWith('voz:')).length,
           brandImage: document.querySelector('.brand-mark').getAttribute('src').includes('IconAppToolBar'),
@@ -100,12 +102,19 @@ try {
       assert.equal(layout.voiceIndicators, 1)
       assert.equal(layout.brandImage, true)
       assert.equal(layout.horizontalOverflow, false)
+      assert.equal(layout.wideScrim, mode === 'wide')
       assert.ok(layout.art.height >= height * 0.95 && layout.art.width >= layout.stage.width * 0.7)
       assert.ok(layout.action.top >= 0 && layout.action.bottom < height)
       assert.ok(layout.status.bottom <= height, JSON.stringify({ state, mode, layout }))
       assert.equal(Boolean(layout.firstRun), state === 'primeiro-uso')
-      if (layout.firstRun)
+      if (layout.firstRun) {
         assert.ok(layout.firstRun.bottom <= height, JSON.stringify({ state, mode, layout }))
+        assert.equal(await button('Texto e voz').isVisible(), true)
+        if (mode === 'compact') {
+          assert.equal(layout.optionHeights.length, 2)
+          assert.equal(layout.optionHeights[0], layout.optionHeights[1])
+        }
+      }
       assert.equal(layout.art.left === layout.stage.left, mode === 'wide')
       const filename = `${mode}-${state}.png`
       const path = join(values.output, filename)
@@ -114,6 +123,7 @@ try {
         state, mode, width, height, filename,
         sha256: createHash('sha256').update(await readFile(path)).digest('hex'),
         voiceIndicators: layout.voiceIndicators, horizontalOverflow: layout.horizontalOverflow,
+        wideScrim: layout.wideScrim, ...(layout.firstRun && { optionHeights: layout.optionHeights }),
       })
     }
   }

@@ -57,14 +57,14 @@ const firstRunDone = ref(false)
 const firstRunCopy = computed(() => props.language?.startsWith('en')
   ? {
       title: 'How would you like to start?',
-      complete: 'Full',
+      complete: 'Text and voice',
       completeNote: 'Conversation and voice. Lia prepares the voice automatically.',
       textOnly: 'Text only',
       textOnlyNote: 'Conversation without voice. You can turn it on later.',
     }
   : {
       title: 'Como você quer começar?',
-      complete: 'Completa',
+      complete: 'Texto e voz',
       completeNote: 'Conversa e voz. A Lia prepara a voz automaticamente.',
       textOnly: 'Somente texto',
       textOnlyNote: 'Conversa sem voz. Você pode ativá-la depois.',
@@ -506,7 +506,34 @@ async function encerrarConversa() {
   }
 }
 
+@container (550px <= width < 900px) {
+  .home-first-run-choices {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home-first-run-choice {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+  }
+}
+
 @container (min-width: 900px) {
+  .home-composition::after {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent 49%,
+      color-mix(in srgb, var(--lia-bg-app) 46%, transparent) 62%,
+      color-mix(in srgb, var(--lia-bg-app) 72%, transparent)
+    );
+  }
+
   .home-hero-visual {
     inset: 0 auto 0 0;
     width: 83%;

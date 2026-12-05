@@ -190,7 +190,7 @@ describe('8.0A-5 minimal first-run choice', () => {
     expect(app).toContain('{ language, readiness, setup, statusFailed, statusPending }')
   })
 
-  it('c: "Completa" writes voice.enabled=true + setup.completed=true', () => {
+  it('c: "Texto e voz" writes voice.enabled=true + setup.completed=true', () => {
     expect(firstRunChoicePayload('complete')).toEqual({
       update: { setup: { completed: true }, voice: { enabled: true } },
     })
