@@ -227,6 +227,25 @@ test('lists the context of every remaining conversation and refuses an unreadabl
   await assert.rejects(history.memoryContexts())
 })
 
+test('hands over only the saved text of the requested conversation', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-export-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'history.json')
+  const history = createStageHistory(file)
+  const route = 'b'.repeat(64)
+  const { conversationId } = await history.memoryContext()
+  assert.deepEqual(await history.savedMessages(conversationId), [])
+  const long = 'x'.repeat(9_000)
+  const turn = { route, user: 'Pergunta', assistant: long.slice(0, 8_000), assistantRest: long.slice(8_000), reusable: true }
+  await writeFile(file, JSON.stringify({ version: 2, activeId: conversationId,
+    conversations: [{ id: conversationId, enabled: true, turns: [turn], draft: 'Rascunho que não sai' }] }))
+  assert.deepEqual(await history.savedMessages(conversationId), [
+    { speaker: 'user', text: 'Pergunta' },
+    { speaker: 'assistant', text: long },
+  ])
+  assert.equal(await history.savedMessages('00000000-0000-0000-0000-000000000000'), undefined)
+})
+
 test('keeps a long reply whole on screen while model context and older readers get its start', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-long-'))
   t.after(() => rm(root, { recursive: true, force: true }))

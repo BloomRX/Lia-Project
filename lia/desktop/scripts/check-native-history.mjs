@@ -266,6 +266,28 @@ try {
   page = await app.firstWindow()
   await page.getByText('Você: Terceira', { exact: true }).waitFor()
   await openHistory(page)
+  // Exportar grava só o texto guardado, num arquivo novo escolhido no diálogo do Main.
+  const conversationFile = join(root, 'conversa.txt')
+  const answerConversationExport = choice => app.evaluate(({ dialog }, result) => {
+    dialog.showSaveDialog = async (owner, options) => {
+      if (!owner || options.defaultPath !== 'lia-conversa.txt')
+        throw new Error('Unexpected conversation export contract')
+      return result
+    }
+  }, choice)
+  const exportConversation = page.getByRole('button', { name: 'Exportar conversa', exact: true })
+  await answerConversationExport({ canceled: true })
+  await exportConversation.click()
+  await page.waitForFunction(() => !document.querySelector('#history-export').disabled)
+  await assert.rejects(readFile(conversationFile))
+  await answerConversationExport({ canceled: false, filePath: conversationFile })
+  await exportConversation.click()
+  await page.getByText('Conversa exportada como texto simples, sem proteção.', { exact: true }).waitFor()
+  const exportedText = await readFile(conversationFile, 'utf8')
+  assert.ok(exportedText.startsWith('Você:\nTerceira\n\nLia:\n'), exportedText)
+  await exportConversation.click()
+  await page.getByText('Não foi possível exportar. Escolha um arquivo novo.', { exact: true }).waitFor()
+  assert.equal(await readFile(conversationFile, 'utf8'), exportedText)
   await page.getByLabel('Conversa ativa', { exact: true }).selectOption(second)
   const deleteButton = page.getByRole('button', { name: 'Excluir conversa', exact: true })
   // Uma nota presa à conversa excluída continua visível e removível.

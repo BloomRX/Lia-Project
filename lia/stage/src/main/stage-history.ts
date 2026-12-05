@@ -225,6 +225,16 @@ export function createStageHistory(path: string) {
       const state = await read()
       return state.conversations.map(({ id, project }) => ({ conversationId: id, projectId: project?.id }))
     },
+    /** Só o texto guardado da conversa pedida: sem conexão, rascunho ou identificadores. */
+    async savedMessages(id: string) {
+      const state = await read()
+      if (id !== state.activeId)
+        return undefined
+      return current(state).turns.flatMap(({ user, assistant, assistantRest = '' }) => [
+        ...(user ? [{ speaker: 'user' as const, text: user }] : []),
+        ...(assistant ? [{ speaker: 'assistant' as const, text: assistant + assistantRest }] : []),
+      ])
+    },
     async projectConversations() {
       const state = await read()
       const targets = new Map<string, { name: string, conversationId: string, current: boolean, openedAt: number }>()
