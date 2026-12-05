@@ -155,7 +155,9 @@ describe('home fits the shell (H)', () => {
     expect(source).toMatch(/<template>\s*<section class="home">/)
     const styleBlock = source.slice(source.indexOf('<style scoped>'))
     // Bounded + centered inside the stage; never forces a width.
-    expect(styleBlock).toContain('max-width: 760px')
+    expect(styleBlock).toContain('max-width: 1120px')
+    expect(styleBlock).toContain('container-type: inline-size')
+    expect(styleBlock).toContain('grid-template-areas: "hero status" "setup setup"')
     expect(styleBlock).toContain('margin: 0 auto')
     expect(styleBlock).toContain('min-width: 0')
     // Wrapping chips never create a horizontal overflow line.

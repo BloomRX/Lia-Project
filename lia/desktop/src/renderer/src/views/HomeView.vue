@@ -220,113 +220,124 @@ async function encerrarConversa() {
 
 <template>
   <section class="home">
-    <!-- A. Hero / Lia presence: she is the protagonist (§11-12). The
-         visual slot is structured for the canonical hero image; until it
-         ships as a production asset, the EXISTING wired brand mark fills
-         it - nothing is generated or faked. -->
-    <LiaPanel class="home-hero">
-      <div class="home-hero-visual" aria-label="Lia" role="img">
-        <img :src="liaHero" alt="" class="home-hero-image">
-      </div>
-      <h1 class="home-title">
-        Lia
-      </h1>
-      <p class="home-subtitle">
-        {{ language?.startsWith('en') ? 'your desktop companion' : 'sua companhia de desktop' }}
-      </p>
-
-      <!-- B. Primary action: the SAME launch path, untouched behavior. -->
-      <LiaButton
-        class="home-action"
-        variant="primary"
-        :disabled="busy || conversationStarting || conversationStopping || !readinessKnown"
-        :aria-busy="busy || conversationStarting || conversationStopping || !readinessKnown"
-        :aria-describedby="blockerHint ? 'home-readiness-hint' : undefined"
-        @click="conversar"
-      >
-        {{ conversationLabel }}
-      </LiaButton>
-      <LiaButton
-        v-if="stopVisible || stopBusy"
-        class="home-stop-action"
-        :disabled="busy || conversationStopping"
-        @click="encerrarConversa"
-      >
-        {{ stopBusy || conversationStopping ? stopMessages.stopping : stopMessages.label }}
-      </LiaButton>
-      <p v-if="stopFeedback" class="home-feedback" role="status">
-        {{ stopFeedback }}
-      </p>
-      <p v-if="error" class="home-error" role="alert">
-        {{ error }}
-      </p>
-    </LiaPanel>
-
-    <!-- Phase 8.0A-5: minimal first-run choice - one compact panel, shown
-         until the canonical setup marker is done. It NEVER blocks the
-         hero or the status surfaces, and choosing never leaves Home. -->
-    <LiaPanel v-if="firstRunVisible" class="home-first-run">
-      <h2 class="home-first-run-title">
-        {{ firstRunCopy.title }}
-      </h2>
-      <div class="home-first-run-choices">
-        <div class="home-first-run-choice">
-          <LiaButton variant="primary" :disabled="firstRunBusy" @click="chooseFirstRun('complete')">
-            {{ firstRunCopy.complete }}
-          </LiaButton>
-          <p class="home-first-run-note">
-            {{ firstRunCopy.completeNote }}
-          </p>
+    <div class="home-layout">
+      <!-- A. Hero / Lia presence: she is the protagonist (§11-12). The
+           visual slot is structured for the canonical hero image; until it
+           ships as a production asset, the EXISTING wired brand mark fills
+           it - nothing is generated or faked. -->
+      <LiaPanel class="home-hero">
+        <div class="home-hero-visual" aria-label="Lia" role="img">
+          <img :src="liaHero" alt="" class="home-hero-image">
         </div>
-        <div class="home-first-run-choice">
-          <LiaButton :disabled="firstRunBusy" @click="chooseFirstRun('textOnly')">
-            {{ firstRunCopy.textOnly }}
-          </LiaButton>
-          <p class="home-first-run-note">
-            {{ firstRunCopy.textOnlyNote }}
-          </p>
-        </div>
-      </div>
-    </LiaPanel>
+        <h1 class="home-title">
+          Lia
+        </h1>
+        <p class="home-subtitle">
+          {{ language?.startsWith('en') ? 'your desktop companion' : 'sua companhia de desktop' }}
+        </p>
+        <!-- B. Primary action: the SAME launch path, untouched behavior. -->
+        <LiaButton
+          class="home-action"
+          variant="primary"
+          :disabled="busy || conversationStarting || conversationStopping || !readinessKnown"
+          :aria-busy="busy || conversationStarting || conversationStopping || !readinessKnown"
+          :aria-describedby="blockerHint ? 'home-readiness-hint' : undefined"
+          @click="conversar"
+        >
+          {{ conversationLabel }}
+        </LiaButton>
+        <LiaButton
+          v-if="stopVisible || stopBusy"
+          class="home-stop-action"
+          :disabled="busy || conversationStopping"
+          @click="encerrarConversa"
+        >
+          {{ stopBusy || conversationStopping ? stopMessages.stopping : stopMessages.label }}
+        </LiaButton>
+        <p v-if="stopFeedback" class="home-feedback" role="status">
+          {{ stopFeedback }}
+        </p>
+        <p v-if="error" class="home-error" role="alert">
+          {{ error }}
+        </p>
+      </LiaPanel>
 
-    <!-- C. Status summary: concise product-level readiness only - never
-         paths or infrastructure internals (§12: no dashboard). -->
-    <LiaPanel class="home-status">
-      <div class="home-status-row" role="status" aria-atomic="true">
-        <LiaStatusChip :variant="aiChip.variant">
-          {{ aiChip.label }}
-        </LiaStatusChip>
-        <LiaStatusChip :variant="voiceVariant">
-          {{ language?.startsWith('en') ? 'voice' : 'voz' }}: {{ voiceChip.label }}
-        </LiaStatusChip>
-      </div>
-      <p v-if="blockerHint" id="home-readiness-hint" class="home-hint">
-        {{ blockerHint }}
-      </p>
-    </LiaPanel>
+      <!-- C. Status summary: concise product-level readiness only - never
+           paths or infrastructure internals (§12: no dashboard). -->
+      <LiaPanel class="home-status" aria-labelledby="home-status-title">
+        <h2 id="home-status-title" class="home-status-title">
+          {{ language?.startsWith('en') ? 'Readiness' : 'Prontidão' }}
+        </h2>
+        <div class="home-status-row" role="status" aria-atomic="true">
+          <LiaStatusChip :variant="aiChip.variant">
+            {{ aiChip.label }}
+          </LiaStatusChip>
+          <LiaStatusChip :variant="voiceVariant">
+            {{ language?.startsWith('en') ? 'voice' : 'voz' }}: {{ voiceChip.label }}
+          </LiaStatusChip>
+        </div>
+        <p v-if="blockerHint" id="home-readiness-hint" class="home-hint">
+          {{ blockerHint }}
+        </p>
+      </LiaPanel>
+
+      <!-- Phase 8.0A-5: minimal first-run choice - one compact panel, shown
+           until the canonical setup marker is done. It NEVER blocks the
+           hero or the status surfaces, and choosing never leaves Home. -->
+      <LiaPanel v-if="firstRunVisible" class="home-first-run">
+        <h2 class="home-first-run-title">
+          {{ firstRunCopy.title }}
+        </h2>
+        <div class="home-first-run-choices">
+          <div class="home-first-run-choice">
+            <LiaButton variant="primary" :disabled="firstRunBusy" @click="chooseFirstRun('complete')">
+              {{ firstRunCopy.complete }}
+            </LiaButton>
+            <p class="home-first-run-note">
+              {{ firstRunCopy.completeNote }}
+            </p>
+          </div>
+          <div class="home-first-run-choice">
+            <LiaButton :disabled="firstRunBusy" @click="chooseFirstRun('textOnly')">
+              {{ firstRunCopy.textOnly }}
+            </LiaButton>
+            <p class="home-first-run-note">
+              {{ firstRunCopy.textOnlyNote }}
+            </p>
+          </div>
+        </div>
+      </LiaPanel>
+    </div>
   </section>
 </template>
 
 <style scoped>
 /* Spacious, character-first Home on semantic tokens only. */
 .home {
-  display: flex;
-  flex-direction: column;
-  gap: var(--lia-space-6);
+  container-type: inline-size;
   margin: 0 auto;
-  max-width: 760px;
+  max-width: 1120px;
   min-width: 0;
+}
+
+.home-layout {
+  display: grid;
+  gap: var(--lia-space-4);
+  grid-template-areas: "hero" "status" "setup";
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* A. Hero ------------------------------------------------------------ */
 .home-hero {
+  --lia-home-visual-size: clamp(160px, 38cqi, 274px);
+  grid-area: hero;
   border-color: var(--lia-border-accent);
   position: relative;
   overflow: hidden;
   align-items: center;
   display: flex;
   flex-direction: column;
-  padding: 340px var(--lia-space-6) var(--lia-space-8);
+  padding: var(--lia-home-visual-size) var(--lia-space-6) var(--lia-space-6);
   text-align: center;
 }
 
@@ -335,7 +346,7 @@ async function encerrarConversa() {
 .home-hero-visual {
   position: absolute;
   inset: 0 0 auto;
-  height: 340px;
+  height: var(--lia-home-visual-size);
   overflow: hidden;
   mask-image: linear-gradient(var(--lia-text-primary) 76%, transparent);
 }
@@ -380,20 +391,30 @@ async function encerrarConversa() {
 }
 
 /* C. Status summary ----------------------------------------------------- */
+.home-status {
+  align-self: start;
+  grid-area: status;
+}
+.home-status-title {
+  font-size: var(--lia-text-md);
+  font-weight: var(--lia-font-medium);
+  margin: 0 0 var(--lia-space-3);
+}
 .home-status-row {
   display: flex;
   flex-wrap: wrap;
   gap: var(--lia-space-3);
-  justify-content: center;
 }
 .home-hint {
   color: var(--lia-status-warning);
   font-size: var(--lia-text-sm);
   margin: var(--lia-space-3) 0 0;
-  text-align: center;
 }
 
 /* 8.0A-5 first-run choice: compact, non-blocking, token-only. */
+.home-first-run {
+  grid-area: setup;
+}
 .home-first-run-title {
   font-size: var(--lia-text-lg);
   font-weight: var(--lia-font-medium);
@@ -410,7 +431,19 @@ async function encerrarConversa() {
   flex: 1;
   flex-direction: column;
   gap: var(--lia-space-2);
-  min-width: 220px;
+  min-inline-size: min(100%, 220px);
+}
+
+@container (min-width: 720px) {
+  .home-layout {
+    gap: var(--lia-space-6);
+    grid-template-areas: "hero status" "setup setup";
+    grid-template-columns: minmax(0, 2fr) minmax(15rem, 1fr);
+  }
+
+  .home-hero {
+    --lia-home-visual-size: clamp(224px, 30cqi, 340px);
+  }
 }
 .home-first-run-note {
   color: var(--lia-text-secondary);
