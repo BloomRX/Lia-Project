@@ -8,6 +8,7 @@ import { createLiaVoiceService } from '@lia/core/voice/voice-service'
 
 import { allTalkSpeechProvider } from '../../../core/src/providers/alltalk-speech.ts'
 import { allTalkLocalOrigin, createLocalAllTalk } from '../../../core/src/providers/local-alltalk.ts'
+import { speakableText } from './speakable-text.ts'
 import { supportsStageSpeech } from './stage-remote-speech.ts'
 import type { createStageRemoteSpeech } from './stage-remote-speech.ts'
 
@@ -116,6 +117,8 @@ export function createStageVoice(
       if (!readVoiceEnabledConfig(voice))
         return { ok: false, code: 'disabled' } as const
       const target = voice?.tts?.preferred
+      // Os trechos seguintes (`next`) já saíram do texto preparado.
+      const input = (next ? text : speakableText(text.slice(0, 16_000))).slice(0, 8_000)
       const voiceKey = voiceConfigKey(config.value)
       if (next && next.voiceKey !== voiceKey)
         return { ok: false, code: 'unavailable' }
@@ -124,14 +127,14 @@ export function createStageVoice(
           if (!target.voiceId)
             return { ok: false, code: 'unavailable' } as const
           const response = await allTalk({
-            text: text.slice(0, 8_000), voice: target.voiceId, language: config.value.preferences?.language,
+            text: input, voice: target.voiceId, language: config.value.preferences?.language,
           }, job.controller.signal)
           return job.cancelled ? { ok: false, code: 'cancelled' } as const : response
         }
         if (supportsStageSpeech(target.providerId)) {
           if (localOnly)
             return { ok: false, code: 'local-only' } as const
-          const response = await remoteSpeech?.(target, text.slice(0, 8_000), job.controller.signal)
+          const response = await remoteSpeech?.(target, input, job.controller.signal)
           if (job.cancelled)
             return { ok: false, code: 'cancelled' } as const
           return response ?? { ok: false, code: 'unavailable' } as const
@@ -140,7 +143,6 @@ export function createStageVoice(
           return { ok: false, code: 'unavailable' } as const
       }
       job.synthesizing = true
-      const input = text.slice(0, 8_000)
       const [first, ...remaining] = progressive ? splitReply(input) : [input, ...(next?.chunks ?? [])]
       const { audio } = await service.synthesize({ text: first, voiceId: target?.voiceId })
       if (job.cancelled)
