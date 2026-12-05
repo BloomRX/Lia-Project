@@ -721,8 +721,12 @@ historyExport.addEventListener('click', async () => {
   historyExport.disabled = true
   try {
     const result = await window.liaStageChat.exportHistory(activeConversation)
-    historyStatus.textContent = result.ok ? t('Conversa exportada como texto simples, sem proteção.')
-      : result.code === 'cancelled' ? '' : t('Não foi possível exportar. Escolha um arquivo novo.')
+    // O que está só na tela não vai para o arquivo, e a pessoa precisa saber antes de limpar a conversa.
+    const done = unsavedMessages ? 'Conversa exportada sem as mensagens que estão só na tela. O arquivo é texto simples, sem proteção.'
+      : 'Conversa exportada como texto simples, sem proteção.'
+    historyStatus.textContent = result.ok ? t(done)
+      : result.code === 'cancelled' ? ''
+        : t(result.code === 'empty' ? 'Não há mensagens guardadas para exportar.' : 'Não foi possível exportar. Escolha um arquivo novo.')
   }
   catch {
     historyStatus.textContent = t('Não foi possível exportar. Escolha um arquivo novo.')

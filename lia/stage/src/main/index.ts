@@ -939,6 +939,9 @@ async function main(): Promise<void> {
       return { ok: false, code: 'unavailable' }
     exportingHistory = true
     try {
+      // Sem mensagem guardada não se abre o diálogo: escolher outro arquivo não resolveria.
+      if (!(await history.savedMessages(id))?.length)
+        return { ok: false, code: 'empty' }
       const locale = await readLocale()
       if (!authorized(event))
         return { ok: false, code: 'cancelled' }

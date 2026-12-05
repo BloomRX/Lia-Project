@@ -79,6 +79,8 @@ const english = new Map([
   ['Exportar conversa', 'Export conversation'],
   ['Texto', 'Text'],
   ['Conversa exportada como texto simples, sem proteção.', 'Conversation exported as plain, unprotected text.'],
+  ['Conversa exportada sem as mensagens que estão só na tela. O arquivo é texto simples, sem proteção.', 'Conversation exported without the messages that are only on screen. The file is plain, unprotected text.'],
+  ['Não há mensagens guardadas para exportar.', 'There are no saved messages to export.'],
   ['Importar conversa legada', 'Import legacy conversation'],
   ['Importar as trocas de texto mais recentes deste arquivo? Elas ficam disponíveis para leitura local.', 'Import the most recent text exchanges from this file? They will be available for local reading.'],
   ['Escolha uma exportação JSON de até 4 MB.', 'Choose a JSON export of up to 4 MB.'],
