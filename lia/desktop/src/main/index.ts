@@ -17,7 +17,7 @@ import { createLiaDevflowAutorun } from './devflow-autorun'
 import { createLiaEventPublisher } from './event-publisher'
 import { registerLiaIpc } from './ipc'
 import { registerLauncherOidc, resolveDevelopmentOidc } from './launcher-oidc'
-import { launcherProfilePath } from './launcher-profile'
+import { isolatedLauncherProfile, launcherProfilePath } from './launcher-profile'
 import { createLiaHost } from './lia-host'
 import { resolveNativeStage } from './native-stage'
 import { resolvePackagedStage } from './packaged-stage'
@@ -48,9 +48,12 @@ timer.mark('lia-app.start')
 let mainWindow: BrowserWindow | undefined
 // The packaged name must not select the Stage's active Chromium profile or
 // abandon an existing safeStorage cipher profile.
-const chromiumProfile = launcherProfilePath(app.getPath('appData'))
+const previewProfile = isolatedLauncherProfile(app.isPackaged, process.env.LIA_ISOLATED_PREVIEW === '1', process.env.LIA_USER_DATA)
+const chromiumProfile = previewProfile ?? launcherProfilePath(app.getPath('appData'))
 mkdirSync(chromiumProfile, { recursive: true })
 app.setPath('userData', chromiumProfile)
+if (previewProfile)
+  app.setPath('sessionData', chromiumProfile)
 /**
  * The ONE quit path (Phase 7.1, item 3). Exists only after the host does;
  * an exit signal before that means nothing was spawned and the process may

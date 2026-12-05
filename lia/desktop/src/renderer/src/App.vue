@@ -15,7 +15,7 @@
  * rendered with LiaStatusChip from the SAME provisioning source of truth
  * the Voice page uses (§8 contextual priority, no technical-chip rows).
  */
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import brandIcon from '../../../../assets/icons/IconAppToolBar.png'
 import LiaStatusChip from './components/lia/LiaStatusChip.vue'
@@ -152,6 +152,11 @@ onMounted(() => {
 })
 
 onUnmounted(() => unsubscribe?.())
+
+watch(page, (destination) => {
+  if (destination === 'home')
+    void refresh()
+})
 </script>
 
 <template>

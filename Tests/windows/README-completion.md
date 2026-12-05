@@ -1,5 +1,25 @@
 # Validação integrada da Lia no Windows
 
+## Prévia integrada das superfícies candidatas
+
+Na branch `codex/desktop-preview-integrada`, execute uma vez
+`lia\Start-LiaIntegratedPreview.bat -PrepareOnly`. Para experimentar do
+Launcher ao Stage, abra `lia\Start-LiaIntegratedPreview.bat`. Escolha um
+modo de primeiro uso, configure uma IA, abra a conversa e ative **Guardar
+histórico** no Stage se quiser retomá-la depois. A prévia guarda seus dados
+em `%LOCALAPPDATA%\Lia-Desktop-Preview-Integrada`, com perfis Chromium
+separados para Launcher e Stage. Pode ser reaberta sem reinstalar.
+
+O comando `node lia/desktop/scripts/check-native-integrated-preview.mjs`
+cria um perfil descartável próprio e exercita primeiro uso, configuração e
+descoberta de modelo sem credencial, abertura do Stage via Launcher,
+histórico opt-in, encerramento, reinício e retomada. Confere a resposta na
+UI do Stage e o contexto recuperado na requisição seguinte. Usa Electron
+43.4.1 Windows e um serviço de texto sintético restrito ao loopback. O
+`report.json` e a captura da Home ficam na pasta informada pelo comando.
+Microfone, saída audível, serviço de IA externo e aceite visual humano
+ficam pendentes.
+
 Na raiz, com os pré-requisitos de Node.js e Corepack disponíveis, prepare o
 desktop e execute as verificações próprias em sequência.
 

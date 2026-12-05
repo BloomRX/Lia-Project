@@ -93,6 +93,18 @@ describe('saved Launcher language in the real DOM', () => {
     await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')?.textContent).toContain('voz:'))
   })
 
+  it('reads current readiness when returning from AI settings', async () => {
+    const { api } = fixture()
+    api.homeStatus.mockResolvedValueOnce({ ai: { ready: false } }).mockResolvedValue({ ai: { ready: true } })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(button(screen.container, 'Configurar IA')).toBeDefined())
+    button(screen.container, 'IA & Recursos').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')).not.toBeNull())
+    button(screen.container, 'Início').click()
+    await vi.waitFor(() => expect(button(screen.container, 'Conversar com Lia').disabled).toBe(false))
+    expect(api.homeStatus).toHaveBeenCalledTimes(2)
+  })
+
   it('distinguishes a failed readiness read from setup and recovers through one explicit retry', async () => {
     const { api } = fixture()
     const retry = Promise.withResolvers<{ ai: { ready: boolean } }>()

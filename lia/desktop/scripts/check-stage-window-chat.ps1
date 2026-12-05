@@ -40,6 +40,17 @@ function Wait-StageElement([string]$Name, $ControlType, [int]$Seconds) {
 
 try {
   $stageProcess = Get-Process -Id ([int]$env:LIA_UIA_STAGE_PID)
+  if ($env:LIA_UIA_ENABLE_HISTORY -eq '1') {
+    $summary = Wait-StageElement 'Histórico da conversa' ([System.Windows.Automation.ControlType]::Button) 8
+    $summary.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $checkbox = Wait-StageElement 'Guardar histórico' ([System.Windows.Automation.ControlType]::CheckBox) 5
+    $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) { $toggle.Toggle() }
+    $null = Wait-StageElement 'Histórico ativado.' ([System.Windows.Automation.ControlType]::Text) 8
+  }
+  if ($env:LIA_UIA_PREVIOUS_REPLY) {
+    $null = Wait-StageElement $env:LIA_UIA_PREVIOUS_REPLY ([System.Windows.Automation.ControlType]::Text) 8
+  }
   $message = Wait-StageElement 'Mensagem' ([System.Windows.Automation.ControlType]::Edit) 8
   if ($null -ne $diagnostics) { $diagnostics.composerFound = $true }
   $value = $message.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
