@@ -601,7 +601,7 @@ onBeforeUnmount(() => {
 
           <template v-if="!localOnly">
             <label for="ai-key">{{ text.key }} <span class="hint">{{ hasKey ? text.keySaved : (activeProvider.requiresApiKey ? text.keyMissing : '') }}</span></label>
-            <input id="ai-key" v-model="form.apiKey" type="password" autocomplete="new-password" spellcheck="false" :disabled="!!busy" @input="edited">
+            <input id="ai-key" v-model.trim="form.apiKey" type="password" autocomplete="new-password" spellcheck="false" :disabled="!!busy" @input="edited">
             <p class="hint">
               {{ text.keyHelp }}
             </p>

@@ -162,6 +162,7 @@ describe('shared vault process coordination', () => {
     }
   }, 15_000)
 
+  // Quem segura a trava pode levar até duas aberturas lentas do PowerShell (15 s cada).
   it('fences a pending login after another process confirms deletion of an absent session', async () => {
     const f = await setup()
     try {

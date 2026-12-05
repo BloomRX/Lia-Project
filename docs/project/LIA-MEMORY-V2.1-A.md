@@ -39,8 +39,10 @@ mantém o perfil inteiro e seus escopos. A limpeza confirmada abrange o
 perfil inteiro. A lista do Stage apresenta as notas do contexto atual.
 
 Conversas existentes seguem sem projeto. Uma nota ligada a uma conversa
-excluída perde sua rota de recuperação, mas continua no arquivo até a
-limpeza explícita e aparece no export. O escopo é uma fronteira de
+ou projeto excluído perde sua rota de recuperação e continua no arquivo,
+aparece no export e pode ser vista e removida uma a uma em “Notas sem
+conversa”, com confirmação no Main. Se o histórico não puder ser lido,
+nada é classificado como órfão. O escopo é uma fronteira de
 contextualização do perfil, sem separação de contas do Windows.
 
 ## Evidência

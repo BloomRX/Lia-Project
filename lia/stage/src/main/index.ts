@@ -21,8 +21,8 @@ import { createLiaMemoryStore } from '../../../core/src/memory/store.ts'
 import { readPublishedHubCatalog } from '../../../core/src/hub/published-catalog.ts'
 import { startLiaRuntimeService } from '../../../core/src/runtime/index.ts'
 import { createTransportRepository } from '../../../core/src/transports/repository.ts'
-import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
-import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
+import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMemoryOrphans, stageMemoryRemoveOrphan, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
+import { stageConversationChange, stageHistoryChange, stageHistoryExport, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
@@ -604,6 +604,16 @@ async function main(): Promise<void> {
     }
     catch { return undefined }
   })
+  // Sem histórico legível não há como saber o que ficou sem conversa: nada é listado nem removido.
+  ipcMain.handle(stageMemoryOrphans, async (event) => {
+    if (!authorized(event))
+      return { ok: false, code: 'invalid' }
+    const contexts = await history.memoryContexts().catch(() => undefined)
+    if (!contexts || !authorized(event))
+      return { ok: false, code: 'unavailable' }
+    const result = await memory.unreachable(contexts)
+    return authorized(event) ? result : { ok: false, code: 'invalid' }
+  })
   let exportingMemory = false
   ipcMain.handle(stageMemoryExport, async (event) => {
     const owner = window
@@ -631,6 +641,38 @@ async function main(): Promise<void> {
     finally { exportingMemory = false }
   })
   let confirmingMemoryClear = false
+  ipcMain.handle(stageMemoryRemoveOrphan, async (event, id: unknown, updatedAt: unknown) => {
+    const owner = window
+    if (!owner || closingStage || !authorized(event) || active || updatingHistory || confirmingMemoryClear)
+      return { ok: false, code: 'unavailable' }
+    confirmingMemoryClear = true
+    try {
+      const listed = await memory.unreachable(await history.memoryContexts())
+      const entry = listed.ok ? listed.value.entries.find(note => note.id === id && note.updatedAt === updatedAt) : undefined
+      if (!entry)
+        return { ok: false, code: 'missing' }
+      const locale = await readLocale()
+      if (closingStage || !authorized(event))
+        return { ok: false, code: 'cancelled' }
+      // O ponto leva junto o plano e o histórico: a confirmação diz o que se perde.
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'warning', title: 'Lia',
+        message: stageText(locale, !entry.projectResume ? 'Remover esta nota sem conversa?'
+          : entry.archivedSteps?.length ? 'Remover este ponto de retomada sem conversa e o histórico de passos dele?'
+            : 'Remover este ponto de retomada sem conversa?'),
+        detail: [entry.text, entry.nextStep, ...(entry.upcomingSteps ?? [])].filter(Boolean).join('\n'),
+        buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Remover')],
+        defaultId: 0, cancelId: 0, noLink: true,
+      })
+      if (response !== 1 || closingStage || !authorized(event))
+        return { ok: false, code: 'cancelled' }
+      if (active || updatingHistory)
+        return { ok: false, code: 'unavailable' }
+      return await memory.removeUnreachable(id, updatedAt, await history.memoryContexts())
+    }
+    catch { return { ok: false, code: 'unavailable' } }
+    finally { confirmingMemoryClear = false }
+  })
   ipcMain.handle(stageMemoryMutate, async (event, request: LiaMemoryMutation, kind: unknown, expectedConversation: unknown) => {
     const owner = window
     if (!owner || closingStage || !authorized(event) || active || updatingHistory || confirmingMemoryClear)
@@ -889,6 +931,37 @@ async function main(): Promise<void> {
     finally {
       updatingHistory = false
     }
+  })
+  let exportingHistory = false
+  ipcMain.handle(stageHistoryExport, async (event, id: unknown) => {
+    const owner = window
+    if (!owner || closingStage || !authorized(event) || exportingHistory || typeof id !== 'string' || id.length > 36)
+      return { ok: false, code: 'unavailable' }
+    exportingHistory = true
+    try {
+      // Sem mensagem guardada não se abre o diálogo: escolher outro arquivo não resolveria.
+      if (!(await history.savedMessages(id))?.length)
+        return { ok: false, code: 'empty' }
+      const locale = await readLocale()
+      if (!authorized(event))
+        return { ok: false, code: 'cancelled' }
+      const result = await dialog.showSaveDialog(owner, {
+        title: stageText(locale, 'Exportar conversa'),
+        defaultPath: 'lia-conversa.txt',
+        filters: [{ name: stageText(locale, 'Texto'), extensions: ['txt'] }],
+      })
+      if (result.canceled || !result.filePath || !authorized(event))
+        return { ok: false, code: 'cancelled' }
+      // Se a conversa mudou enquanto o diálogo estava aberto, nada é gravado.
+      const saved = await history.savedMessages(id)
+      if (!saved?.length || !authorized(event))
+        return { ok: false, code: 'unavailable' }
+      const text = saved.map(item => `${item.speaker === 'user' ? stageText(locale, 'Você') : 'Lia'}:\n${item.text}\n`).join('\n')
+      await writeFile(result.filePath, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      return { ok: true }
+    }
+    catch { return { ok: false, code: 'unavailable' } }
+    finally { exportingHistory = false }
   })
   ipcMain.handle(stageHistoryChange, async (event, action: unknown) => {
     if (!authorized(event) || updatingHistory || active || (action !== 'enable' && action !== 'disable' && action !== 'clear'))

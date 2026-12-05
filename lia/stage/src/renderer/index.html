@@ -194,6 +194,7 @@
         <p data-translate>Guarda até 24 trocas neste perfil. As mais recentes podem voltar à conversa quando você usar a mesma conexão de IA.</p>
         <label><input id="history-enabled" type="checkbox" disabled> <span data-translate>Guardar histórico</span></label>
         <button id="history-clear" type="button" disabled data-translate>Limpar conversa</button>
+        <button id="history-export" type="button" disabled data-translate>Exportar conversa</button>
         <button id="history-import" type="button" disabled data-translate>Importar conversa legada</button>
         <input id="history-import-file" type="file" accept=".json,application/json" hidden>
         <p id="history-status" role="status"></p>
@@ -316,6 +317,11 @@
           </div>
           <ul id="memory-entries" aria-label="Notas salvas"></ul>
           <p data-translate>A exportação e a limpeza incluem todas as notas deste perfil.</p>
+          <details id="memory-orphans" hidden>
+            <summary id="memory-orphans-heading">Notas sem conversa</summary>
+            <p data-translate>Ficaram de conversas ou projetos excluídos. A Lia não as usa, mas elas ainda contam no limite de notas.</p>
+            <ul id="memory-orphan-entries" aria-label="Notas sem conversa"></ul>
+          </details>
           <button id="memory-export" type="button" disabled data-translate>Exportar notas</button>
           <button id="memory-clear" type="button" disabled data-translate>Apagar notas</button>
         </fieldset>

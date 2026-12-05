@@ -69,6 +69,11 @@ describe('AI Settings renderer (PROMPT-39)', () => {
     expect(view).not.toMatch(/state\.apiKey/)
   })
 
+  it('drops the spaces that come along with a pasted key', () => {
+    // Main refuses a key with outer whitespace, and the masked field hides it.
+    expect(source()).toContain('v-model.trim="form.apiKey"')
+  })
+
   it('f: surfaces the Main-typed failure codes, including the approved host rule', () => {
     const view = source()
     for (const code of ['credentials', 'unconfirmed-host', 'provider-unavailable', 'stage-running', 'protocol', 'timeout'])

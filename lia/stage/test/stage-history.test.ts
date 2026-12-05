@@ -207,3 +207,76 @@ test('points project resumption at the active or last opened conversation across
   await reopened.changeConversation('delete')
   assert.equal((await reopened.projectConversations()).find(item => item.projectId === firstContext.projectId)?.conversationId, newer.activeId)
 })
+
+test('lists the context of every remaining conversation and refuses an unreadable history', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-contexts-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'history.json')
+  const history = createStageHistory(file)
+  const plain = await history.memoryContext()
+  const project = await history.changeConversation('create-project', 'Casa')
+  assert.ok(project)
+  const owned = await history.memoryContext()
+  assert.deepEqual(await history.memoryContexts(), [
+    { conversationId: plain.conversationId, projectId: undefined },
+    { conversationId: owned.conversationId, projectId: owned.projectId },
+  ])
+  await history.changeConversation('delete')
+  assert.deepEqual(await history.memoryContexts(), [{ conversationId: plain.conversationId, projectId: undefined }])
+  await writeFile(file, '{')
+  await assert.rejects(history.memoryContexts())
+})
+
+test('hands over only the saved text of the requested conversation', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-export-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'history.json')
+  const history = createStageHistory(file)
+  const route = 'b'.repeat(64)
+  const { conversationId } = await history.memoryContext()
+  assert.deepEqual(await history.savedMessages(conversationId), [])
+  const long = 'x'.repeat(9_000)
+  const turn = { route, user: 'Pergunta', assistant: long.slice(0, 8_000), assistantRest: long.slice(8_000), reusable: true }
+  await writeFile(file, JSON.stringify({ version: 2, activeId: conversationId,
+    conversations: [{ id: conversationId, enabled: true, turns: [turn], draft: 'Rascunho que não sai' }] }))
+  assert.deepEqual(await history.savedMessages(conversationId), [
+    { speaker: 'user', text: 'Pergunta' },
+    { speaker: 'assistant', text: long },
+  ])
+  assert.equal(await history.savedMessages('00000000-0000-0000-0000-000000000000'), undefined)
+})
+
+test('keeps a long reply whole on screen while model context and older readers get its start', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-long-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'history.json')
+  const route = 'a'.repeat(64)
+  const history = createStageHistory(path)
+  await history.setEnabled(true)
+  const long = `${'a'.repeat(7_999)}😊${'b'.repeat(5_000)} fim`
+  await history.append({ route, user: 'Escreva muito', assistant: long, reusable: true })
+  const reopened = createStageHistory(path)
+  assert.equal((await reopened.get()).turns[0]?.assistant, long)
+  assert.equal((await reopened.recall(route))[0]?.assistant.length, 8_000)
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).conversations[0].turns[0].assistant.length, 8_000)
+
+  await reopened.append({ route, user: 'Mais ainda', assistant: 'c'.repeat(40_000), reusable: true })
+  assert.equal((await reopened.get()).turns[1]?.assistant.length, 32_000)
+
+  const view = await reopened.get()
+  const removed = await reopened.removeMessage(view.activeId, view.revision, 0, 'assistant')
+  assert.deepEqual(removed?.turns[0], { user: 'Escreva muito', assistant: '' })
+  assert.doesNotMatch(await readFile(path, 'utf8'), / fim/)
+})
+
+test('drops the remainder of a reply that an older version removed', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-rest-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'history.json')
+  const turn = { route: 'a'.repeat(64), user: 'Oi', assistant: '', assistantRest: 'sobra apagada', reusable: false }
+  await writeFile(path, JSON.stringify({ version: 2, activeId: 'initial', conversations: [{ id: 'initial', enabled: true, turns: [turn] }] }))
+  const history = createStageHistory(path)
+  assert.deepEqual((await history.get()).turns, [{ user: 'Oi', assistant: '' }])
+  await history.updateDraft('initial', 'rascunho')
+  assert.doesNotMatch(await readFile(path, 'utf8'), /sobra apagada/)
+})

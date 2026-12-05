@@ -23,6 +23,11 @@ const classification = document.querySelector('#memory-classification')
 const expires = document.querySelector('#memory-expires')
 const cancelEdit = document.querySelector('#memory-cancel-edit')
 const exportNotes = document.querySelector('#memory-export')
+const orphans = document.querySelector('#memory-orphans')
+const orphanHeading = document.querySelector('#memory-orphans-heading')
+const orphanEntries = document.querySelector('#memory-orphan-entries')
+let orphanCount = 0
+let orphanRequest = 0
 let current
 let editingId
 let selection
@@ -540,8 +545,8 @@ function render(state) {
   if (selection && selection.reference.kind !== 'markdown' && (!state.enabled || !state.entries.some(entry =>
     entry.id === selection.reference.id && entry.updatedAt === selection.reference.updatedAt && !expired(entry))))
     showSelection(undefined)
-  clear.disabled = state.entries.length === 0
-  exportNotes.disabled = clear.disabled
+  syncBulkActions()
+  void refreshOrphans()
   if (editingId && !state.entries.some(entry => entry.id === editingId))
     resetEditor()
   renderResume(state)
@@ -594,6 +599,91 @@ function render(state) {
     row.append(text, ' · ', label, ' ', use, ' ', edit, ' ', remove)
     appendNextStep(row, entry)
     entries.append(row)
+  }
+}
+
+// Apagar e exportar valem para o arquivo inteiro, inclusive o que não aparece nesta conversa.
+function syncBulkActions() {
+  clear.disabled = !current?.entries.length && !orphanCount
+  exportNotes.disabled = clear.disabled
+}
+
+function renderOrphans(list) {
+  orphanCount = list.length
+  orphans.hidden = orphanCount === 0
+  orphanHeading.textContent = t('Notas sem conversa') + ' · ' + orphanCount
+  orphanEntries.replaceChildren()
+  for (const entry of list) {
+    const row = document.createElement('li')
+    const text = document.createElement('span')
+    text.textContent = entry.text
+    const label = document.createElement('small')
+    label.textContent = t(entry.projectResume ? 'Ponto de retomada do projeto'
+      : entry.scope?.kind === 'project' ? 'Nota de projeto' : 'Nota de conversa')
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = t('Remover')
+    remove.setAttribute('aria-label', remove.textContent + ' — ' + entry.text.slice(0, 60))
+    remove.addEventListener('click', (event) => {
+      if (event.isTrusted)
+        void removeOrphan(entry, remove)
+    })
+    row.append(text, ' · ', label, ' ', remove)
+    appendNextStep(row, entry)
+    if (entry.upcomingSteps?.length) {
+      const next = document.createElement('ol')
+      next.setAttribute('aria-label', t('Passos seguintes'))
+      for (const step of entry.upcomingSteps) {
+        const item = document.createElement('li')
+        item.textContent = step
+        next.append(item)
+      }
+      row.append(next)
+    }
+    orphanEntries.append(row)
+  }
+  syncBulkActions()
+}
+
+async function refreshOrphans() {
+  const request = ++orphanRequest
+  const result = await memory.orphans().catch(() => undefined)
+  if (request === orphanRequest)
+    renderOrphans(result?.ok ? result.value.entries : [])
+}
+
+async function removeOrphan(entry, opener) {
+  const revision = contextRevision
+  let removed = false
+  controls.disabled = true
+  try {
+    const result = await memory.removeOrphan(entry.id, entry.updatedAt)
+    if (revision !== contextRevision || result.code === 'cancelled')
+      return
+    if (!result.ok)
+      throw new Error('memory')
+    removed = true
+    orphanRequest++
+    renderOrphans(result.value.entries)
+    status.textContent = t('Nota removida.')
+  }
+  catch {
+    if (revision === contextRevision) {
+      status.textContent = t('Não foi possível acessar ou alterar a memória. Tente novamente após o envio da mensagem.')
+      await refreshOrphans()
+    }
+  }
+  finally {
+    if (revision === contextRevision) {
+      controls.disabled = false
+      // Sem isto o foco do teclado cai fora da lista ao cancelar ou remover.
+      if (!removed && opener.isConnected)
+        opener.focus()
+      else if (orphanCount)
+        orphanHeading.focus()
+      else
+        note.focus()
+    }
   }
 }
 

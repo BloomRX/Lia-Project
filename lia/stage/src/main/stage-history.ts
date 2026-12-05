@@ -8,6 +8,9 @@ import { maxConversations } from '../shared/conversation-refusal.ts'
 
 const maxTurns = 24
 const maxText = 8_000
+// O começo da resposta fica em `assistant`, que volta ao modelo como contexto e que
+// versões anteriores leem. O restante vai num campo que elas ignoram.
+const maxReplyText = 32_000
 const maxLegacyExport = 4 * 1024 * 1024
 const initialId = 'initial'
 
@@ -15,6 +18,7 @@ interface Turn {
   route: string
   user: string
   assistant: string
+  assistantRest?: string
   reusable: boolean
   contextSources?: StageMemorySource[]
 }
@@ -69,6 +73,7 @@ function validTurn(value: unknown): value is Turn {
     && /^[a-f0-9]{64}$/.test(value.route) && 'reusable' in value && typeof value.reusable === 'boolean'
     && 'user' in value && typeof value.user === 'string' && value.user.length <= maxText
     && 'assistant' in value && typeof value.assistant === 'string' && value.assistant.length <= maxText
+    && (!('assistantRest' in value) || (typeof value.assistantRest === 'string' && value.assistantRest.length <= maxReplyText - maxText))
 }
 
 function storedSources(input: unknown): StageMemorySource[] | undefined {
@@ -129,7 +134,7 @@ export function createStageHistory(path: string) {
     })
     if (!stat)
       return { version: 2, activeId: initialId, conversations: [conversation(initialId)] }
-    if (!stat.isFile() || stat.size > maxConversations * 2_500_000)
+    if (!stat.isFile() || stat.size > maxConversations * 6_000_000)
       throw new Error('history-storage')
     const state: unknown = JSON.parse(await readFile(path, 'utf8'))
     if (!object(state))
@@ -146,6 +151,11 @@ export function createStageHistory(path: string) {
       || new Set(conversations.map(item => item.id)).size !== conversations.length
       || !conversations.some(item => item.id === activeId))
       throw new Error('history-storage')
+    // Uma versão anterior apaga só o começo; a sobra não pode reaparecer.
+    for (const turn of conversations.flatMap(item => item.turns)) {
+      if (!turn.assistant)
+        delete turn.assistantRest
+    }
     return { version: 2, activeId, conversations }
   }
   function current(state: History): Conversation {
@@ -160,9 +170,9 @@ export function createStageHistory(path: string) {
       enabled,
       hasDraft: draft !== undefined,
       revision: revisionOf(current(state)),
-      turns: turns.map(({ user, assistant, contextSources }) => {
+      turns: turns.map(({ user, assistant, assistantRest = '', contextSources }) => {
         const sources = assistant && storedSources(contextSources)
-        return { user, assistant, ...(sources ? { contextSources: sources } : {}) }
+        return { user, assistant: assistant + assistantRest, ...(sources ? { contextSources: sources } : {}) }
       }),
       activeId: state.activeId,
       projectName: current(state).project?.name,
@@ -210,6 +220,20 @@ export function createStageHistory(path: string) {
     async memoryContext() {
       const state = await read()
       return { conversationId: state.activeId, projectId: current(state).project?.id }
+    },
+    async memoryContexts() {
+      const state = await read()
+      return state.conversations.map(({ id, project }) => ({ conversationId: id, projectId: project?.id }))
+    },
+    /** Só o texto guardado da conversa pedida: sem conexão, rascunho ou identificadores. */
+    async savedMessages(id: string) {
+      const state = await read()
+      if (id !== state.activeId)
+        return undefined
+      return current(state).turns.flatMap(({ user, assistant, assistantRest = '' }) => [
+        ...(user ? [{ speaker: 'user' as const, text: user }] : []),
+        ...(assistant ? [{ speaker: 'assistant' as const, text: assistant + assistantRest }] : []),
+      ])
     },
     async projectConversations() {
       const state = await read()
@@ -279,8 +303,10 @@ export function createStageHistory(path: string) {
         return undefined
       turn[side] = ''
       turn.reusable = false
-      if (side === 'assistant')
+      if (side === 'assistant') {
+        delete turn.assistantRest
         delete turn.contextSources
+      }
       if (!turn.user && !turn.assistant)
         active.turns.splice(index, 1)
       await write(state)
@@ -308,11 +334,13 @@ export function createStageHistory(path: string) {
     async append(turn: Turn) {
       const state = await read()
       const active = current(state)
-      if (active.enabled && validTurn(turn)) {
-        const { route, user, assistant, reusable } = turn
+      const { route, user, reusable } = turn
+      const assistant = turn.assistant.slice(0, maxText)
+      const assistantRest = turn.assistant.slice(maxText, maxReplyText)
+      const stored: Turn = { route, user, assistant, reusable, ...(assistantRest ? { assistantRest } : {}) }
+      if (active.enabled && validTurn(stored)) {
         const sources = assistant && storedSources(turn.contextSources)
-        active.turns = [...active.turns, { route, user, assistant, reusable,
-          ...(sources ? { contextSources: sources } : {}) }].slice(-maxTurns)
+        active.turns = [...active.turns, { ...stored, ...(sources ? { contextSources: sources } : {}) }].slice(-maxTurns)
         await write(state)
       }
     },

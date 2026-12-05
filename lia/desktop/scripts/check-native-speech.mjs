@@ -18,7 +18,9 @@ const stage = fileURLToPath(new URL('../../stage/', import.meta.url))
 const modelId = 'fixture-speech'
 const voiceId = 'fixture-voice'
 const token = `fixture-${randomUUID()}`
-const reply = 'Resposta de teste para síntese.'
+// A conversa mostra a marcação; a síntese recebe o texto sem ela.
+const reply = 'Resposta de **teste** para `síntese`.'
+const spokenReply = 'Resposta de teste para síntese.'
 const wave = Buffer.alloc(32_044)
 Buffer.from('524946462600000057415645666d74201000000001000100803e0000007d0000020010006461746102000000', 'hex').copy(wave)
 wave.writeUInt32LE(wave.length - 8, 4)
@@ -131,7 +133,7 @@ try {
   await setApproval(1)
   await speak.click()
   await page.waitForFunction(() => document.querySelector('audio').currentTime > 0)
-  assert.deepEqual(requests, [{ path: '/v1/audio/speech', authorized: true, body: { model: modelId, voice: voiceId, input: reply, response_format: 'wav' } }])
+  assert.deepEqual(requests, [{ path: '/v1/audio/speech', authorized: true, body: { model: modelId, voice: voiceId, input: spokenReply, response_format: 'wav' } }])
   assert.equal(await page.getByText(token).count(), 0)
   await page.getByRole('button', { name: 'Parar áudio' }).click()
   assert.equal(await page.locator('audio').isVisible(), false)
