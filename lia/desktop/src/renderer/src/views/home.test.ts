@@ -41,10 +41,9 @@ describe('home uses the 8.0A foundation (A)', () => {
       '--lia-space-6',
       '--lia-space-8',
       '--lia-text-md',
-      '--lia-text-2xl',
+      '--lia-text-xl',
       '--lia-text-secondary',
       '--lia-accent',
-      '--lia-border-accent',
       '--lia-font-bold',
       '--lia-status-error',
       '--lia-status-warning',
@@ -62,8 +61,8 @@ describe('the primary action keeps the existing launch path (B, F)', () => {
     expect(source).toContain('service is not ready')
     expect(source).toContain('serviço de IA não está pronto')
     expect(source).toContain('emit(\'refresh\')')
-    expect(source).toContain(':disabled="busy || conversationStarting || conversationStopping || !readinessKnown"')
-    expect(source).toContain('{{ conversationLabel }}')
+    expect(source).toContain(':disabled="busy || conversationStarting || conversationStopping || !readinessKnown || statusFailed"')
+    expect(source).toContain('{{ statusFailed ? readinessCopy.talk : conversationLabel }}')
     expect(source).toContain("emit('open-ai')")
     expect(homeConversationLabelVm({ ai: { ready: false } })).toBe('Configurar IA')
   })
@@ -152,11 +151,15 @@ describe('logic stays out of the view (G)', () => {
 describe('home fits the shell (H)', () => {
   it('h: the page renders safely inside the shell structure - bounded width, scroll-friendly, no overflow traps', () => {
     const source = HOME_VUE()
-    expect(source).toMatch(/<template>\s*<section class="home">/)
+    expect(source).toMatch(/<template>\s*<section class="home" aria-labelledby="home-title">/)
     const styleBlock = source.slice(source.indexOf('<style scoped>'))
     // Bounded + centered inside the stage; never forces a width.
-    expect(styleBlock).toContain('max-width: 760px')
-    expect(styleBlock).toContain('margin: 0 auto')
+    expect(styleBlock).toContain('container-type: inline-size')
+    expect(styleBlock).toContain('min-block-size: 100%')
+    expect(styleBlock).toContain('@container (min-width: 550px)')
+    expect(styleBlock).toContain('@container (min-width: 900px)')
+    expect(source).toContain('<div class="home-hero-visual" aria-hidden="true">')
+    expect(source).not.toContain('<LiaPanel class="home-hero">')
     expect(styleBlock).toContain('min-width: 0')
     // Wrapping chips never create a horizontal overflow line.
     expect(styleBlock).toContain('flex-wrap: wrap')
@@ -184,10 +187,10 @@ describe('8.0A-5 minimal first-run choice', () => {
     expect(HOME_VUE()).toContain('setup?: { completed?: boolean }')
     const app = readSource('../App.vue')
     expect(app).toContain('setup.value = config?.snapshot?.setup')
-    expect(app).toContain('{ language, readiness, setup }')
+    expect(app).toContain('{ language, readiness, setup, statusFailed, statusPending }')
   })
 
-  it('c: "Completa" writes voice.enabled=true + setup.completed=true', () => {
+  it('c: "Texto e voz" writes voice.enabled=true + setup.completed=true', () => {
     expect(firstRunChoicePayload('complete')).toEqual({
       update: { setup: { completed: true }, voice: { enabled: true } },
     })
@@ -218,7 +221,7 @@ describe('8.0A-5 minimal first-run choice', () => {
   it('g: the first-run marker never blocks Conversar (no modal, no gate)', () => {
     const source = HOME_VUE()
     // Conversar follows only conversation lifecycle, never the setup marker...
-    expect(source).toContain(':disabled="busy || conversationStarting || conversationStopping || !readinessKnown"')
+    expect(source).toContain(':disabled="busy || conversationStarting || conversationStopping || !readinessKnown || statusFailed"')
     // ...the first-run flag gates the panel and NOTHING else...
     expect((source.match(/v-if="firstRunVisible"/g) ?? []).length).toBe(1)
     expect(source).not.toMatch(/firstRun(Visible|Done|Busy).*conversar|conversar.*firstRun/i)

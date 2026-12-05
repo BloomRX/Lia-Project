@@ -81,6 +81,45 @@ describe('saved Launcher language in the real DOM', () => {
     expect(screen.container.textContent).not.toContain('UNSAFE_PROVIDER_DETAILS')
   })
 
+  it('uses the app artwork and exposes one voice status on the immersive Home', async () => {
+    fixture()
+    const screen = await render(App)
+    const mark = screen.container.querySelector<HTMLImageElement>('img.brand-mark')
+    expect(mark?.getAttribute('src')).toContain('IconAppToolBar')
+    expect(mark?.alt).toBe('')
+    expect(screen.container.querySelector('.contextbar')).toBeNull()
+    expect([...screen.container.querySelectorAll('.lia-status-chip')].filter(chip => chip.textContent?.includes('voz:'))).toHaveLength(1)
+    button(screen.container, 'Configuração').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')?.textContent).toContain('voz:'))
+  })
+
+  it('distinguishes a failed readiness read from setup and recovers through one explicit retry', async () => {
+    const { api } = fixture()
+    const retry = Promise.withResolvers<{ ai: { ready: boolean } }>()
+    api.homeStatus.mockRejectedValueOnce(new Error('PRIVATE_SENTINEL')).mockReturnValueOnce(retry.promise)
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Não foi possível verificar a prontidão.'))
+    expect(screen.container.textContent).not.toContain('PRIVATE_SENTINEL')
+    expect(screen.container.textContent).not.toContain('IA a configurar')
+    expect(button(screen.container, 'Conversar com Lia').disabled).toBe(true)
+    button(screen.container, 'Tentar de novo').click()
+    await vi.waitFor(() => expect(button(screen.container, 'Tentar de novo').disabled).toBe(true))
+    expect(api.homeStatus).toHaveBeenCalledTimes(2)
+    retry.resolve({ ai: { ready: true } })
+    await vi.waitFor(() => expect(button(screen.container, 'Conversar com Lia').disabled).toBe(false))
+    expect(screen.container.textContent).not.toContain('Não foi possível verificar a prontidão.')
+  })
+
+  it('shows a localized recovery path for a read failure reported by the Main', async () => {
+    const { api } = fixture('en-US')
+    api.homeStatus.mockResolvedValue({ ai: { ready: false }, config: { status: 'read-error' } })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Could not check readiness.'))
+    expect(button(screen.container, 'Talk to Lia').disabled).toBe(true)
+    button(screen.container, 'Open Diagnostics').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.logbar')).not.toBeNull())
+  })
+
   it('keeps the newer readiness when an older Launcher status response arrives late', async () => {
     const { api, event } = fixture()
     const older = Promise.withResolvers<{ ai: { ready: boolean } }>()
@@ -267,8 +306,8 @@ describe('English Launcher pages', () => {
 
 describe('first-run choice language', () => {
   it.each([
-    ['en-US', ['How would you like to start?', 'Full', 'Text only', 'Conversation without voice. You can turn it on later.']],
-    ['pt-BR', ['Como você quer começar?', 'Completa', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
+    ['en-US', ['How would you like to start?', 'Text and voice', 'Text only', 'Conversation without voice. You can turn it on later.']],
+    ['pt-BR', ['Como você quer começar?', 'Texto e voz', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
   ])('follows %s while setup is not done', async (language, expected) => {
     const { api } = fixture(language)
     api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language }, setup: { completed: false } } })
