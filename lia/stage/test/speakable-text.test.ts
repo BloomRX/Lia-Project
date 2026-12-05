@@ -53,3 +53,10 @@ test('keeps a reply made only of markup and stays fast on unmatched markers', ()
   speakableText('_a '.repeat(5_000))
   assert.ok(performance.now() - started < 3_000)
 })
+
+test('removes emojis and keeps the words, numbers and symbols around them', () => {
+  assert.equal(speakableText('Tudo bem 😊. Gostei ❤️ muito ❤ ✨'), 'Tudo bem. Gostei muito')
+  assert.equal(speakableText('🎉🎉 Pronto 👍🏽 e 👨‍👩‍👧 juntos 🇧🇷'), 'Pronto e juntos')
+  assert.equal(speakableText('1️⃣ abrir → salvar © 2026, 3 + 4'), '1 abrir → salvar © 2026, 3 + 4')
+  assert.equal(speakableText('👍'), '👍')
+})
