@@ -315,3 +315,14 @@ test('an interruption aborts immediately and waits for synthesis to discard its 
   assert.deepEqual(await first, { ok: false, code: 'cancelled' })
   assert.deepEqual(await voice.speak('Nova leitura'), { ok: true, audio })
 })
+
+test('sends the reply to the engine without its markup', async () => {
+  const sent: string[] = []
+  const engine = engineFixture(async ({ text }) => {
+    sent.push(text)
+    return { audio, engine: 'kokoro' }
+  }, async () => {})
+  const voice = createStageVoice(engine, async () => config)
+  assert.deepEqual(await voice.speak('**Claro!** Veja `x` no [guia](https://exemplo.test).'), { ok: true, audio })
+  assert.deepEqual(sent, ['Claro! Veja x no guia.'])
+})
