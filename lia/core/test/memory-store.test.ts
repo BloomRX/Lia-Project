@@ -620,3 +620,40 @@ test('uses an explicitly chosen stored note only while its revision, scope and o
   await store.mutate({ action: 'remove', id: note.id }, context)
   assert.deepEqual(await reopened.recallSelected(note.id, note.updatedAt, context), missing)
 })
+
+test('notes left behind by deleted conversations and projects can be listed and removed one at a time', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'lia-memory-orphans-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = createLiaMemoryStore({ filePath: join(directory, 'lia-memory.json') })
+  const projectId = randomUUID()
+  const gone = { conversationId: randomUUID(), projectId }
+  const kept = { conversationId: randomUUID() }
+  assert.equal((await store.mutate({ action: 'save', text: 'Global' })).ok, true)
+  assert.equal((await store.mutate({ action: 'save', text: 'Só da conversa' }, gone, { kind: 'conversation', ...gone })).ok, true)
+  assert.equal((await store.mutate({ action: 'save', text: 'Do projeto' }, gone, { kind: 'project', projectId })).ok, true)
+
+  // Outra conversa do mesmo projeto ainda alcança a nota do projeto.
+  const sibling = { conversationId: randomUUID(), projectId }
+  const partly = await store.unreachable([kept, sibling])
+  assert.deepEqual(partly.ok && partly.value.entries.map(entry => entry.text), ['Só da conversa'])
+
+  const all = await store.unreachable([kept])
+  assert.ok(all.ok)
+  assert.deepEqual(all.value.entries.map(entry => entry.text).sort(), ['Do projeto', 'Só da conversa'])
+  const nothing = await store.unreachable([])
+  assert.deepEqual(nothing.ok && nothing.value.entries, [])
+
+  const [first] = all.value.entries
+  assert.ok(first)
+  assert.deepEqual(await store.removeUnreachable(first.id, '2000-01-01T00:00:00.000Z', [kept]), { ok: false, code: 'missing' })
+  assert.deepEqual(await store.removeUnreachable(first.id, first.updatedAt, []), { ok: false, code: 'missing' })
+  const reachable = await store.get()
+  const global = reachable.ok ? reachable.value.entries.find(entry => entry.text === 'Global') : undefined
+  assert.ok(global)
+  assert.deepEqual(await store.removeUnreachable(global.id, global.updatedAt, [kept]), { ok: false, code: 'missing' })
+
+  const removed = await store.removeUnreachable(first.id, first.updatedAt, [kept])
+  assert.equal(removed.ok && removed.value.entries.length, 1)
+  const stored = await store.get()
+  assert.equal(stored.ok && stored.value.entries.length, 2)
+})

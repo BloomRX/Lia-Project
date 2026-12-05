@@ -208,6 +208,25 @@ test('points project resumption at the active or last opened conversation across
   assert.equal((await reopened.projectConversations()).find(item => item.projectId === firstContext.projectId)?.conversationId, newer.activeId)
 })
 
+test('lists the context of every remaining conversation and refuses an unreadable history', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-contexts-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'history.json')
+  const history = createStageHistory(file)
+  const plain = await history.memoryContext()
+  const project = await history.changeConversation('create-project', 'Casa')
+  assert.ok(project)
+  const owned = await history.memoryContext()
+  assert.deepEqual(await history.memoryContexts(), [
+    { conversationId: plain.conversationId, projectId: undefined },
+    { conversationId: owned.conversationId, projectId: owned.projectId },
+  ])
+  await history.changeConversation('delete')
+  assert.deepEqual(await history.memoryContexts(), [{ conversationId: plain.conversationId, projectId: undefined }])
+  await writeFile(file, '{')
+  await assert.rejects(history.memoryContexts())
+})
+
 test('keeps a long reply whole on screen while model context and older readers get its start', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'lia-stage-history-long-'))
   t.after(() => rm(root, { recursive: true, force: true }))

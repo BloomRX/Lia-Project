@@ -268,6 +268,14 @@ try {
   await openHistory(page)
   await page.getByLabel('Conversa ativa', { exact: true }).selectOption(second)
   const deleteButton = page.getByRole('button', { name: 'Excluir conversa', exact: true })
+  // Uma nota presa à conversa excluída continua visível e removível.
+  const memorySummary = page.getByText('Memória', { exact: true })
+  await memorySummary.click()
+  await page.getByLabel('Nova nota', { exact: true }).fill('Nota sintética da conversa excluída.')
+  await page.locator('#memory-scope').selectOption('conversation')
+  await page.getByRole('button', { name: 'Salvar nota', exact: true }).click()
+  await page.getByText('Nota salva.', { exact: true }).waitFor()
+  assert.equal(await page.locator('#memory-orphans').isHidden(), true)
   page.once('dialog', dialog => dialog.dismiss())
   await deleteButton.click()
   assert.equal(await page.getByLabel('Conversa ativa', { exact: true }).inputValue(), second)
@@ -275,6 +283,33 @@ try {
   await deleteButton.click()
   await page.getByText('Você: Terceira', { exact: true }).waitFor()
   assert.equal(await page.getByLabel('Conversa ativa', { exact: true }).locator('option').count(), 1)
+  await page.getByText('Notas sem conversa · 1', { exact: true }).click()
+  const orphan = page.locator('#memory-orphan-entries li')
+  await orphan.getByText('Nota sintética da conversa excluída.', { exact: true }).waitFor()
+  assert.equal(await page.locator('#memory-entries li').count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Apagar notas', exact: true }).isDisabled(), false)
+  await page.screenshot({ path: join(root, 'memory-orphans.png'), fullPage: true })
+  const answerOrphan = response => app.evaluate(({ dialog }, choice) => {
+    dialog.showMessageBox = async (owner, options) => {
+      if (!owner || options.defaultId !== 0 || options.cancelId !== 0 || options.buttons[1] !== 'Remover'
+        || options.detail !== 'Nota sintética da conversa excluída.')
+        throw new Error('Unexpected orphan note confirmation contract')
+      return { response: choice }
+    }
+  }, response)
+  const removeOrphan = orphan.getByRole('button', { name: 'Remover — Nota sintética da conversa excluída.', exact: true })
+  await answerOrphan(0)
+  await removeOrphan.click()
+  await page.waitForFunction(() => !document.querySelector('#memory-controls').disabled)
+  assert.equal(await orphan.count(), 1)
+  assert.equal(await removeOrphan.evaluate(button => button === document.activeElement), true)
+  await answerOrphan(1)
+  await removeOrphan.click()
+  await page.getByText('Nota removida.', { exact: true }).waitFor()
+  assert.equal(await page.locator('#memory-orphans').isHidden(), true)
+  await page.waitForFunction(() => document.activeElement?.id === 'memory-note')
+  assert.equal(await page.getByRole('button', { name: 'Apagar notas', exact: true }).isDisabled(), true)
+  await memorySummary.click()
   const openPersona = target => target.getByText('Personalidade', { exact: true }).click()
   await openPersona(page)
   const [personaChooser] = await Promise.all([

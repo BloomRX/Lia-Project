@@ -6,7 +6,7 @@ import type { LiaIntensityContextId, LiaPersonalityAttributes } from '../../../c
 
 import { contextBridge, ipcRenderer } from 'electron'
 
-import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
+import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMemoryOrphans, stageMemoryRemoveOrphan, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
 import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stagePendingProjects, stagePendingProjectsRequested, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestPlan, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
@@ -98,6 +98,8 @@ contextBridge.exposeInMainWorld('liaStageMemory', {
   markdown: (action: 'status' | 'search' | 'connect' | 'disconnect' | 'review' | 'dismiss', query?: string, expectedConversation?: string) =>
     ipcRenderer.invoke(stageMarkdown, action, query, expectedConversation),
   exportNotes: () => ipcRenderer.invoke(stageMemoryExport),
+  orphans: () => ipcRenderer.invoke(stageMemoryOrphans),
+  removeOrphan: (id: string, updatedAt: string) => ipcRenderer.invoke(stageMemoryRemoveOrphan, id, updatedAt),
   mutate: (request: LiaMemoryMutation, scope: string | undefined, conversationId: string) =>
     ipcRenderer.invoke(stageMemoryMutate, request, scope, conversationId),
 })

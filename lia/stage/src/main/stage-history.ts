@@ -221,6 +221,10 @@ export function createStageHistory(path: string) {
       const state = await read()
       return { conversationId: state.activeId, projectId: current(state).project?.id }
     },
+    async memoryContexts() {
+      const state = await read()
+      return state.conversations.map(({ id, project }) => ({ conversationId: id, projectId: project?.id }))
+    },
     async projectConversations() {
       const state = await read()
       const targets = new Map<string, { name: string, conversationId: string, current: boolean, openedAt: number }>()
