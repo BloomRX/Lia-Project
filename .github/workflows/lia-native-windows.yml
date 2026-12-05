@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# Um head mais novo da mesma PR torna o run anterior inútil. Push na main não é cancelado.
+concurrency:
+  group: lia-native-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   private-write:
     runs-on: windows-latest

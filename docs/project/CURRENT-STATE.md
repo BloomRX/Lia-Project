@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **CI/CD local-first (candidato).** `AGENTS.md`, Alethe e `lia-agent-orchestration` passam a apontar para a [política do Lia Agent Hub](https://github.com/BloomRX/Lia-AgentHub/blob/5cc4064e136f4437170054f71d840dd9996958c1/docs/operations/LOCAL-FIRST-CI-CD.md) (revisão `5cc4064`, PR #11 em revisão). O workflow nativo cancela o run anterior da mesma PR; jobs e checks não mudaram. Repositório público: continua nos runners padrão do GitHub; nenhum runner próprio.
+
 - **O avatar pode voltar sozinho.** A cada reinício eram dois passos para ter a Presença de volta (abrir a seção Avatar e clicar em mostrar). Há agora a opção “Mostrar o avatar lembrado ao abrir a conversa”, desligada por padrão, guardada neste perfil e desmarcada ao esquecer o avatar. A prévia só é montada se a seção for aberta; uma falha não afeta o chat. Verificado com o gate nativo de presença no Electron deste computador, ligando, reiniciando, desligando e reiniciando.
 
 - **A conversa pode sair do aplicativo.** Havia limpar e importar, sem exportar. Histórico da conversa agora tem “Exportar conversa”: o processo principal abre o diálogo e grava um arquivo de texto novo com as mensagens guardadas da conversa ativa (até 24 trocas), sem conexão, rascunho ou identificadores. O arquivo não é protegido, e a tela diz isso; um arquivo existente não é sobrescrito. Verificado com teste do Stage e com o gate nativo de histórico no Electron deste computador.

@@ -276,6 +276,10 @@ For plan examples, result semantics, selective dirty-state seeding, and cleanup,
 
 Antes do relatório final no ecossistema Lia, aplique [Retenção de trabalho e evidências](../../../docs/project/AGENT-ORCHESTRATION.md#retenção-de-trabalho-e-evidências). Valide a publicação dos commits e a evidência mínima antes de retirar worktrees. Centralize exclusões com o responsável principal e encerre processos temporários próprios. Limite contexto, CPU, RAM, GPU e operações de disco ao que o gate exige.
 
+## CI/CD local-first na Lia
+
+Cada onda segue a [política do Lia Agent Hub](https://github.com/BloomRX/Lia-AgentHub/blob/5cc4064e136f4437170054f71d840dd9996958c1/docs/operations/LOCAL-FIRST-CI-CD.md) (revisão `5cc4064`, PR #11 em revisão): no máximo uma validação pesada por máquina, sem repetir gate já comprovado para o mesmo SHA, e sem disparar workflow remoto por worker.
+
 ## Worker contract
 
 Each brief must state the task goal, definition of done, owned paths, relevant repository rules, checks,
