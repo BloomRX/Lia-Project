@@ -2,6 +2,8 @@
 
 A avaliação humana reprovou a aparência de `e0c0fa82`. As evidências funcionais desse SHA continuam no Stitch Design Hub. A correção permanece na branch `codex/desktop-preview-integrada`.
 
+A rodada seguinte refinou cinco superfícies com base nas capturas do proprietário. [Matriz, correções e gates de `bf73ef77`](DESKTOP-REFINAMENTO-PREMIUM.md)
+
 ## Referências consultadas
 
 | Superfície | Concept e referência Stitch |
@@ -23,6 +25,6 @@ Foram lidos os PNGs originais e os quatro HTMLs exatos. O Stitch não forneceu P
 
 ## Validação em Windows
 
-O roteiro `node lia/desktop/scripts/check-native-launcher-fidelity.mjs <diretório-novo>` registra a fonte, as oito capturas reais em WIDE 1320×860 e COMPACT 880×660, e seus hashes. Ele configura IA sem credencial em HTTP sintético restrito ao loopback, verifica o título e as dimensões e mascara apenas o rodapé de logs de Diagnósticos na evidência. Para primeiro uso, configuração, conversa pelo Stage e retomada, utilize `check-native-integrated-preview.mjs`.
+O roteiro `node lia/desktop/scripts/check-native-launcher-fidelity.mjs <diretório-novo>` registra a fonte, 16 capturas reais em WIDE 1320×860 e COMPACT 880×660, e seus hashes. Ele configura IA sem credencial em HTTP sintético restrito ao loopback, verifica o título e as dimensões e mascara apenas o rodapé de logs de Diagnósticos na evidência. Para primeiro uso, configuração, conversa pelo Stage e retomada, utilize `check-native-integrated-preview.mjs`.
 
 Abra `lia/Start-LiaIntegratedPreview.bat` com o build da branch candidata para avaliar no perfil dedicado. Aceite visual, microfone físico e saída audível seguem pendentes.

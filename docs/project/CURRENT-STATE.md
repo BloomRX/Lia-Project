@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Prévia visual do Launcher em revisão.** `codex/desktop-preview-integrada` usa `bf73ef77` para Home, IA & Recursos, Voz, Diagnósticos e Configuração. Electron 43.4.1 Windows confirmou WIDE, COMPACT, escala forçada de 125% e 150% e conversa com retomada de histórico usando serviço local sintético. A próxima etapa é o aceite visual do proprietário na prévia de perfil isolado. [Matriz e evidências](../design/DESKTOP-REFINAMENTO-PREMIUM.md)
+
 12
 - **Voz local diz quando falta um componente no computador.** Sem um interpretador compatível, o cartão da voz dizia só "Tente novamente", que não adiantava. Agora diz que falta um componente, que a Lia ainda não o instala e que a conversa por texto não depende da voz, em pt-BR e en-US, no botão e no preparo automático. O cartão continua sem jargão; o que falta (Python 3.10–3.13) aparece só em Diagnósticos. Passaram typecheck, lint, 356 testes de unidade do Launcher (2 ignorados) e 44 no navegador com respostas simuladas. Não conferido no Electron nem em um computador sem Python. Pendente de decisão: a Lia baixar esse componente sozinha no primeiro uso.
 
