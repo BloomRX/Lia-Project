@@ -9,7 +9,7 @@ test('removes markup and keeps every word', () => {
     '',
     '> Não que eu me **importe**.',
     '',
-    '- [x] abrir o __projeto__',
+    '- [x] abrir __o projeto__',
     '* ~~esperar~~ revisar',
     '1. salvar com `Ctrl + S`',
     '',
@@ -59,4 +59,31 @@ test('removes emojis and keeps the words, numbers and symbols around them', () =
   assert.equal(speakableText('🎉🎉 Pronto 👍🏽 e 👨‍👩‍👧 juntos 🇧🇷'), 'Pronto e juntos')
   assert.equal(speakableText('1️⃣ abrir → salvar © 2026, 3 + 4'), '1 abrir → salvar © 2026, 3 + 4')
   assert.equal(speakableText('👍'), '👍')
+})
+
+test('keeps text that only looks like markup', () => {
+  for (const text of [
+    'Em Python, 2**10 = 1024 e 3**2 = 9, e 4**2**3 também.',
+    'Use __init__.py e __name__ == "__main__".',
+    '|x| + |y| >= |x + y|',
+    '- 5 graus hoje',
+    '+ 3 pontos para você',
+    'A♠ e K♥ na mesa, ♀ e ♂, ☎ 1234 ★',
+    'O vetor a[0](x) e f[i](n).',
+  ])
+    assert.equal(speakableText(text), text)
+})
+
+test('handles tight emojis, double backticks, short table rules and long spacing', () => {
+  assert.equal(speakableText('Oi 😊tudo bem? Gostei 👍muito'), 'Oi tudo bem? Gostei muito')
+  assert.equal(speakableText('😊 Oi 👍\nTchau 😊 !'), 'Oi\nTchau !')
+  assert.equal(speakableText('Veja ``x`` e ``a`b`` aqui'), 'Veja x e a`b aqui')
+  assert.equal(speakableText('| a | b |\n| - | - |\n| 1 | 2 |\nfim'), 'a, b\n1, 2\nfim')
+  assert.equal(speakableText('um __trecho forte__ aqui'), 'um trecho forte aqui')
+  const started = performance.now()
+  speakableText(`a${' '.repeat(16_000)}b`)
+  speakableText('['.repeat(16_000))
+  speakableText('`a``b'.repeat(3_000))
+  speakableText('__a '.repeat(4_000))
+  assert.ok(performance.now() - started < 3_000)
 })
