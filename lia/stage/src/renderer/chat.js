@@ -528,7 +528,7 @@ async function changeConversation(action, id) {
   if (send.disabled || historyEnabled.disabled || speechHeldForRecording || !recordCancel.disabled || draftBusy || id === activeConversation)
     return
   const prompt = action === 'delete'
-    ? (hasDraft ? 'Excluir esta conversa, suas mensagens e o rascunho guardado?' : 'Excluir esta conversa e todas as suas mensagens?')
+    ? (hasDraft ? 'Excluir esta conversa, suas mensagens e o rascunho guardado? Notas que só valiam nela ficam em “Notas sem conversa”.' : 'Excluir esta conversa e todas as suas mensagens? Notas que só valiam nela ficam em “Notas sem conversa”.')
     : ((message.value && message.value !== savedDraftText) || attachment || unsavedMessages)
         ? 'Trocar de conversa? O rascunho e as mensagens não guardadas serão descartados.' : undefined
   if (prompt && !window.confirm(t(prompt)))
