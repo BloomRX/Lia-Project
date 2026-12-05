@@ -52,6 +52,35 @@ afterEach(() => {
 })
 
 describe('saved Launcher language in the real DOM', () => {
+  it('can retry a failed catalog read and leaves the saved connection intact on a failed provider switch', async () => {
+    const { api } = fixture()
+    const providers = [
+      { definitionId: 'one', label: 'Serviço de ensaio um', baseUrl: 'https://one.example.invalid/v1', availability: 'ready', description: '' },
+      { definitionId: 'two', label: 'Serviço de ensaio dois', baseUrl: 'https://two.example.invalid/v1', availability: 'ready', description: '' },
+    ]
+    const current = { definitionId: 'one', modelId: 'saved-model', baseUrl: providers[0]!.baseUrl, connectionId: 'connection-one', selected: true, revision: 1 }
+    const failedRead = Promise.withResolvers<never>()
+    Object.assign(api, {
+      aiProviders: vi.fn().mockRejectedValueOnce(new Error('PRIVATE_SENTINEL')).mockResolvedValue(providers),
+      aiConnectionGet: vi.fn().mockResolvedValueOnce(current).mockReturnValueOnce(failedRead.promise),
+    })
+    const screen = await render(App)
+    button(screen.container, 'IA & Recursos').click()
+    const retry = () => screen.container.querySelector<HTMLButtonElement>('.ai-workspace .lia-button')
+    await vi.waitFor(() => expect(retry()?.textContent).toContain('Recarregar serviços'))
+    expect(screen.container.textContent).not.toContain('PRIVATE_SENTINEL')
+    retry()!.click()
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Modelo salvo: saved-model'))
+    const other = () => [...screen.container.querySelectorAll<HTMLButtonElement>('.provider-card')].find(item => item.textContent?.includes('Serviço de ensaio dois'))
+    other()!.click()
+    await vi.waitFor(() => expect(other()?.disabled).toBe(true))
+    expect(screen.container.querySelector('form.ai-form')).toBeNull()
+    failedRead.reject(new Error('UNSAFE_PROVIDER_DETAILS'))
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Modelo salvo: saved-model'))
+    expect(screen.container.querySelector<HTMLInputElement>('#ai-address')?.value).toBe(providers[0]!.baseUrl)
+    expect(screen.container.textContent).not.toContain('UNSAFE_PROVIDER_DETAILS')
+  })
+
   it('keeps the newer readiness when an older Launcher status response arrives late', async () => {
     const { api, event } = fixture()
     const older = Promise.withResolvers<{ ai: { ready: boolean } }>()

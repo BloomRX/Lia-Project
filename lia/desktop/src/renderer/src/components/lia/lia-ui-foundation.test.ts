@@ -186,18 +186,15 @@ describe('8.0A-1 primitives stay pure (H)', () => {
     }
   })
 
-  it('migration stays phased: the Voice surface (8.0A-4) is ON the primitives; every other page stays un-migrated', () => {
-    // 8.0A-2 adopted LiaStatusChip in the shell, 8.0A-3 migrated Home and
-    // 8.0A-4 migrates the Voice page + card. Everything else stays raw
-    // until its own migration phase.
+  it('Voice, Config and Diagnostics use the shared Foundation controls', () => {
     const voiceCard = readSource('../VoiceEngineCard.vue')
     expect(voiceCard).toContain('LiaPanel')
     expect(voiceCard).toContain('LiaButton')
     expect(voiceCard).toContain('LiaStatusChip')
     for (const page of ['ConfigView.vue', 'DiagnosticsView.vue']) {
       const source = readSource(`../../views/${page}`)
-      expect(source, page).not.toContain('LiaPanel')
-      expect(source, page).not.toContain('LiaButton')
+      expect(source, page).toContain('<LiaPanel')
+      expect(source, page).toContain('<LiaButton')
       expect(source, page).not.toContain('LiaStatusChip')
     }
   })

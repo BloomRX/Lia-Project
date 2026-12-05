@@ -30,7 +30,10 @@ const emit = defineEmits<{ (e: 'refresh'): void }>()
 const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
       title: 'Voice',
-      intro: 'Choose how Lia speaks to you.',
+      intro: 'Choose how Lia speaks and how your voice is transcribed.',
+      synthesisHeading: 'How Lia speaks',
+      recognitionHeading: 'How Lia listens',
+      recognitionHint: 'Choose where to transcribe. Start recording and select the microphone in the conversation window.',
       stageSynthesis: 'Synthesis on the Stage',
       stageSynthesisChoice: 'local engine or configured HTTPS service',
       ownVoice: 'My own voice',
@@ -98,6 +101,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
         customSaveFailed: 'Could not save the voice. Check the WAV file name.',
         localOptionsFailed: 'Could not load the local voices.',
         transcriptionSaved: 'Speech recognition selected.',
+        transcriptionLoadFailed: 'Could not read this transcription connection. Choose the service again or check its address before saving.',
         transcriptionSaveFailed: 'Could not save speech recognition. Check the fields and end the conversation before trying again.',
         speechSaved: 'Compatible synthesis selected.',
         speechSaveFailed: 'Could not save synthesis. Check the fields and end the conversation before trying again.',
@@ -124,7 +128,10 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
     }
   : {
       title: 'Voz',
-      intro: 'Escolha como a Lia fala com você.',
+      intro: 'Escolha como a Lia fala e como sua voz é transcrita.',
+      synthesisHeading: 'Como a Lia fala',
+      recognitionHeading: 'Como a Lia ouve',
+      recognitionHint: 'Escolha onde transcrever. Inicie a gravação e selecione o microfone na janela da conversa.',
       stageSynthesis: 'Síntese no Stage',
       stageSynthesisChoice: 'motor local ou serviço HTTPS configurado',
       ownVoice: 'Minha própria voz',
@@ -192,6 +199,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
         customSaveFailed: 'Não foi possível salvar a voz. Confira o nome do arquivo WAV.',
         localOptionsFailed: 'Não foi possível carregar as vozes locais.',
         transcriptionSaved: 'Reconhecimento de fala selecionado.',
+        transcriptionLoadFailed: 'Não foi possível ler esta conexão de transcrição. Escolha o serviço novamente ou confira o endereço antes de salvar.',
         transcriptionSaveFailed: 'Não foi possível salvar o reconhecimento de fala. Confira os campos e encerre a conversa antes de tentar novamente.',
         speechSaved: 'Síntese compatível selecionada.',
         speechSaveFailed: 'Não foi possível salvar a síntese. Confira os campos e encerre a conversa antes de tentar novamente.',
@@ -376,6 +384,9 @@ async function changeTranscriptionMode() {
   transcription.value = { local, baseUrl: '', modelId: '', apiKey: '', hasKey: false }
   try {
     await loadTranscription(local)
+  }
+  catch {
+    transcriptionFeedback.value = { key: 'transcriptionLoadFailed' }
   }
   finally {
     transcriptionBusy.value = false
@@ -562,173 +573,185 @@ async function importVoice() {
       </p>
     </header>
 
-    <!--
-      Phase 7.9G finalize: the Voice Engine card IS the product's selected
-      voice-engine surface - independent from the ready/custom voice-kind
-      choice below. It appears ALWAYS, exactly once, before every
-      kind-specific section.
-    -->
-    <VoiceEngineCard v-if="props.api" :api="props.api" @changed="emit('refresh')" />
+    <div class="voice-workspace">
+      <section class="voice-stack" aria-labelledby="voice-synthesis-title">
+        <h3 id="voice-synthesis-title" class="voice-stack-title">{{ copy.synthesisHeading }}</h3>
+        <!--
+          Phase 7.9G finalize: the Voice Engine card IS the product's selected
+          voice-engine surface - independent from the ready/custom voice-kind
+          choice below. It appears ALWAYS, exactly once, before every
+          kind-specific section.
+        -->
+        <VoiceEngineCard v-if="props.api" :api="props.api" @changed="emit('refresh')" />
 
-    <div class="choices">
-      <label class="choice" :class="{ active: kind === 'ready' }" @click="kind = 'ready'">
-        <input v-model="kind" type="radio" value="ready">
-        <strong>{{ copy.stageSynthesis }}</strong>
-        <span class="dim">{{ copy.stageSynthesisChoice }}</span>
-      </label>
-      <label class="choice" :class="{ active: kind === 'custom' }" @click="kind = 'custom'">
-        <input v-model="kind" type="radio" value="custom">
-        <strong>{{ copy.ownVoice }}</strong>
-        <span class="dim">{{ copy.ownVoiceChoice }}</span>
-      </label>
-    </div>
-
-    <template v-if="kind === 'custom'">
-      <LiaPanel>
-        <h3>{{ copy.voiceSystem }}</h3>
-        <!-- Location preference: the actions are preserved exactly; the
-             normal surface names the choice in product words only. -->
-        <div class="location-row">
-          <span v-if="runtimeLocation?.customActive" class="badge">{{ copy.customLocation }}</span>
-          <span v-else class="dim">{{ copy.defaultLocation }}</span>
-          <span class="location-actions">
-            <LiaButton :disabled="busy" @click="changeLocation">
-              {{ copy.changeLocation }}
-            </LiaButton>
-            <LiaButton v-if="runtimeLocation?.customActive" :disabled="busy" @click="resetLocation">
-              {{ copy.useDefaultLocation }}
-            </LiaButton>
-          </span>
-        </div>
-        <p class="dim field-note">
-          {{ copy.locationNote }}
-        </p>
-      </LiaPanel>
-
-      <LiaPanel>
-        <h3>{{ copy.importedVoices }}</h3>
-        <p v-if="!profiles.length" class="dim">
-          {{ copy.noImportedVoices }}
-        </p>
-        <ul v-else class="profile-list">
-          <li v-for="p in profiles" :key="p.id" class="profile-row">
-            <span class="profile-name">{{ p.name }}</span>
-            <span class="dim profile-meta">({{ p.engine || copy.unknownEngine }}, {{ p.files?.length ?? 0 }} {{ copy.fileCount }})</span>
-            <LiaButton :disabled="busy" :aria-label="copy.removeVoiceLabel(p.name)" @click="removeVoice(p.id)">
-              {{ copy.removeVoice }}
-            </LiaButton>
-          </li>
-        </ul>
-        <div class="import-row">
-          <input v-model="importName" class="name" :placeholder="copy.newVoiceName" :disabled="!importAvailable">
-          <LiaButton variant="primary" :disabled="busy || !importAvailable" :aria-describedby="importAvailable ? undefined : 'voice-import-unavailable'" @click="importVoice">
-            {{ busy ? copy.wait : copy.importVoice }}
-          </LiaButton>
-        </div>
-        <p v-if="importAvailable" class="dim field-note">
-          {{ copy.importNote }}
-        </p>
-        <p v-else id="voice-import-unavailable" class="dim field-note">
-          {{ copy.importUnavailable }}
-        </p>
-      </LiaPanel>
-
-      <!-- The ONLY technical detail left on the page stays collapsed
-           behind its disclosure, exactly as before 8.0A-4. -->
-      <div class="advanced">
-        <button class="advanced-toggle" @click="advanced = !advanced">
-          {{ copy.advanced }} {{ advanced ? '▾' : '▸' }}
-        </button>
-        <p v-if="advanced" class="dim advanced-body">
-          {{ copy.canonicalLibrary }} <code>{{ status?.paths?.voicesRoot }}</code>
-        </p>
-      </div>
-    </template>
-
-    <LiaPanel v-else>
-      <h3>{{ copy.stageSynthesis }}</h3>
-      <p class="dim">
-        {{ copy.stageSynthesisHint }}
-      </p>
-      <div class="local-speech-field">
-        <label for="local-speech-voice">{{ copy.localVoice }}</label>
-        <select id="local-speech-voice" v-model="localSpeech.voiceId" :disabled="speechBusy || !localSpeech.voices.length">
-          <option v-for="voiceId in localSpeech.voices" :key="voiceId" :value="voiceId">
-            {{ voiceLabels[voiceId] ?? voiceId }}
-          </option>
-        </select>
-      </div>
-      <p v-if="localSpeech.active" class="dim">{{ copy.localSynthesisActive }}</p>
-      <div class="ready-actions">
-        <LiaButton variant="primary" :disabled="busy || speechBusy || !localSpeech.voices.includes(localSpeech.voiceId)" @click="useLocalSpeech()">
-          {{ copy.selectLocalEngine }}
-        </LiaButton>
-      </div>
-    </LiaPanel>
-
-    <p v-if="feedback" class="feedback" role="status">
-      {{ noticeText(feedback) }}
-    </p>
-    <details class="speech-settings">
-      <summary>{{ copy.compatibleSynthesis }}</summary>
-      <form @submit.prevent="saveSpeech">
-        <fieldset :disabled="speechBusy">
-          <label>{{ copy.apiAddress }} <input v-model.trim="speech.baseUrl" required type="url" maxlength="4096" :placeholder="copy.apiAddressExample"></label>
-          <label>{{ copy.model }} <input v-model.trim="speech.modelId" required maxlength="256"></label>
-          <label>{{ copy.voice }} <input v-model.trim="speech.voiceId" required maxlength="256"></label>
-          <label>{{ copy.apiKey }} <input v-model.trim="speech.apiKey" :required="!speech.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
-          <div class="speech-actions">
-            <button type="submit">{{ copy.saveAndUse }}</button>
-            <button type="button" @click="useLocalSpeech(true)">{{ copy.backToLocalEngine }}</button>
-          </div>
-        </fieldset>
-      </form>
-      <p class="feedback" role="status">{{ noticeText(speechFeedback) }}</p>
-    </details>
-    <details class="speech-settings">
-      <summary>{{ copy.customVoiceSection }}</summary>
-      <p class="dim">{{ copy.customVoiceHint(customSpeechServiceName) }}</p>
-      <form @submit.prevent="saveCustomSpeech">
-        <fieldset :disabled="speechBusy">
-          <label>{{ copy.wavName }} <input v-model.trim="customSpeech.voiceId" required list="custom-voice-catalog" maxlength="124" :placeholder="copy.wavExample"></label>
-          <datalist id="custom-voice-catalog">
-            <option v-for="name in customVoices" :key="name" :value="name"></option>
-          </datalist>
-          <div class="speech-actions">
-            <button type="button" @click="checkCustomSpeech">{{ copy.listVoices }}</button>
-            <button type="submit">{{ copy.useCustomVoice }}</button>
-          </div>
-        </fieldset>
-      </form>
-      <div class="speech-actions">
-        <button v-if="previewState" type="button" @click="cancelPreview(); customFeedback = { key: 'previewStopped' }">
-          {{ copy.stopPreview }}
-        </button>
-        <button v-else type="button" :disabled="speechBusy || !customSpeech.voiceId" @click="playCustomPreview">{{ copy.playPreview }}</button>
-      </div>
-      <audio id="custom-preview-audio" ref="previewAudio" hidden @ended="clearPreview(); customFeedback = { key: 'previewFinished' }"></audio>
-      <p v-if="customSpeech.active" class="dim">{{ copy.customVoiceActive }}</p>
-      <p class="feedback" role="status">{{ noticeText(customFeedback) }}</p>
-    </details>
-    <details class="speech-settings">
-      <summary>{{ copy.compatibleTranscription }}</summary>
-      <form @submit.prevent="saveTranscription">
-        <fieldset :disabled="transcriptionBusy">
-          <label>
-            {{ copy.transcribeWhere }}
-            <select v-model="transcription.local" @change="changeTranscriptionMode">
-              <option :value="false">{{ copy.remoteService }}</option>
-              <option :value="true">{{ copy.localServer }}</option>
-            </select>
+        <div class="choices">
+          <label class="choice" :class="{ active: kind === 'ready' }" @click="kind = 'ready'">
+            <input v-model="kind" type="radio" value="ready">
+            <strong>{{ copy.stageSynthesis }}</strong>
+            <span class="dim">{{ copy.stageSynthesisChoice }}</span>
           </label>
-          <label>{{ copy.transcriptionAddress }} <input v-model.trim="transcription.baseUrl" required type="url" maxlength="4096" :placeholder="transcription.local ? 'http://127.0.0.1:8080/v1' : copy.apiAddressExample"></label>
-          <label>{{ copy.transcriptionModel }} <input v-model.trim="transcription.modelId" required maxlength="256"></label>
-          <label v-if="!transcription.local">{{ copy.transcriptionKey }} <input v-model.trim="transcription.apiKey" :required="!transcription.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
-          <button type="submit">{{ copy.saveTranscription }}</button>
-        </fieldset>
-      </form>
-      <p class="feedback" role="status">{{ noticeText(transcriptionFeedback) }}</p>
-    </details>
+          <label class="choice" :class="{ active: kind === 'custom' }" @click="kind = 'custom'">
+            <input v-model="kind" type="radio" value="custom">
+            <strong>{{ copy.ownVoice }}</strong>
+            <span class="dim">{{ copy.ownVoiceChoice }}</span>
+          </label>
+        </div>
+
+        <template v-if="kind === 'custom'">
+          <LiaPanel>
+            <h3>{{ copy.voiceSystem }}</h3>
+            <!-- Location preference: the actions are preserved exactly; the
+                 normal surface names the choice in product words only. -->
+            <div class="location-row">
+              <span v-if="runtimeLocation?.customActive" class="badge">{{ copy.customLocation }}</span>
+              <span v-else class="dim">{{ copy.defaultLocation }}</span>
+              <span class="location-actions">
+                <LiaButton :disabled="busy" @click="changeLocation">
+                  {{ copy.changeLocation }}
+                </LiaButton>
+                <LiaButton v-if="runtimeLocation?.customActive" :disabled="busy" @click="resetLocation">
+                  {{ copy.useDefaultLocation }}
+                </LiaButton>
+              </span>
+            </div>
+            <p class="dim field-note">
+              {{ copy.locationNote }}
+            </p>
+          </LiaPanel>
+
+          <LiaPanel>
+            <h3>{{ copy.importedVoices }}</h3>
+            <p v-if="!profiles.length" class="dim">
+              {{ copy.noImportedVoices }}
+            </p>
+            <ul v-else class="profile-list">
+              <li v-for="p in profiles" :key="p.id" class="profile-row">
+                <span class="profile-name">{{ p.name }}</span>
+                <span class="dim profile-meta">({{ p.engine || copy.unknownEngine }}, {{ p.files?.length ?? 0 }} {{ copy.fileCount }})</span>
+                <LiaButton :disabled="busy" :aria-label="copy.removeVoiceLabel(p.name)" @click="removeVoice(p.id)">
+                  {{ copy.removeVoice }}
+                </LiaButton>
+              </li>
+            </ul>
+            <div class="import-row">
+              <input v-model="importName" class="name" :placeholder="copy.newVoiceName" :disabled="!importAvailable">
+              <LiaButton variant="primary" :disabled="busy || !importAvailable" :aria-describedby="importAvailable ? undefined : 'voice-import-unavailable'" @click="importVoice">
+                {{ busy ? copy.wait : copy.importVoice }}
+              </LiaButton>
+            </div>
+            <p v-if="importAvailable" class="dim field-note">
+              {{ copy.importNote }}
+            </p>
+            <p v-else id="voice-import-unavailable" class="dim field-note">
+              {{ copy.importUnavailable }}
+            </p>
+          </LiaPanel>
+
+          <!-- The ONLY technical detail left on the page stays collapsed
+               behind its disclosure, exactly as before 8.0A-4. -->
+          <div class="advanced">
+            <button class="advanced-toggle" @click="advanced = !advanced">
+              {{ copy.advanced }} {{ advanced ? '▾' : '▸' }}
+            </button>
+            <p v-if="advanced" class="dim advanced-body">
+              {{ copy.canonicalLibrary }} <code>{{ status?.paths?.voicesRoot }}</code>
+            </p>
+          </div>
+        </template>
+
+        <LiaPanel v-else>
+          <h3>{{ copy.stageSynthesis }}</h3>
+          <p class="dim">
+            {{ copy.stageSynthesisHint }}
+          </p>
+          <div class="local-speech-field">
+            <label for="local-speech-voice">{{ copy.localVoice }}</label>
+            <select id="local-speech-voice" v-model="localSpeech.voiceId" :disabled="speechBusy || !localSpeech.voices.length">
+              <option v-for="voiceId in localSpeech.voices" :key="voiceId" :value="voiceId">
+                {{ voiceLabels[voiceId] ?? voiceId }}
+              </option>
+            </select>
+          </div>
+          <p v-if="localSpeech.active" class="dim">{{ copy.localSynthesisActive }}</p>
+          <div class="ready-actions">
+            <LiaButton variant="primary" :disabled="busy || speechBusy || !localSpeech.voices.includes(localSpeech.voiceId)" @click="useLocalSpeech()">
+              {{ copy.selectLocalEngine }}
+            </LiaButton>
+          </div>
+        </LiaPanel>
+
+        <p v-if="feedback" class="feedback" role="status">
+          {{ noticeText(feedback) }}
+        </p>
+        <details class="speech-settings">
+          <summary>{{ copy.compatibleSynthesis }}</summary>
+          <form @submit.prevent="saveSpeech">
+            <fieldset :disabled="speechBusy">
+              <label>{{ copy.apiAddress }} <input v-model.trim="speech.baseUrl" required type="url" maxlength="4096" :placeholder="copy.apiAddressExample"></label>
+              <label>{{ copy.model }} <input v-model.trim="speech.modelId" required maxlength="256"></label>
+              <label>{{ copy.voice }} <input v-model.trim="speech.voiceId" required maxlength="256"></label>
+              <label>{{ copy.apiKey }} <input v-model.trim="speech.apiKey" :required="!speech.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
+              <div class="speech-actions">
+                <button type="submit">{{ copy.saveAndUse }}</button>
+                <button type="button" @click="useLocalSpeech(true)">{{ copy.backToLocalEngine }}</button>
+              </div>
+            </fieldset>
+          </form>
+          <p class="feedback" role="status">{{ noticeText(speechFeedback) }}</p>
+        </details>
+        <details class="speech-settings">
+          <summary>{{ copy.customVoiceSection }}</summary>
+          <p class="dim">{{ copy.customVoiceHint(customSpeechServiceName) }}</p>
+          <form @submit.prevent="saveCustomSpeech">
+            <fieldset :disabled="speechBusy">
+              <label>{{ copy.wavName }} <input v-model.trim="customSpeech.voiceId" required list="custom-voice-catalog" maxlength="124" :placeholder="copy.wavExample"></label>
+              <datalist id="custom-voice-catalog">
+                <option v-for="name in customVoices" :key="name" :value="name"></option>
+              </datalist>
+              <div class="speech-actions">
+                <button type="button" @click="checkCustomSpeech">{{ copy.listVoices }}</button>
+                <button type="submit">{{ copy.useCustomVoice }}</button>
+              </div>
+            </fieldset>
+          </form>
+          <div class="speech-actions">
+            <button v-if="previewState" type="button" @click="cancelPreview(); customFeedback = { key: 'previewStopped' }">
+              {{ copy.stopPreview }}
+            </button>
+            <button v-else type="button" :disabled="speechBusy || !customSpeech.voiceId" @click="playCustomPreview">{{ copy.playPreview }}</button>
+          </div>
+          <audio id="custom-preview-audio" ref="previewAudio" hidden @ended="clearPreview(); customFeedback = { key: 'previewFinished' }"></audio>
+          <p v-if="customSpeech.active" class="dim">{{ copy.customVoiceActive }}</p>
+          <p class="feedback" role="status">{{ noticeText(customFeedback) }}</p>
+        </details>
+      </section>
+
+      <section aria-labelledby="voice-recognition-title">
+        <LiaPanel class="recognition-panel">
+          <h3 id="voice-recognition-title">{{ copy.recognitionHeading }}</h3>
+          <p class="dim">{{ copy.recognitionHint }}</p>
+            <details class="speech-settings">
+              <summary>{{ copy.compatibleTranscription }}</summary>
+              <form @submit.prevent="saveTranscription">
+                <fieldset :disabled="transcriptionBusy">
+                  <label>
+                    {{ copy.transcribeWhere }}
+                    <select v-model="transcription.local" @change="changeTranscriptionMode">
+                      <option :value="false">{{ copy.remoteService }}</option>
+                      <option :value="true">{{ copy.localServer }}</option>
+                    </select>
+                  </label>
+                  <label>{{ copy.transcriptionAddress }} <input v-model.trim="transcription.baseUrl" required type="url" maxlength="4096" :placeholder="transcription.local ? 'http://127.0.0.1:8080/v1' : copy.apiAddressExample"></label>
+                  <label>{{ copy.transcriptionModel }} <input v-model.trim="transcription.modelId" required maxlength="256"></label>
+                  <label v-if="!transcription.local">{{ copy.transcriptionKey }} <input v-model.trim="transcription.apiKey" :required="!transcription.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
+                  <button type="submit">{{ copy.saveTranscription }}</button>
+                </fieldset>
+              </form>
+              <p class="feedback" role="status">{{ noticeText(transcriptionFeedback) }}</p>
+            </details>
+        </LiaPanel>
+      </section>
+    </div>
   </section>
 </template>
 
@@ -739,7 +762,8 @@ async function importVoice() {
   display: flex;
   flex-direction: column;
   gap: var(--lia-space-6);
-  max-width: 880px;
+  max-width: 1120px;
+  container-type: inline-size;
 }
 
 .voice-header h2 { margin: 0; }
@@ -749,13 +773,28 @@ async function importVoice() {
 }
 
 h3 { margin: 0 0 var(--lia-space-3); }
+
+.voice-workspace, .voice-stack {
+  display: grid;
+  gap: var(--lia-space-4);
+  min-width: 0;
+}
+
+.voice-stack-title { margin: 0; }
+
+@container (min-width: 800px) {
+  .voice-workspace {
+    grid-template-columns: minmax(0, 1.3fr) minmax(280px, 1fr);
+    align-items: start;
+  }
+}
 .dim { color: var(--lia-text-secondary); font-size: var(--lia-text-sm); }
 
 /* Kind choice: selectable cards on tokens (no hardcoded palette usage). */
 .choices {
   display: grid;
   gap: var(--lia-space-4);
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
 }
 .choice {
   align-items: flex-start;

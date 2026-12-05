@@ -33,7 +33,7 @@ describe('AI Settings renderer (PROMPT-39)', () => {
     expect(view).toContain(':disabled="provider.availability !== \'ready\' || !!busy"')
     expect(view).toContain('provider.unavailableReason')
     // The form only renders for a manageable provider.
-    expect(view).toContain('v-if="activeProvider && manageable"')
+    expect(view).toContain('v-else-if="activeProvider && manageable"')
   })
 
   it('c: every Main call carries the provider definition id - never an implicit provider', () => {

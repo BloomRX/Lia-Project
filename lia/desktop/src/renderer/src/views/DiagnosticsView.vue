@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
+import LiaButton from '../components/lia/LiaButton.vue'
+import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
 /**
@@ -10,6 +12,7 @@ import { pickVoiceEngineLocale } from '../voice-engine-strings'
  * surface; paths and logs one click deeper.
  */
 const props = defineProps<{ api: any, status: any, language?: string }>()
+const emit = defineEmits<{ refresh: [] }>()
 const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
       title: 'Diagnostics', summary: 'Summary', unknown: 'unknown', yes: 'yes', no: 'no',
@@ -18,7 +21,12 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       timings: 'Startup evidence', noTimings: 'no marks recorded yet', bridge: 'Stage contract (read only)',
       paths: 'Canonical paths', userData: 'User data', voiceLibrary: 'Voice library',
       loading: 'Loading…', retry: 'Try again',
+      refresh: 'Refresh readings', refreshPending: 'Refreshing readings…',
+      voiceFailed: 'Could not check the local voice requirements.',
+      bridgeDetails: 'Show contract details', noBridge: 'No contract details available.',
       timingsFailed: 'Could not read the startup marks.', bridgeFailed: 'Could not read the Stage contract.',
+      phases: { error: 'error', notInstalled: 'not installed', ready: 'ready', running: 'running', starting: 'starting', stopped: 'stopped', stopping: 'stopping' },
+      configStates: { invalid: 'invalid', missing: 'not created', ok: 'available', 'read-error': 'could not read' },
     }
   : {
       title: 'Diagnósticos', summary: 'Resumo', unknown: 'desconhecido', yes: 'sim', no: 'não',
@@ -27,15 +35,22 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       timings: 'Evidência de inicialização', noTimings: 'nenhuma marca registrada ainda', bridge: 'Contrato com o stage (somente leitura)',
       paths: 'Caminhos canônicos', userData: 'Dados do usuário', voiceLibrary: 'Biblioteca de vozes',
       loading: 'Carregando…', retry: 'Tentar de novo',
+      refresh: 'Atualizar leituras', refreshPending: 'Atualizando leituras…',
+      voiceFailed: 'Não foi possível conferir os requisitos da voz local.',
+      bridgeDetails: 'Mostrar detalhes do contrato', noBridge: 'Nenhum detalhe do contrato disponível.',
       timingsFailed: 'Não foi possível ler as marcas de inicialização.', bridgeFailed: 'Não foi possível ler o contrato com o stage.',
+      phases: { error: 'erro', notInstalled: 'não instalado', ready: 'pronto', running: 'em execução', starting: 'iniciando', stopped: 'parado', stopping: 'encerrando' },
+      configStates: { invalid: 'inválido', missing: 'ainda não criado', ok: 'disponível', 'read-error': 'não foi possível ler' },
     })
 
 type LoadState = 'failed' | 'loading' | 'ready'
 const voiceMissing = ref<string>()
+const voiceState = ref<LoadState>('loading')
 const timings = ref<{ ms: number, name: string }[]>([])
 const timingsState = ref<LoadState>('loading')
 const bridge = ref<any>(undefined)
 const bridgeState = ref<LoadState>('loading')
+const reading = computed(() => [voiceState.value, timingsState.value, bridgeState.value].includes('loading'))
 
 // Each reading fails on its own: this page is where someone looks when
 // something is already wrong, so a failure must not read as an empty result.
@@ -53,117 +68,159 @@ const loadTimings = () => load(timingsState, async () => { timings.value = await
 const loadBridge = () => load(bridgeState, async () => { bridge.value = await props.api?.bridge?.() })
 
 // The voice card speaks in product words; the component is named here.
-async function loadVoiceMissing(): Promise<void> {
-  try {
-    voiceMissing.value = (await props.api?.voiceEngineState?.())?.missingRequirement
-  }
-  catch {
-    voiceMissing.value = copy.value.unknown
-  }
-}
+const loadVoiceMissing = () => load(voiceState, async () => {
+  voiceMissing.value = (await props.api?.voiceEngineState?.())?.missingRequirement
+})
 
-onMounted(() => {
+function loadReadings() {
   void loadVoiceMissing()
   void loadTimings()
   void loadBridge()
-})
-
-function row(label: string, value: unknown): { label: string, value: string } {
-  return { label, value: String(value ?? '—') }
 }
+
+onMounted(loadReadings)
+
+function refreshReadings() {
+  if (reading.value)
+    return
+  emit('refresh')
+  loadReadings()
+}
+
+function availability(value: unknown): string {
+  return value === true ? copy.value.yes : value === false ? copy.value.no : copy.value.unknown
+}
+
+function stateLabel(labels: Record<string, string>, state: unknown): string {
+  return typeof state === 'string' && Object.hasOwn(labels, state) ? labels[state]! : copy.value.unknown
+}
+
+const rows = computed(() => [
+  { label: copy.value.voiceInstalled, value: availability(props.status?.voice?.installed) },
+  { label: copy.value.voiceState, value: stateLabel(copy.value.phases, props.status?.voice?.phase) },
+  ...(voiceState.value === 'ready' && voiceMissing.value ? [{ label: copy.value.voiceMissing, value: voiceMissing.value }] : []),
+  { label: copy.value.stageAvailable, value: availability(props.status?.stage?.available) },
+  { label: copy.value.stageState, value: stateLabel(copy.value.phases, props.status?.stage?.state?.phase) },
+  { label: copy.value.voices, value: typeof props.status?.voices?.count === 'number' ? props.status.voices.count : copy.value.unknown },
+  { label: copy.value.config, value: stateLabel(copy.value.configStates, props.status?.config?.status) },
+])
 </script>
 
 <template>
-  <section class="diag">
-    <h2>{{ copy.title }}</h2>
+  <section class="diag" aria-labelledby="diagnostics-title">
+    <header class="diag-header">
+      <h2 id="diagnostics-title">
+        {{ copy.title }}
+      </h2>
+      <LiaButton type="button" :disabled="reading" @click="refreshReadings">
+        {{ reading ? copy.refreshPending : copy.refresh }}
+      </LiaButton>
+    </header>
 
-    <div class="card">
-      <h3>{{ copy.summary }}</h3>
+    <LiaPanel aria-labelledby="diagnostics-summary-title">
+      <h3 id="diagnostics-summary-title">
+        {{ copy.summary }}
+      </h3>
       <table>
         <tbody>
-          <tr
-            v-for="r in [
-              row(copy.voiceInstalled, status?.voice?.installed === undefined ? copy.unknown : (status.voice.installed ? copy.yes : copy.no)),
-              row(copy.voiceState, status?.voice?.phase),
-              ...(voiceMissing ? [row(copy.voiceMissing, voiceMissing)] : []),
-              row(copy.stageAvailable, status?.stage?.available ? copy.yes : copy.no),
-              row(copy.stageState, status?.stage?.state?.phase),
-              row(copy.voices, status?.voices?.count),
-              row(copy.config, status?.config?.status),
-            ]" :key="r.label"
-          >
-            <td class="dim">
+          <tr v-for="r in rows" :key="r.label">
+            <th scope="row" class="dim">
               {{ r.label }}
-            </td>
+            </th>
             <td>{{ r.value }}</td>
           </tr>
         </tbody>
       </table>
-    </div>
-
-    <div class="card">
-      <h3>{{ copy.timings }}</h3>
-      <p v-if="timingsState === 'loading'" class="dim" role="status">
-        {{ copy.loading }}
+      <p v-if="voiceState === 'failed'" role="alert">
+        {{ copy.voiceFailed }}
       </p>
-      <div v-else-if="timingsState === 'failed'">
-        <p role="alert">
-          {{ copy.timingsFailed }}
+    </LiaPanel>
+
+    <div class="diag-readings">
+      <LiaPanel aria-labelledby="diagnostics-startup-title">
+        <h3 id="diagnostics-startup-title">
+          {{ copy.timings }}
+        </h3>
+        <p v-if="timingsState === 'loading'" class="dim" role="status">
+          {{ copy.loading }}
         </p>
-        <button type="button" @click="loadTimings">
-          {{ copy.retry }}
-        </button>
-      </div>
-      <p v-else-if="!timings.length" class="dim">
-        {{ copy.noTimings }}
-      </p>
-      <table v-else>
-        <tbody>
-          <tr v-for="t in timings" :key="t.name">
-            <td class="dim">
-              {{ t.name }}
-            </td>
-            <td>{{ t.ms }} ms</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div class="card">
-      <h3>{{ copy.bridge }}</h3>
-      <p v-if="bridgeState === 'loading'" class="dim" role="status">
-        {{ copy.loading }}
-      </p>
-      <div v-else-if="bridgeState === 'failed'">
-        <p role="alert">
-          {{ copy.bridgeFailed }}
+        <div v-else-if="timingsState === 'failed'">
+          <p role="alert">
+            {{ copy.timingsFailed }}
+          </p>
+          <LiaButton type="button" @click="loadTimings">
+            {{ copy.retry }}
+          </LiaButton>
+        </div>
+        <p v-else-if="!timings.length" class="dim">
+          {{ copy.noTimings }}
         </p>
-        <button type="button" @click="loadBridge">
-          {{ copy.retry }}
-        </button>
-      </div>
-      <pre v-else>{{ bridge }}</pre>
+        <table v-else>
+          <tbody>
+            <tr v-for="t in timings" :key="t.name">
+              <th scope="row" class="dim">
+                {{ t.name }}
+              </th>
+              <td>{{ t.ms }} ms</td>
+            </tr>
+          </tbody>
+        </table>
+      </LiaPanel>
+
+      <LiaPanel aria-labelledby="diagnostics-stage-title">
+        <h3 id="diagnostics-stage-title">
+          {{ copy.bridge }}
+        </h3>
+        <p v-if="bridgeState === 'loading'" class="dim" role="status">
+          {{ copy.loading }}
+        </p>
+        <div v-else-if="bridgeState === 'failed'">
+          <p role="alert">
+            {{ copy.bridgeFailed }}
+          </p>
+          <LiaButton type="button" @click="loadBridge">
+            {{ copy.retry }}
+          </LiaButton>
+        </div>
+        <p v-else-if="bridge == null" class="dim">
+          {{ copy.noBridge }}
+        </p>
+        <details v-else>
+          <summary>{{ copy.bridgeDetails }}</summary>
+          <pre>{{ bridge }}</pre>
+        </details>
+      </LiaPanel>
     </div>
 
-    <div class="card">
-      <h3>{{ copy.paths }}</h3>
+    <details v-if="status?.paths" class="diag-paths">
+      <summary>{{ copy.paths }}</summary>
       <p class="dim">
         {{ copy.userData }}: <code>{{ status?.paths?.userDataDir }}</code> ({{ status?.paths?.source }})
       </p>
       <p class="dim">
         {{ copy.voiceLibrary }}: <code>{{ status?.paths?.voicesRoot }}</code>
       </p>
-    </div>
+    </details>
   </section>
 </template>
 
 <style scoped>
-.diag { display: flex; flex-direction: column; gap: 14px; }
-h2 { margin: 0 0 6px; }
-h3 { margin: 0 0 10px; }
+.diag { display: flex; flex-direction: column; gap: var(--lia-space-4); max-width: 960px; }
+.diag-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--lia-space-3); }
+.diag-readings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
+  gap: var(--lia-space-4);
+}
+.diag-readings > * { min-width: 0; }
+h2 { margin: 0; }
+h3 { margin: 0 0 var(--lia-space-3); font-size: var(--lia-text-lg); }
 table { border-collapse: collapse; width: 100%; }
-td { border-bottom: 1px solid var(--lia-border); font-size: 13px; padding: 6px 4px; }
-.dim { color: var(--lia-text-dim); }
-code { color: var(--lia-magenta); font-size: 12px; word-break: break-all; }
-pre { background: var(--lia-panel-2); border-radius: 10px; font-size: 11px; overflow: auto; padding: 12px; }
+th, td { border-bottom: 1px solid var(--lia-border-subtle); font-size: var(--lia-text-sm); padding: var(--lia-space-2) var(--lia-space-1); text-align: start; }
+th { font-weight: normal; }
+.dim { color: var(--lia-text-secondary); }
+code { color: var(--lia-accent-soft); overflow-wrap: anywhere; }
+pre { background: var(--lia-bg-surface-raised); border-radius: var(--lia-radius-md); font-size: var(--lia-text-sm); overflow: auto; padding: var(--lia-space-3); }
+.diag-paths { border-top: 1px solid var(--lia-border-subtle); padding-block: var(--lia-space-3); }
+summary { cursor: pointer; width: fit-content; }
 </style>

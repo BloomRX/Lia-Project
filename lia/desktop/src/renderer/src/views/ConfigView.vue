@@ -2,6 +2,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import AccountPanel from '../components/AccountPanel.vue'
+import LiaButton from '../components/lia/LiaButton.vue'
+import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
 /**
@@ -40,15 +42,14 @@ const readable = computed(() => config.value?.status === 'missing' || (config.va
 const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value?.snapshot?.preferences?.language) === 'en-US'
   ? {
       title: 'Settings',
-      document: 'Configuration file',
+      general: 'General preferences',
+      document: 'Configuration file location',
       ai: 'AI',
       service: 'AI service',
       servicePlaceholder: 'service identifier',
       model: 'Model',
       modelPlaceholder: 'e.g. a model offered by the service',
       key: 'API key',
-      keyStored: 'a key is already stored',
-      keyMissing: 'no key stored yet',
       keyPlaceholder: 'enter to replace; stored only in the vault',
       keyNote: 'The key is never written to the file — it stays encrypted in the system vault.',
       personality: 'Personality',
@@ -63,7 +64,6 @@ const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value
       voiceServicePlaceholder: 'voice service identifier',
       voiceId: 'Voice identifier',
       voicePlaceholder: 'e.g. the identifier of an imported voice',
-      appearance: 'Appearance',
       language: 'Product language',
       defaultLanguage: 'Default (Portuguese)',
       languageNote: 'Choose the language used by the Launcher. Some error messages may still appear in Portuguese.',
@@ -82,15 +82,14 @@ const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value
     }
   : {
       title: 'Configuração',
-      document: 'Arquivo de configuração',
+      general: 'Preferências gerais',
+      document: 'Local do arquivo de configuração',
       ai: 'IA',
       service: 'Serviço de IA',
       servicePlaceholder: 'identificador do serviço',
       model: 'Modelo',
       modelPlaceholder: 'ex.: modelo oferecido pelo serviço',
       key: 'Chave de API',
-      keyStored: 'uma chave já está guardada',
-      keyMissing: 'nenhuma guardada ainda',
       keyPlaceholder: 'digite para trocar; fica só no cofre',
       keyNote: 'A chave nunca vai para o arquivo — ela fica criptografada no cofre do sistema.',
       personality: 'Personalidade',
@@ -105,7 +104,6 @@ const text = computed(() => pickVoiceEngineLocale(props.language ?? config.value
       voiceServicePlaceholder: 'identificador do serviço de voz',
       voiceId: 'Identificador da voz',
       voicePlaceholder: 'ex.: identificador da voz importada',
-      appearance: 'Aparência',
       language: 'Idioma do produto',
       defaultLanguage: 'Padrão (Português)',
       languageNote: 'Escolha o idioma usado pelo Launcher. Algumas mensagens de erro ainda podem aparecer em português.',
@@ -230,78 +228,27 @@ async function save() {
 </script>
 
 <template>
-  <section class="config">
-    <h2>{{ text.title }}</h2>
+  <section class="config" aria-labelledby="configuration-title">
+    <h2 id="configuration-title">
+      {{ text.title }}
+    </h2>
     <p v-if="loading" role="status">
       {{ text.loading }}
     </p>
-    <p v-else-if="!readable" role="alert">
-      {{ text.loadFailed }} <button type="button" @click="load">
+    <LiaPanel v-else-if="!readable">
+      <p role="alert">
+        {{ text.loadFailed }}
+      </p>
+      <LiaButton type="button" @click="load">
         {{ text.retry }}
-      </button>
-    </p>
-    <p v-if="readable" class="dim">
-      {{ text.document }}: <code>{{ config?.filePath }}</code>
-    </p>
+      </LiaButton>
+    </LiaPanel>
 
-    <form v-if="!loading && readable" class="cards" @submit.prevent="save">
-      <div class="card">
-        <h3>{{ text.ai }}</h3>
-        <label class="field">
-          {{ text.service }}
-          <input v-model="form.providerId" :placeholder="text.servicePlaceholder" spellcheck="false">
-        </label>
-        <label class="field">
-          {{ text.model }}
-          <input v-model="form.modelId" :placeholder="text.modelPlaceholder" spellcheck="false">
-        </label>
-        <label class="field">
-          {{ text.key }} <span class="dim">({{ status?.ai?.ready ? text.keyStored : text.keyMissing }})</span>
-          <input v-model="form.apiKey" autocomplete="off" :placeholder="text.keyPlaceholder" type="password">
-        </label>
-        <p class="dim field-note">
-          {{ text.keyNote }}
-        </p>
-      </div>
-
-      <div class="card">
-        <h3>{{ text.personality }}</h3>
-        <label class="field">
-          {{ text.activeCard }}
-          <select v-model="form.activeCardId" name="activeCard">
-            <option :value="defaultCard">
-              {{ text.cardDefault }}
-            </option>
-            <option v-if="importedCard" :value="importedCard">
-              {{ text.cardImported }} ({{ importedCard.slice(0, 13) }}…)
-            </option>
-            <option v-if="unknownCard" :value="unknownCard">
-              {{ unknownCard }} ({{ text.cardUnknown }})
-            </option>
-          </select>
-        </label>
-        <p v-if="unknownCard && form.activeCardId === unknownCard" class="field-note" role="status">
-          {{ text.cardUnknownNote }}
-        </p>
-        <p class="dim field-note">
-          {{ text.cardNote }}
-        </p>
-      </div>
-
-      <div class="card">
-        <h3>{{ text.voice }}</h3>
-        <label class="field">
-          {{ text.voiceService }}
-          <input v-model="form.voiceProviderId" :placeholder="text.voiceServicePlaceholder" spellcheck="false">
-        </label>
-        <label class="field">
-          {{ text.voiceId }}
-          <input v-model="form.voiceId" :placeholder="text.voicePlaceholder" spellcheck="false">
-        </label>
-      </div>
-
-      <div class="card">
-        <h3>{{ text.appearance }}</h3>
+    <form v-if="!loading && readable" class="cards" :aria-busy="saving" @submit.prevent="save">
+      <LiaPanel aria-labelledby="configuration-general-title">
+        <h3 id="configuration-general-title">
+          {{ text.general }}
+        </h3>
         <label class="field">
           {{ text.language }}
           <select v-model="form.language" name="language">
@@ -325,37 +272,117 @@ async function save() {
         <p class="dim field-note">
           {{ text.languageNote }}
         </p>
-      </div>
+      </LiaPanel>
+
+      <LiaPanel aria-labelledby="configuration-ai-title">
+        <h3 id="configuration-ai-title">
+          {{ text.ai }}
+        </h3>
+        <label class="field">
+          {{ text.service }}
+          <input v-model="form.providerId" :placeholder="text.servicePlaceholder" spellcheck="false">
+        </label>
+        <label class="field">
+          {{ text.model }}
+          <input v-model="form.modelId" :placeholder="text.modelPlaceholder" spellcheck="false">
+        </label>
+        <label class="field">
+          {{ text.key }}
+          <input v-model="form.apiKey" autocomplete="off" :placeholder="text.keyPlaceholder" type="password">
+        </label>
+        <p class="dim field-note">
+          {{ text.keyNote }}
+        </p>
+      </LiaPanel>
+
+      <LiaPanel aria-labelledby="configuration-personality-title">
+        <h3 id="configuration-personality-title">
+          {{ text.personality }}
+        </h3>
+        <label class="field">
+          {{ text.activeCard }}
+          <select v-model="form.activeCardId" name="activeCard">
+            <option :value="defaultCard">
+              {{ text.cardDefault }}
+            </option>
+            <option v-if="importedCard" :value="importedCard">
+              {{ text.cardImported }} ({{ importedCard.slice(0, 13) }}…)
+            </option>
+            <option v-if="unknownCard" :value="unknownCard">
+              {{ unknownCard }} ({{ text.cardUnknown }})
+            </option>
+          </select>
+        </label>
+        <p v-if="unknownCard && form.activeCardId === unknownCard" class="field-note" role="status">
+          {{ text.cardUnknownNote }}
+        </p>
+        <p class="dim field-note">
+          {{ text.cardNote }}
+        </p>
+      </LiaPanel>
+
+      <LiaPanel aria-labelledby="configuration-voice-title">
+        <h3 id="configuration-voice-title">
+          {{ text.voice }}
+        </h3>
+        <label class="field">
+          {{ text.voiceService }}
+          <input v-model="form.voiceProviderId" :placeholder="text.voiceServicePlaceholder" spellcheck="false">
+        </label>
+        <label class="field">
+          {{ text.voiceId }}
+          <input v-model="form.voiceId" :placeholder="text.voicePlaceholder" spellcheck="false">
+        </label>
+      </LiaPanel>
 
       <div class="actions">
-        <button :disabled="saving" type="submit">
+        <LiaButton variant="primary" :disabled="saving" type="submit">
           {{ saving ? text.saving : text.save }}
-        </button>
+        </LiaButton>
         <span v-if="feedback" class="feedback" role="status">{{ text[feedback] }}</span>
       </div>
     </form>
+    <details v-if="readable && config?.filePath" class="document">
+      <summary>{{ text.document }}</summary>
+      <p><code>{{ config.filePath }}</code></p>
+    </details>
     <AccountPanel :api="api" :language="language" />
   </section>
 </template>
 
 <style scoped>
-.config { display: flex; flex-direction: column; gap: 14px; }
-h2 { margin: 0 0 6px; }
-h3 { margin: 0 0 12px; }
-.cards { display: flex; flex-direction: column; gap: 14px; }
-.dim { color: var(--lia-text-dim); }
-code { color: var(--lia-magenta); font-size: 12px; word-break: break-all; }
-.badge { border: 1px solid var(--lia-border); border-radius: 6px; font-size: 11px; margin-left: 8px; padding: 2px 8px; }
-.field { display: flex; flex-direction: column; font-size: 13px; gap: 6px; margin-bottom: 10px; }
-.field input, .field select {
-  background: var(--lia-input, #171221);
-  border: 1px solid var(--lia-border);
-  border-radius: 8px;
-  color: inherit;
-  padding: 8px 10px;
+.config { display: flex; flex-direction: column; gap: var(--lia-space-4); max-width: 960px; }
+h2 { margin: 0; }
+h3 { margin: 0 0 var(--lia-space-3); font-size: var(--lia-text-lg); }
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
+  gap: var(--lia-space-4);
 }
-.field-note { font-size: 12px; margin: 0; }
-.field-note + .field-note { margin-top: 8px; }
-.actions { align-items: center; display: flex; gap: 12px; }
-.feedback { font-size: 13px; }
+.cards > * { min-width: 0; }
+.dim { color: var(--lia-text-secondary); }
+code { color: var(--lia-accent-soft); overflow-wrap: anywhere; }
+.field {
+  display: flex;
+  flex-direction: column;
+  font-size: var(--lia-text-sm);
+  gap: var(--lia-space-2);
+  margin-bottom: var(--lia-space-3);
+}
+.field input, .field select {
+  background: var(--lia-bg-surface-raised);
+  border: 1px solid var(--lia-border-subtle);
+  border-radius: var(--lia-radius-sm);
+  color: inherit;
+  min-height: 40px;
+  min-width: 0;
+  padding: var(--lia-space-2) var(--lia-space-3);
+  width: 100%;
+}
+.field-note { font-size: var(--lia-text-sm); line-height: 1.5; margin: 0; }
+.field-note + .field-note { margin-top: var(--lia-space-2); }
+.actions { align-items: center; display: flex; flex-wrap: wrap; gap: var(--lia-space-3); grid-column: 1 / -1; }
+.feedback { font-size: var(--lia-text-sm); }
+.document { border-top: 1px solid var(--lia-border-subtle); padding-block: var(--lia-space-3); }
+summary { cursor: pointer; width: fit-content; }
 </style>

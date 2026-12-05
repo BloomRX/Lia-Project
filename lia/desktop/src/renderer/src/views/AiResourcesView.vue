@@ -19,6 +19,8 @@ const text = computed(() => english.value
       intro: 'Choose the AI service Lia uses to chat. The connection is saved on this computer and shared with conversation and tools.',
       onePerProvider: 'One connection per service. To change the key or the model, edit it here.',
       loading: 'Loading providers…',
+      retry: 'Reload services',
+      readingConnection: 'Reading connection…',
       providers: 'Available services',
       unavailable: 'Unavailable in this version',
       inUse: 'In use by Lia',
@@ -71,6 +73,8 @@ const text = computed(() => english.value
       stopped: 'Conversation ended. You can save your settings now.',
       stopFailed: 'Could not end the conversation. Please try again.',
       current: 'Current connection',
+      savedModel: 'Saved model',
+      noSavedModel: 'Address saved. Choose a conversation model.',
       notConfigured: 'No connection saved yet.',
       remove: 'Remove connection',
       removed: 'Connection removed.',
@@ -80,6 +84,8 @@ const text = computed(() => english.value
       intro: 'Escolha o serviço de IA que a Lia usa para conversar. A conexão fica guardada neste computador e é compartilhada com a conversa e as ferramentas.',
       onePerProvider: 'Uma conexão por serviço. Para trocar a chave ou o modelo, edite aqui.',
       loading: 'Carregando provedores…',
+      retry: 'Recarregar serviços',
+      readingConnection: 'Lendo conexão…',
       providers: 'Serviços disponíveis',
       unavailable: 'Indisponível nesta versão',
       inUse: 'Em uso pela Lia',
@@ -132,6 +138,8 @@ const text = computed(() => english.value
       stopped: 'Conversa encerrada. Você já pode salvar a configuração.',
       stopFailed: 'Não foi possível encerrar a conversa. Tente novamente.',
       current: 'Conexão atual',
+      savedModel: 'Modelo salvo',
+      noSavedModel: 'Endereço salvo. Escolha um modelo para conversar.',
       notConfigured: 'Nenhuma conexão salva ainda.',
       remove: 'Remover conexão',
       removed: 'Conexão removida.',
@@ -154,6 +162,7 @@ interface ProviderCard {
 const providers = ref<ProviderCard[]>([])
 const activeId = ref('')
 const loading = ref(true)
+const loadFailed = ref(false)
 const busy = ref('')
 const failed = ref(false)
 /** A text key or an error code, never the sentence: it follows a language change. */
@@ -268,9 +277,11 @@ function resetFeedback() {
   notice.value = undefined
 }
 
-function applyState(state: any) {
-  if (!state || state.ok === false || typeof state.baseUrl !== 'string')
+function applyState(state: any, definitionId = activeId.value) {
+  if (!state || state.ok === false || typeof state.baseUrl !== 'string'
+    || (state.definitionId !== undefined && state.definitionId !== definitionId))
     throw new Error('state')
+  activeId.value = definitionId
   form.baseUrl = state.baseUrl
   form.modelId = state.modelId ?? ''
   form.apiKey = ''
@@ -288,7 +299,9 @@ function applyState(state: any) {
 async function loadProvider(definitionId: string) {
   resetFeedback()
   try {
-    applyState(await props.api.aiConnectionGet(definitionId))
+    const state = await props.api.aiConnectionGet(definitionId)
+    if (active)
+      applyState(state, definitionId)
   }
   catch {
     if (active)
@@ -299,12 +312,21 @@ async function loadProvider(definitionId: string) {
 async function selectProvider(provider: ProviderCard) {
   if (provider.availability !== 'ready' || busy.value || provider.definitionId === activeId.value)
     return
-  activeId.value = provider.definitionId
+  busy.value = 'provider'
   form.apiKey = ''
-  await loadProvider(provider.definitionId)
+  try {
+    await loadProvider(provider.definitionId)
+  }
+  finally {
+    if (active)
+      busy.value = ''
+  }
 }
 
 async function load() {
+  loading.value = true
+  loadFailed.value = false
+  resetFeedback()
   try {
     const catalog = await props.api.aiProviders()
     if (!active)
@@ -317,12 +339,15 @@ async function load() {
       ?? catalog.find((provider: ProviderCard) => provider.availability === 'ready')
     if (!preferred)
       throw new Error('catalog')
-    activeId.value = preferred.definitionId
-    applyState(current?.definitionId === preferred.definitionId ? current : await props.api.aiConnectionGet(preferred.definitionId))
+    const state = current?.definitionId === preferred.definitionId ? current : await props.api.aiConnectionGet(preferred.definitionId)
+    if (active)
+      applyState(state, preferred.definitionId)
   }
   catch {
-    if (active)
+    if (active) {
+      loadFailed.value = true
       showError('storage')
+    }
   }
   finally {
     if (active)
@@ -500,8 +525,8 @@ onBeforeUnmount(() => {
     <p v-if="loading" role="status">
       {{ text.loading }}
     </p>
-    <template v-else>
-      <LiaPanel>
+    <div v-else class="ai-workspace">
+      <LiaPanel v-if="shownProviders.length" class="provider-panel">
         <fieldset class="providers" :disabled="!!busy">
           <legend>{{ text.providers }}</legend>
           <button
@@ -528,14 +553,23 @@ onBeforeUnmount(() => {
         </p>
       </LiaPanel>
 
-      <LiaPanel v-if="activeProvider && manageable">
+      <LiaPanel v-if="loadFailed">
+        <p class="feedback" role="alert">{{ feedback }}</p>
+        <LiaButton @click="load">
+          {{ text.retry }}
+        </LiaButton>
+      </LiaPanel>
+      <p v-else-if="busy === 'provider'" role="status">
+        {{ text.readingConnection }}
+      </p>
+      <LiaPanel v-else-if="activeProvider && manageable" class="connection-panel">
         <p v-if="localOnly" class="hint">
           {{ text.localPreparation }}
         </p>
         <form class="ai-form" @submit.prevent="save">
           <p class="current">
             <strong>{{ text.current }}:</strong> {{ localOnly ? text.localLabel : activeProvider.label }}
-            <span class="hint">{{ connectionId ? connectionId : text.notConfigured }}</span>
+            <span class="hint">{{ savedModelId ? `${text.savedModel}: ${savedModelId}` : connectionId ? text.noSavedModel : text.notConfigured }}</span>
           </p>
 
           <label for="ai-address">{{ text.address }}</label>
@@ -627,14 +661,19 @@ onBeforeUnmount(() => {
       <p v-else-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">
         {{ feedback }}
       </p>
-    </template>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.ai-resources { max-width: 800px; color: var(--lia-text-primary); }
+.ai-resources { container-type: inline-size; max-width: 1120px; color: var(--lia-text-primary); }
 .ai-resources header { margin-bottom: var(--lia-space-6); }
 .ai-resources header p, .hint, .advanced { color: var(--lia-text-secondary); }
+.ai-workspace { display: grid; gap: var(--lia-space-4); align-items: start; }
+.provider-panel, .connection-panel { min-width: 0; }
+@container (min-width: 760px) {
+  .ai-workspace { grid-template-columns: minmax(230px, 1fr) minmax(0, 2fr); }
+}
 .providers { display: grid; gap: var(--lia-space-3); margin: 0; padding: 0; border: 0; }
 .providers legend { font-weight: 600; margin-bottom: var(--lia-space-3); padding: 0; }
 .provider-card { display: grid; gap: var(--lia-space-1); text-align: start; color: var(--lia-text-primary); background: var(--lia-bg-surface-raised); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; cursor: pointer; }
@@ -653,6 +692,6 @@ onBeforeUnmount(() => {
 .actions { display: flex; flex-wrap: wrap; gap: var(--lia-space-3); margin-block: var(--lia-space-3); }
 .feedback { padding-block: var(--lia-space-3); }
 .advanced { margin-top: var(--lia-space-6); }
-.current { margin: 0; }
+.current { display: grid; gap: var(--lia-space-1); margin: 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
 </style>
