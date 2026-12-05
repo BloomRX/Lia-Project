@@ -4,7 +4,7 @@ import type { LiaVoiceEngineDescriptor, LiaVoiceEngineSelection } from '@lia/cor
 
 import type { LiaVoiceInstallInspector } from './voice-install-inspector'
 
-import { defaultKokoroInstallDeps, ensureKokoroInstalled, resolveKokoroLayout } from '@lia/core/voice/engines/kokoro'
+import { defaultKokoroInstallDeps, ensureKokoroInstalled, KOKORO_PYTHON_MAX, KOKORO_PYTHON_MIN, resolveKokoroLayout } from '@lia/core/voice/engines/kokoro'
 import { describeVoiceEngineOptions, resolveVoiceEngineSelection } from '@lia/core/voice/engines/registry'
 
 /**
@@ -60,10 +60,19 @@ function diskShortageOf(thrown: unknown): LiaVoiceDiskShortage | undefined {
   return { freeBytes: refusal.freeBytes, neededBytes: refusal.neededBytes }
 }
 
+/** What the computer lacks, for the technical page; the card never names it. */
+function missingRequirementOf(thrown: unknown): string | undefined {
+  if ((thrown as { step?: unknown } | undefined)?.step !== 'python-probe')
+    return undefined
+  return `Python ${KOKORO_PYTHON_MIN.join('.')}–${KOKORO_PYTHON_MAX.join('.')}`
+}
+
 /** The whole Voice Engine surface the renderer needs. */
 export interface LiaVoiceEngineSurfaceState {
   /** Engine rows (empty when an unknown engine was configured). */
   engines: LiaVoiceEngineDescriptor[]
+  /** Set while the last attempt stopped for something this computer does not have. */
+  missingRequirement?: string
   /** Set while the last attempt stopped because the volume was too full. */
   diskShortage?: LiaVoiceDiskShortage
   /** The pinned id a fresh install cannot satisfy, when that is the honest situation. */
@@ -111,6 +120,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
 
   let phase: LiaVoiceInstallPhase = 'idle'
   let diskShortage: LiaVoiceDiskShortage | undefined
+  let missingRequirement: string | undefined
 
   /** Install events keep engine ids + step metadata only. */
   function publish(detail: string): void {
@@ -153,6 +163,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
       ...(selection.engineId ? { selectedId: selection.engineId } : {}),
       phase: probeFailed && phase === 'idle' ? 'error' : phase,
       ...(diskShortage && !provenInstalled ? { diskShortage } : {}),
+      ...(missingRequirement && !provenInstalled ? { missingRequirement } : {}),
       ...(selection.unknownConfiguredId ? { unknownConfiguredId: selection.unknownConfiguredId } : {}),
     }
   }
@@ -163,6 +174,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
 
     phase = 'installing'
     diskShortage = undefined
+    missingRequirement = undefined
     publish('phase=installing')
 
     try {
@@ -180,6 +192,7 @@ export function createLiaVoiceEngineService(deps: LiaVoiceEngineServiceDeps): {
     catch (thrown) {
       phase = 'error'
       diskShortage = diskShortageOf(thrown)
+      missingRequirement = missingRequirementOf(thrown)
       publish(`result=failed detail=${messageOf(thrown)}`)
       return { status: 'failed' }
     }

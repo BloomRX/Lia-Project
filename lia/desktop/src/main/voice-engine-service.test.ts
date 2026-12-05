@@ -175,10 +175,28 @@ describe('voice install on a full disk', () => {
     expect((await service.state()).diskShortage).toBeUndefined()
   })
 
+  it('names what the computer lacks until an attempt gets past it', async () => {
+    let lacking = true
+    const { deps } = makeDeps({
+      installImpl: async () => {
+        if (lacking)
+          throw Object.assign(new Error('No supported Python found'), { step: 'python-probe' })
+      },
+    })
+    const service = createLiaVoiceEngineService(deps)
+    await service.install()
+    expect(await service.state()).toMatchObject({ missingRequirement: 'Python 3.10–3.13', phase: 'error' })
+
+    lacking = false
+    await service.install()
+    expect((await service.state()).missingRequirement).toBeUndefined()
+  })
+
   it('does not invent a shortage for other failures', async () => {
     const { deps } = makeDeps({ installError: new Error('pip failed') })
     const service = createLiaVoiceEngineService(deps)
     await service.install()
     expect((await service.state()).diskShortage).toBeUndefined()
+    expect((await service.state()).missingRequirement).toBeUndefined()
   })
 })
