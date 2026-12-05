@@ -7,7 +7,7 @@ import type { LiaIntensityContextId, LiaPersonalityAttributes } from '../../../c
 import { contextBridge, ipcRenderer } from 'electron'
 
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMemoryOrphans, stageMemoryRemoveOrphan, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
-import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
+import { stageConversationChange, stageHistoryChange, stageHistoryExport, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stagePendingProjects, stagePendingProjectsRequested, stageProjectCancelQuery, stageProjectCancelSearch, stageProjectCancelSuggestion, stageProjectSearchNotes, stageProjectSuggest, stageProjectSuggestPlan, stageProjectSuggestQuery } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
@@ -111,6 +111,7 @@ contextBridge.exposeInMainWorld('liaStageChat', {
   cancelProjectSuggestion: () => ipcRenderer.invoke(stageProjectCancelSuggestion),
   readDraft: (id: string) => ipcRenderer.invoke(stageHistoryDraft, id),
   updateDraft: (id: string, text: string | null) => ipcRenderer.invoke(stageHistoryDraft, id, text),
+  exportHistory: (id: string) => ipcRenderer.invoke(stageHistoryExport, id),
   removeSavedMessage: (id: string, revision: string, index: number, side: 'user' | 'assistant') =>
     ipcRenderer.invoke(stageHistoryRemoveMessage, id, revision, index, side),
   changePersona: (input: string | Uint8Array | null | { attributes: LiaPersonalityAttributes, contextId: LiaIntensityContextId }) =>

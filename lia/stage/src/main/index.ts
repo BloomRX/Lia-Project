@@ -22,7 +22,7 @@ import { readPublishedHubCatalog } from '../../../core/src/hub/published-catalog
 import { startLiaRuntimeService } from '../../../core/src/runtime/index.ts'
 import { createTransportRepository } from '../../../core/src/transports/repository.ts'
 import { stageChatCancel, stageChatSend, stageChatSpeak, stageMarkdown, stageMemoryGet, stageMemoryMutate, stageMemoryOrphans, stageMemoryRemoveOrphan, stageMicrophoneArm, stagePresenceClose, stagePresenceCommand, stagePresenceOpen, stagePresenceRead, stagePresenceRendered, stageTranscribe, stageTranscriptionCancel } from '../shared/chat-ipc.ts'
-import { stageConversationChange, stageHistoryChange, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
+import { stageConversationChange, stageHistoryChange, stageHistoryExport, stageHistoryGet, stageHistoryImport, stageHistoryRemoveMessage, stageLanguageGet, stagePresenceDisplays } from '../shared/chat-ipc.ts'
 import { stageHistoryDraft } from '../shared/chat-ipc.ts'
 import { stageChatDismissClock } from '../shared/chat-ipc.ts'
 import { stagePersonaChange, stagePersonaGet } from '../shared/chat-ipc.ts'
@@ -931,6 +931,37 @@ async function main(): Promise<void> {
     finally {
       updatingHistory = false
     }
+  })
+  let exportingHistory = false
+  ipcMain.handle(stageHistoryExport, async (event, id: unknown) => {
+    const owner = window
+    if (!owner || closingStage || !authorized(event) || exportingHistory || typeof id !== 'string' || id.length > 36)
+      return { ok: false, code: 'unavailable' }
+    exportingHistory = true
+    try {
+      // Sem mensagem guardada não se abre o diálogo: escolher outro arquivo não resolveria.
+      if (!(await history.savedMessages(id))?.length)
+        return { ok: false, code: 'empty' }
+      const locale = await readLocale()
+      if (!authorized(event))
+        return { ok: false, code: 'cancelled' }
+      const result = await dialog.showSaveDialog(owner, {
+        title: stageText(locale, 'Exportar conversa'),
+        defaultPath: 'lia-conversa.txt',
+        filters: [{ name: stageText(locale, 'Texto'), extensions: ['txt'] }],
+      })
+      if (result.canceled || !result.filePath || !authorized(event))
+        return { ok: false, code: 'cancelled' }
+      // Se a conversa mudou enquanto o diálogo estava aberto, nada é gravado.
+      const saved = await history.savedMessages(id)
+      if (!saved?.length || !authorized(event))
+        return { ok: false, code: 'unavailable' }
+      const text = saved.map(item => `${item.speaker === 'user' ? stageText(locale, 'Você') : 'Lia'}:\n${item.text}\n`).join('\n')
+      await writeFile(result.filePath, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      return { ok: true }
+    }
+    catch { return { ok: false, code: 'unavailable' } }
+    finally { exportingHistory = false }
   })
   ipcMain.handle(stageHistoryChange, async (event, action: unknown) => {
     if (!authorized(event) || updatingHistory || active || (action !== 'enable' && action !== 'disable' && action !== 'clear'))
