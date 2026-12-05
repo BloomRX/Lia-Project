@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
-import { buildMemoryContext, formatMemoryContext, memoryInContext, memoryIsCurrent } from './context.ts'
+import { buildMemoryContext, formatMemoryContext, memoryInContext, memoryIsCurrent, memoryIsUnreachable } from './context.ts'
 import { LIA_MEMORY_CLASSIFICATIONS, LIA_MEMORY_KINDS, LIA_MEMORY_LIMITS } from './contracts.ts'
 import { markdownLimits } from './markdown.ts'
 
@@ -237,6 +237,28 @@ export function createLiaMemoryStore(params: { filePath: string }) {
       try {
         const state = await read()
         return { ok: true, value: context ? { ...state, entries: state.entries.filter(entry => memoryInContext(entry, context)) } : state }
+      }
+      catch { return fail('unavailable') }
+    }),
+    // `contexts` must list every conversation; an empty list classifies nothing.
+    unreachable: (contexts: readonly LiaMemoryContext[]) => serial(async (): Promise<LiaMemoryResult> => {
+      try {
+        const state = await read()
+        return { ok: true, value: { ...state, entries: state.entries.filter(entry => memoryIsUnreachable(entry, contexts)) } }
+      }
+      catch { return fail('unavailable') }
+    }),
+    removeUnreachable: (id: unknown, updatedAt: unknown, contexts: readonly LiaMemoryContext[]) => serial(async (): Promise<LiaMemoryResult> => {
+      try {
+        const state = await read()
+        const entry = state.entries.find(note => note.id === id && note.updatedAt === updatedAt && memoryIsUnreachable(note, contexts))
+        if (!entry)
+          return fail('missing')
+        state.entries = state.entries.filter(note => note !== entry)
+        refreshMemoryVersion(state)
+        if (!await write(state))
+          return fail('limit')
+        return { ok: true, value: { ...state, entries: state.entries.filter(note => memoryIsUnreachable(note, contexts)) } }
       }
       catch { return fail('unavailable') }
     }),

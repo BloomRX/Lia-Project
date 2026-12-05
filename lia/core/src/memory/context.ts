@@ -14,6 +14,11 @@ export function memoryInContext(entry: Pick<LiaMemoryEntry, 'scope'>, context: L
     || (scope.kind === 'conversation' && scope.conversationId === context.conversationId && scope.projectId === context.projectId)
 }
 
+/** No conversation can show or change this note any more, for example after it was deleted. */
+export function memoryIsUnreachable(entry: Pick<LiaMemoryEntry, 'scope'>, contexts: readonly LiaMemoryContext[]): boolean {
+  return contexts.length > 0 && !contexts.some(context => memoryInContext(entry, context))
+}
+
 export function memoryIsCurrent(entry: LiaMemoryEntry, now: number): boolean {
   return !entry.metadata?.expiresAt || Date.parse(entry.metadata.expiresAt) > now
 }
