@@ -32,13 +32,18 @@ async function tryAcquire(endpoint: ReturnType<typeof endpointFor>) {
   return acquired ? server : undefined
 }
 
+// Quem grava o cofre pode abrir o PowerShell duas vezes (DPAPI e escrita privada),
+// com limite de 15 s cada, e quem espera a vez precisa cobrir esse tempo.
+// A configuração do produto não abre processos.
+const waitMs = { vault: 35_000, product: 5_000 }
+
 export async function withVaultWriteLock<T>(write: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   return withOsWriteLock('vault', write, signal)
 }
 
 export async function withOsWriteLock<T>(domain: 'vault' | 'product', write: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   const endpoint = endpointFor(domain)
-  const deadline = performance.now() + 5000
+  const deadline = performance.now() + waitMs[domain]
   for (;;) {
     signal?.throwIfAborted()
     const server = await tryAcquire(endpoint)

@@ -6,6 +6,7 @@ import { EventEmitter, once } from 'node:events'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
@@ -161,6 +162,26 @@ describe('shared vault process coordination', () => {
       await f.cleanup()
     }
   }, 15_000)
+
+  // Quem segura a trava pode levar até duas aberturas lentas do PowerShell (15 s cada).
+  it('waits for a slow writer in another process instead of dropping the second write', async () => {
+    const f = await setup()
+    try {
+      const slow = await f.start({ operation: 'set', ...unrelated, value: 'slow', pause: true })
+      await slow.waitFor('prepared')
+      const second = await f.start({ operation: 'set', scope: 'second-provider', key: 'apiKey', value: 'second' })
+      await second.waitFor('contended')
+      await delay(6_000)
+      slow.release()
+      expect((await slow.waitFor('done')).result).toBe(true)
+      expect((await second.waitFor('done')).result).toBe(true)
+      expect(f.vault.getSecret(unrelated.scope, unrelated.key)).toBe('slow')
+      expect(f.vault.getSecret('second-provider', 'apiKey')).toBe('second')
+    }
+    finally {
+      await f.cleanup()
+    }
+  }, 20_000)
 
   it('fences a pending login after another process confirms deletion of an absent session', async () => {
     const f = await setup()
