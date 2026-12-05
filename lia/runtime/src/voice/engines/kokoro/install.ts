@@ -341,8 +341,15 @@ export async function ensureKokoroInstalled(layout: KokoroLayout, deps: KokoroIn
   }
 
   // 1-2. Python + venv --------------------------------------------------------
-  if (!deps.existsSync(layout.venvPython)) {
+  // A venv interrupted before pip got into it has the interpreter and can never
+  // install anything: without this check every retry fails the same way.
+  const brokenVenv = !pinsMatch && deps.existsSync(layout.venvPython)
+    && (await deps.run(layout.venvPython, ['-m', 'pip', '--version'])).code !== 0
+  if (brokenVenv || !deps.existsSync(layout.venvPython)) {
     python = await resolvePython(deps)
+    // Removed only once there is an interpreter to build the replacement with.
+    if (brokenVenv)
+      deps.rmSync(layout.venvDir)
     deps.log({ event: 'lia.voice.kokoro.install', step: 'python', detail: `${python.pythonPath} ${python.version}` })
     const venv = await deps.run(python.pythonPath, [...(python.prefixArgs ?? []), '-m', 'venv', layout.venvDir])
     if (venv.code !== 0)
