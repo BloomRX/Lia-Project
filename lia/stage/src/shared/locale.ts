@@ -88,6 +88,7 @@ const english = new Map([
   ['Lembrar este avatar', 'Remember this avatar'],
   ['Avatar salvo neste perfil.', 'Avatar saved in this profile.'],
   ['Esquecer avatar salvo', 'Forget saved avatar'],
+  ['Mostrar o avatar lembrado ao abrir a conversa', 'Show the remembered avatar when the conversation opens'],
   ['Remover o avatar salvo deste perfil?', 'Remove the saved avatar from this profile?'],
   ['Avatar removido deste perfil.', 'Avatar removed from this profile.'],
   ['Não foi possível acessar o avatar salvo.', 'Could not access the saved avatar.'],
