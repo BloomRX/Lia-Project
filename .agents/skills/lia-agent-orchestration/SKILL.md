@@ -64,6 +64,10 @@ Antes de usar: `python3 .agents/skills/alethe/scripts/orchestrate.py doctor`.
 direto. Não instale CLI para deixar checklist verde. Orçamento de tokens do Alethe
 é contabilizado depois: limite real é `--max-calls` e prazo.
 
+## CI/CD local-first
+
+Siga a [política do Lia Agent Hub](https://github.com/BloomRX/Lia-AgentHub/blob/5cc4064e136f4437170054f71d840dd9996958c1/docs/operations/LOCAL-FIRST-CI-CD.md) (revisão `5cc4064`, PR #11 em revisão). No brief: gate local escolhido e SHA. Uma tarefa pesada por máquina; reaproveite evidência só com SHA, entradas e ambiente iguais. CI, aprovação ou pagamento pendente vira `WAITING_EXTERNAL`/`WAITING_HUMAN` e o trabalho segue em outra frente.
+
 ## Retenção no encerramento
 
 Inclua o checkpoint de manutenção no handoff. Consulte [Retenção de trabalho e evidências](../../../docs/project/AGENT-ORCHESTRATION.md#retenção-de-trabalho-e-evidências). O agente principal verifica a publicação e as evidências antes da limpeza, e coordena os recursos e exclusões da missão.

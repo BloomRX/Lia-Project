@@ -7,6 +7,10 @@ Antes de alterar UI/UX, consulte o [manifesto canônico do Stitch Design Hub](ht
 
 Aplique a diretriz canônica “Git como fonte de verdade e retenção mínima” em `BloomRX/Lia-AgentHub/AGENTS.md`. O [handoff de orquestração](docs/project/AGENT-ORCHESTRATION.md#retenção-de-trabalho-e-evidências) indica como entrar nesse fluxo.
 
+## CI/CD local-first
+
+Antes de testes, builds, push ou CI, siga a [política do Lia Agent Hub](https://github.com/BloomRX/Lia-AgentHub/blob/5cc4064e136f4437170054f71d840dd9996958c1/docs/operations/LOCAL-FIRST-CI-CD.md) (revisão `5cc4064`, PR #11 em revisão): validação local primeiro, gates obrigatórios preservados, evidência por SHA, orçamento adicional zero e nenhum runner no computador pessoal sem isolamento e autorização.
+
 ## Entrada vigente na main
 
 O produto oficial fica em `lia/`. Execute as tarefas na raiz e use
