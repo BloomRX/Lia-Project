@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **O avatar pode voltar sozinho.** A cada reinício eram dois passos para ter a Presença de volta (abrir a seção Avatar e clicar em mostrar). Há agora a opção “Mostrar o avatar lembrado ao abrir a conversa”, desligada por padrão, guardada neste perfil e desmarcada ao esquecer o avatar. A prévia só é montada se a seção for aberta; uma falha não afeta o chat. Verificado com o gate nativo de presença no Electron deste computador, ligando, reiniciando, desligando e reiniciando.
+
 - **A conversa pode sair do aplicativo.** Havia limpar e importar, sem exportar. Histórico da conversa agora tem “Exportar conversa”: o processo principal abre o diálogo e grava um arquivo de texto novo com as mensagens guardadas da conversa ativa (até 24 trocas), sem conexão, rascunho ou identificadores. O arquivo não é protegido, e a tela diz isso; um arquivo existente não é sobrescrito. Verificado com teste do Stage e com o gate nativo de histórico no Electron deste computador.
 
 - **Notas de conversas excluídas voltam a ter dono.** Uma nota ou ponto de retomada preso a uma conversa ou projeto excluído sumia da tela, continuava no arquivo contando no limite de 100 e só saía apagando todas. Agora Memória mostra “Notas sem conversa”, com o texto e um botão para remover uma de cada vez, confirmado no processo principal; o aviso de exclusão da conversa conta isso. A Lia continua sem usar essas notas. Sem histórico legível, nada é listado nem removido. Verificado com testes do core e do Stage e com o gate nativo de histórico no Electron deste computador.

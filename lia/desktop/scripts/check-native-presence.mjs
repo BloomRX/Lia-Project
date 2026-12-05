@@ -637,7 +637,32 @@ async function run() {
       assert.equal(await englishAction.evaluate(() => document.documentElement.lang), language)
     }
     assert.equal(await englishAction.evaluate(() => window.liaSamePage), true)
+    // Com a opção ligada, a Presença volta sozinha com o avatar lembrado; desligada, não abre.
+    const autoShowName = 'Show the remembered avatar when the conversation opens'
+    await englishChat.getByRole('button', { name: 'Remember this avatar', exact: true }).click()
+    await englishChat.getByText('Avatar saved in this profile.', { exact: true }).waitFor()
+    await englishChat.getByRole('checkbox', { name: autoShowName }).check()
+    await englishChat.locator('#avatar').screenshot({ path: join(root, 'captures', 'abrir-com-a-conversa.png') })
     await englishChat.close()
+    await app.close()
+    app = await launch()
+    const autoChat = await app.firstWindow()
+    autoChat.setDefaultTimeout(10_000)
+    await autoChat.waitForFunction(() => document.querySelector('#avatar-hide')?.disabled === false)
+    assert.ok(app.windows().some(page => page.url().endsWith('/presence.html')))
+    assert.equal(await autoChat.locator('#avatar').evaluate(panel => panel.open), false)
+    await openAvatarPanel(autoChat)
+    await autoChat.getByText('Avatar loaded.', { exact: true }).waitFor()
+    await autoChat.getByRole('checkbox', { name: autoShowName }).uncheck()
+    await autoChat.close()
+    await app.close()
+    app = await launch()
+    const quietChat = await app.firstWindow()
+    quietChat.setDefaultTimeout(10_000)
+    await openAvatarPanel(quietChat)
+    await quietChat.getByText('Avatar loaded.', { exact: true }).waitFor()
+    assert.equal(app.windows().length, 1)
+    await quietChat.close()
     const report = { avatarSizes: { resizedInPlace: sizes, restoredAfterRestart: true }, syntheticVrm: true, expressionProjection: 'typed fixture phase and synthetic chat reply changed pixels; neutral restored', packagedAvatarOpened: true, live2dLimitationVisible: true, incompleteLive2dRejected: true, personaUnchanged: true, animatedFramesDiffer: true, invalidOverlayRejected: true, externalTextureRejected: true, moved, pinned: true, home: true, syntheticHover: hover, stageFullscreen, rendererMetrics: fullscreenResult.rendererMetrics, fullscreenPreferencePersisted: true, connectedDisplays: displays.displays.length, secondDisplayPlacement: secondDisplay ? 'PASS' : 'NOT RUN', syntheticDisplayRecovery: displayRecovery, hidden: true, closedWithChat: true,
       returnToChat: { actionWindowOnly: true, ignoredProgrammaticClick: true, restoredMinimizedWindow: true,
         sameConversation: true, draftPreserved: true, nativeFocusDisabledOnOverlay: true,

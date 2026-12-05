@@ -7,6 +7,8 @@ const picker = document.querySelector('#avatar-file')
 const pickerButton = document.querySelector('#avatar-picker')
 const save = document.querySelector('#avatar-save')
 const forget = document.querySelector('#avatar-forget')
+const autoShow = document.querySelector('#avatar-autoshow')
+const autoShowKey = 'lia-stage-avatar-autoshow'
 let canvas = document.querySelector('#avatar-canvas')
 const status = document.querySelector('#avatar-status')
 const actions = document.querySelector('#avatar-actions')
@@ -30,6 +32,7 @@ function updateActions() {
   hide.disabled = busy || !presenceOpen
   save.disabled = busy
   forget.disabled = busy || !savedAvatar
+  autoShow.disabled = busy || !savedAvatar
   monitor.disabled = busy || !presenceOpen || monitor.options.length === 0
   size.disabled = busy || !presenceOpen || size.options.length === 0
   for (const command of commands)
@@ -85,9 +88,52 @@ forget.addEventListener('click', () => {
     void changeSavedAvatar(async () => {
       await removeSavedAvatar()
       savedAvatar = false
+      setAutoShow(false)
     }, 'Avatar removido deste perfil.')
   }
 })
+
+function setAutoShow(value) {
+  autoShow.checked = value
+  try {
+    localStorage.setItem(autoShowKey, value ? '1' : '0')
+  }
+  catch {}
+}
+autoShow.addEventListener('change', () => setAutoShow(autoShow.checked))
+
+// Abre a Presença sem montar a prévia; ela só é criada se a seção Avatar for aberta.
+async function showSavedAvatarOnStart() {
+  checkedStorage = true
+  presenceBusy = true
+  updateActions()
+  let failure = 'Não foi possível acessar o avatar salvo.'
+  try {
+    const bytes = await readSavedAvatar()
+    if (!bytes)
+      return
+    savedAvatar = true
+    // Com o avatar já escolhido, uma falha daqui em diante deixa os controles para tentar de novo.
+    selectedAvatar = bytes
+    failure = 'Não foi possível alterar a presença no desktop.'
+    if (!await window.liaStagePresence.open(new Uint8Array(bytes)))
+      throw new Error('presence')
+    presenceOpen = true
+    await refreshMonitors()
+    status.textContent = t('Avatar aberto no desktop.')
+  }
+  catch {
+    checkedStorage = savedAvatar
+    status.textContent = t(failure)
+  }
+  finally {
+    if (details.open && selectedAvatar && !view)
+      await preview(selectedAvatar).catch(() => { status.textContent = t('Não foi possível abrir este avatar. Escolha um arquivo VRM com recursos incorporados.') })
+    presenceBusy = false
+    updateActions()
+    releaseClosedPreview()
+  }
+}
 
 async function refreshMonitors() {
   const state = await window.liaStagePresence.displays()
@@ -251,3 +297,10 @@ details.addEventListener('toggle', () => {
   }
 })
 window.addEventListener('pagehide', () => view?.dispose(), { once: true })
+
+try {
+  autoShow.checked = localStorage.getItem(autoShowKey) === '1'
+}
+catch {}
+if (autoShow.checked)
+  void showSavedAvatarOnStart()
