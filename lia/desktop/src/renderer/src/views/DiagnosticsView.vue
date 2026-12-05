@@ -13,7 +13,7 @@ const props = defineProps<{ api: any, status: any, language?: string }>()
 const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
       title: 'Diagnostics', summary: 'Summary', unknown: 'unknown', yes: 'yes', no: 'no',
-      voiceInstalled: 'Voice system installed', voiceState: 'Voice system state', stageAvailable: 'Stage (companion) available',
+      voiceInstalled: 'Voice system installed', voiceMissing: 'Missing for the local voice', voiceState: 'Voice system state', stageAvailable: 'Stage (companion) available',
       stageState: 'Stage state', voices: 'Imported voices', config: 'Configuration document',
       timings: 'Startup evidence', noTimings: 'no marks recorded yet', bridge: 'Stage contract (read only)',
       paths: 'Canonical paths', userData: 'User data', voiceLibrary: 'Voice library',
@@ -22,7 +22,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
     }
   : {
       title: 'Diagnósticos', summary: 'Resumo', unknown: 'desconhecido', yes: 'sim', no: 'não',
-      voiceInstalled: 'Sistema de voz instalado', voiceState: 'Estado do sistema de voz', stageAvailable: 'Stage (companhia) disponível',
+      voiceInstalled: 'Sistema de voz instalado', voiceMissing: 'Falta para a voz local', voiceState: 'Estado do sistema de voz', stageAvailable: 'Stage (companhia) disponível',
       stageState: 'Estado do stage', voices: 'Vozes importadas', config: 'Documento de configuração',
       timings: 'Evidência de inicialização', noTimings: 'nenhuma marca registrada ainda', bridge: 'Contrato com o stage (somente leitura)',
       paths: 'Caminhos canônicos', userData: 'Dados do usuário', voiceLibrary: 'Biblioteca de vozes',
@@ -31,6 +31,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
     })
 
 type LoadState = 'failed' | 'loading' | 'ready'
+const voiceMissing = ref<string>()
 const timings = ref<{ ms: number, name: string }[]>([])
 const timingsState = ref<LoadState>('loading')
 const bridge = ref<any>(undefined)
@@ -51,7 +52,18 @@ async function load(state: typeof timingsState, read: () => Promise<void>): Prom
 const loadTimings = () => load(timingsState, async () => { timings.value = await props.api?.timings?.() ?? [] })
 const loadBridge = () => load(bridgeState, async () => { bridge.value = await props.api?.bridge?.() })
 
+// The voice card speaks in product words; the component is named here.
+async function loadVoiceMissing(): Promise<void> {
+  try {
+    voiceMissing.value = (await props.api?.voiceEngineState?.())?.missingRequirement
+  }
+  catch {
+    voiceMissing.value = copy.value.unknown
+  }
+}
+
 onMounted(() => {
+  void loadVoiceMissing()
   void loadTimings()
   void loadBridge()
 })
@@ -73,6 +85,7 @@ function row(label: string, value: unknown): { label: string, value: string } {
             v-for="r in [
               row(copy.voiceInstalled, status?.voice?.installed === undefined ? copy.unknown : (status.voice.installed ? copy.yes : copy.no)),
               row(copy.voiceState, status?.voice?.phase),
+              ...(voiceMissing ? [row(copy.voiceMissing, voiceMissing)] : []),
               row(copy.stageAvailable, status?.stage?.available ? copy.yes : copy.no),
               row(copy.stageState, status?.stage?.state?.phase),
               row(copy.voices, status?.voices?.count),

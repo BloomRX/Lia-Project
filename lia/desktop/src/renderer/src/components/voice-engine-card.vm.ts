@@ -65,6 +65,7 @@ export function voiceEngineCardVm(state: LiaVoiceEngineSurfaceState, languagePre
   })
 
   const shortage = state.phase === 'installing' ? undefined : state.diskShortage
+  const lacking = state.phase !== 'installing' && state.missingRequirement !== undefined
 
   return {
     ...(shortage
@@ -75,7 +76,9 @@ export function voiceEngineCardVm(state: LiaVoiceEngineSurfaceState, languagePre
             needed: Math.ceil(shortage.neededBytes / 1_048_576),
           }),
         }
-      : {}),
+      : lacking
+        ? { failureText: voiceEngineText(locale, 'lia.voice.engines.install.requirement') }
+        : {}),
     locale,
     rows,
     title: voiceEngineText(locale, 'lia.voice.engines.title'),

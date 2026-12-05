@@ -471,6 +471,36 @@ describe('Diagnostics load states', () => {
   })
 })
 
+describe('voice install on a computer that lacks a component, in the real DOM', () => {
+  const engines = [{ id: 'kokoro', installed: false, name: 'Kokoro', nameKey: 'lia.voice.engines.kokoro.name', selectable: false, selected: true }]
+  const state = { engines, missingRequirement: 'Python 3.10–3.13', phase: 'error', selectedId: 'kokoro' }
+
+  for (const [language, onCard, onDiagnostics] of [
+    ['pt-BR', 'falta neste computador um componente', 'Falta para a voz local'],
+    ['en-US', 'this computer lacks a component', 'Missing for the local voice'],
+  ] as const) {
+    it(`explains it on the card and names it only in Diagnostics (${language})`, async () => {
+      const api = {
+        productConfig: vi.fn().mockResolvedValue({ snapshot: { preferences: { language } } }),
+        voiceEngineState: vi.fn().mockResolvedValue(state),
+        voiceProvisioningState: vi.fn().mockResolvedValue({ retryable: true, state: 'error' }),
+        onLiaEvent: vi.fn(() => () => {}),
+      }
+      const card = await render(VoiceEngineCard, { props: { api } })
+      await vi.waitFor(() => {
+        const alert = card.container.querySelector('[role=alert]')?.textContent
+        expect(alert).toContain(onCard)
+        expect(alert).not.toContain('Python')
+      })
+      const diagnostics = await render(DiagnosticsView, { props: { api: { voiceEngineState: api.voiceEngineState }, status: {}, language } })
+      await vi.waitFor(() => {
+        expect(diagnostics.container.textContent).toContain(onDiagnostics)
+        expect(diagnostics.container.textContent).toContain('Python 3.10–3.13')
+      })
+    })
+  }
+})
+
 describe('voice install on a full disk, in the real DOM', () => {
   const engines = [{ id: 'kokoro', installed: false, name: 'Kokoro', nameKey: 'lia.voice.engines.kokoro.name', selectable: false, selected: true }]
   const diskShortage = { freeBytes: 120 * 1_048_576, neededBytes: 500 * 1_048_576 }
