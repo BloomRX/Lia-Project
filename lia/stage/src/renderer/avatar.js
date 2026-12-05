@@ -107,25 +107,28 @@ async function showSavedAvatarOnStart() {
   checkedStorage = true
   presenceBusy = true
   updateActions()
+  let failure = 'Não foi possível acessar o avatar salvo.'
   try {
     const bytes = await readSavedAvatar()
     if (!bytes)
       return
     savedAvatar = true
+    // Com o avatar já escolhido, uma falha daqui em diante deixa os controles para tentar de novo.
+    selectedAvatar = bytes
+    failure = 'Não foi possível alterar a presença no desktop.'
     if (!await window.liaStagePresence.open(new Uint8Array(bytes)))
       throw new Error('presence')
-    selectedAvatar = bytes
     presenceOpen = true
     await refreshMonitors()
     status.textContent = t('Avatar aberto no desktop.')
-    if (details.open)
-      await preview(bytes)
   }
   catch {
-    checkedStorage = false
-    status.textContent = t('Não foi possível alterar a presença no desktop.')
+    checkedStorage = savedAvatar
+    status.textContent = t(failure)
   }
   finally {
+    if (details.open && selectedAvatar && !view)
+      await preview(selectedAvatar).catch(() => { status.textContent = t('Não foi possível abrir este avatar. Escolha um arquivo VRM com recursos incorporados.') })
     presenceBusy = false
     updateActions()
     releaseClosedPreview()
