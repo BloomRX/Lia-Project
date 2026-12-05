@@ -17,6 +17,7 @@
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 
+import brandIcon from '../../../../assets/icons/IconAppToolBar.png'
 import LiaStatusChip from './components/lia/LiaStatusChip.vue'
 import AiResourcesView from './views/AiResourcesView.vue'
 import ConfigView from './views/ConfigView.vue'
@@ -158,7 +159,7 @@ onUnmounted(() => unsubscribe?.())
     <!-- Persistent sidebar: brand ONCE (top), nav (middle), settings (footer). -->
     <aside class="sidebar">
       <div class="sidebar-brand">
-        <span class="brand-mark" aria-hidden="true">L</span>
+        <img :src="brandIcon" class="brand-mark" alt="">
         <span class="brand-name">Lia</span>
       </div>
 
@@ -192,15 +193,14 @@ onUnmounted(() => unsubscribe?.())
     </aside>
 
     <div class="main">
-      <!-- Minimal context bar: ONE useful global status (voice readiness,
-           from the provisioning source of truth). No technical-chip rows. -->
-      <header class="contextbar">
+      <!-- Na Home, a voz já aparece junto aos demais estados. -->
+      <header v-if="page !== 'home'" class="contextbar">
         <LiaStatusChip :variant="voiceVariant">
           {{ text.voicePrefix }}: {{ voiceChip.label }}
         </LiaStatusChip>
       </header>
 
-      <main class="stage">
+      <main class="stage" :class="{ 'stage--home': page === 'home' }">
         <!-- Home additionally consumes the shell's readiness facts (same
              source of truth - never a second state model); other views are
              untouched and receive nothing extra. -->
@@ -262,15 +262,10 @@ onUnmounted(() => unsubscribe?.())
   padding: var(--lia-space-1) var(--lia-space-2) var(--lia-space-4);
 }
 .brand-mark {
-  align-items: center;
-  background: linear-gradient(135deg, var(--lia-accent), var(--lia-accent-soft));
-  border-radius: var(--lia-radius-md);
-  color: var(--lia-accent-contrast);
-  display: inline-flex;
-  font-size: var(--lia-text-xl);
-  font-weight: var(--lia-font-bold);
+  display: block;
+  flex: 0 0 36px;
   height: 36px;
-  justify-content: center;
+  object-fit: contain;
   width: 36px;
 }
 .brand-name {
@@ -343,6 +338,10 @@ onUnmounted(() => unsubscribe?.())
   min-width: 0;
   overflow-y: auto;
   padding: var(--lia-space-6);
+}
+
+.stage--home {
+  padding: 0;
 }
 
 /* Functional footer: the bounded never-secret event log strip. */

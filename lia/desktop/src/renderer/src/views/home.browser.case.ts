@@ -14,6 +14,16 @@ function button(container: HTMLElement, label: string) {
 }
 
 describe('Home conversation shutdown', () => {
+  it('keeps the start action busy while the Stage is opening', async () => {
+    const conversar = vi.fn()
+    const screen = await render(HomeView, { props: { api: { conversar }, status: status('starting'), setup: { completed: true } } })
+    const action = button(screen.container, 'Abrindo o palco…')
+    expect(action.disabled).toBe(true)
+    expect(action.getAttribute('aria-busy')).toBe('true')
+    action.click()
+    expect(conversar).not.toHaveBeenCalled()
+  })
+
   it('waits for a confirmed stop, prevents duplicate actions and restores start from refreshed status', async () => {
     let resolveStop!: (value: { phase: string }) => void
     const stopStage = vi.fn(() => new Promise<{ phase: string }>((resolve) => {

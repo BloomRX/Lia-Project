@@ -225,15 +225,14 @@ async function encerrarConversa() {
 
 <template>
   <section class="home" aria-labelledby="home-title">
-    <div class="home-layout">
-      <!-- A. Hero / Lia presence: she is the protagonist (§11-12). The
-           visual slot is structured for the canonical hero image; until it
-           ships as a production asset, the EXISTING wired brand mark fills
-           it - nothing is generated or faked. -->
-      <LiaPanel class="home-hero">
-        <div class="home-hero-visual" aria-label="Lia" role="img">
-          <img :src="liaHero" alt="" class="home-hero-image">
-        </div>
+    <div class="home-composition">
+      <div class="home-hero-visual" aria-hidden="true">
+        <img :src="liaHero" alt="" class="home-hero-image">
+      </div>
+      <div class="home-narrative">
+        <p class="home-greeting">
+          {{ language?.startsWith('en') ? "Hi, I’m" : 'Oi, eu sou a' }}
+        </p>
         <h1 id="home-title" class="home-title">
           Lia
         </h1>
@@ -265,208 +264,259 @@ async function encerrarConversa() {
         <p v-if="error" class="home-error" role="alert">
           {{ error }}
         </p>
-      </LiaPanel>
-
-      <!-- C. Status summary: concise product-level readiness only - never
-           paths or infrastructure internals (§12: no dashboard). -->
-      <LiaPanel class="home-status" aria-labelledby="home-status-title">
-        <h2 id="home-status-title" class="home-status-title">
-          {{ language?.startsWith('en') ? 'Readiness' : 'Prontidão' }}
-        </h2>
-        <div class="home-status-row" role="status" aria-atomic="true">
-          <LiaStatusChip :variant="statusFailed ? 'error' : readinessKnown ? aiChip.variant : 'neutral'">
-            {{ statusFailed ? readinessCopy.failure : readinessKnown ? aiChip.label : readinessCopy.checking }}
-          </LiaStatusChip>
-          <LiaStatusChip :variant="voiceVariant">
-            {{ language?.startsWith('en') ? 'voice' : 'voz' }}: {{ voiceChip.label }}
-          </LiaStatusChip>
-        </div>
-        <div v-if="statusFailed" class="home-recovery">
-          <LiaButton :disabled="statusPending" @click="emit('refresh')">
-            {{ readinessCopy.retry }}
-          </LiaButton>
-          <LiaButton @click="emit('open-diagnostics')">
-            {{ readinessCopy.diagnostics }}
-          </LiaButton>
-        </div>
-        <p v-else-if="blockerHint" id="home-readiness-hint" class="home-hint">
-          {{ blockerHint }}
-        </p>
-      </LiaPanel>
-
-      <!-- Phase 8.0A-5: minimal first-run choice - one compact panel, shown
-           until the canonical setup marker is done. It NEVER blocks the
-           hero or the status surfaces, and choosing never leaves Home. -->
-      <LiaPanel v-if="firstRunVisible" class="home-first-run">
-        <h2 class="home-first-run-title">
-          {{ firstRunCopy.title }}
-        </h2>
-        <div class="home-first-run-choices">
-          <div class="home-first-run-choice">
-            <LiaButton variant="primary" :disabled="firstRunBusy" @click="chooseFirstRun('complete')">
-              {{ firstRunCopy.complete }}
-            </LiaButton>
-            <p class="home-first-run-note">
-              {{ firstRunCopy.completeNote }}
-            </p>
+        <section class="home-status" aria-labelledby="home-status-title">
+          <h2 id="home-status-title" class="home-status-title">
+            {{ language?.startsWith('en') ? 'Readiness' : 'Prontidão' }}
+          </h2>
+          <div class="home-status-row" role="status" aria-atomic="true">
+            <LiaStatusChip :variant="statusFailed ? 'error' : readinessKnown ? aiChip.variant : 'neutral'">
+              {{ statusFailed ? readinessCopy.failure : readinessKnown ? aiChip.label : readinessCopy.checking }}
+            </LiaStatusChip>
+            <LiaStatusChip :variant="voiceVariant">
+              {{ language?.startsWith('en') ? 'voice' : 'voz' }}: {{ voiceChip.label }}
+            </LiaStatusChip>
           </div>
-          <div class="home-first-run-choice">
-            <LiaButton :disabled="firstRunBusy" @click="chooseFirstRun('textOnly')">
-              {{ firstRunCopy.textOnly }}
+          <div v-if="statusFailed" class="home-recovery">
+            <LiaButton :disabled="statusPending" @click="emit('refresh')">
+              {{ readinessCopy.retry }}
             </LiaButton>
-            <p class="home-first-run-note">
-              {{ firstRunCopy.textOnlyNote }}
-            </p>
+            <LiaButton @click="emit('open-diagnostics')">
+              {{ readinessCopy.diagnostics }}
+            </LiaButton>
           </div>
-        </div>
-      </LiaPanel>
+          <p v-else-if="blockerHint" id="home-readiness-hint" class="home-hint">
+            {{ blockerHint }}
+          </p>
+        </section>
+        <LiaPanel v-if="firstRunVisible" class="home-first-run">
+          <h2 class="home-first-run-title">
+            {{ firstRunCopy.title }}
+          </h2>
+          <div class="home-first-run-choices">
+            <div class="home-first-run-choice">
+              <LiaButton variant="primary" :disabled="firstRunBusy" @click="chooseFirstRun('complete')">
+                {{ firstRunCopy.complete }}
+              </LiaButton>
+              <p class="home-first-run-note">
+                {{ firstRunCopy.completeNote }}
+              </p>
+            </div>
+            <div class="home-first-run-choice">
+              <LiaButton :disabled="firstRunBusy" @click="chooseFirstRun('textOnly')">
+                {{ firstRunCopy.textOnly }}
+              </LiaButton>
+              <p class="home-first-run-note">
+                {{ firstRunCopy.textOnlyNote }}
+              </p>
+            </div>
+          </div>
+        </LiaPanel>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-/* Spacious, character-first Home on semantic tokens only. */
+.home {
+  container-type: inline-size;
+  display: grid;
+  min-block-size: 100%;
+  min-width: 0;
+}
+
+.home-composition {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  background:
+    radial-gradient(ellipse at 61% 64%, color-mix(in srgb, var(--lia-accent) 10%, transparent), transparent 63%),
+    var(--lia-bg-app);
+}
+
+.home-hero-visual {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: clamp(252px, 73cqi, 355px);
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 52%, var(--lia-bg-app) 67%, transparent);
+}
+
+.home-hero-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 46% 42%;
+}
+
+.home-narrative {
+  min-width: 0;
+  color: var(--lia-text-primary);
+  overflow-wrap: anywhere;
+  padding: clamp(224px, 65cqi, 310px) var(--lia-space-6) var(--lia-space-8);
+}
+
+.home-greeting {
+  margin: 0 0 var(--lia-space-1);
+  color: var(--lia-accent-soft);
+  font-size: var(--lia-text-xl);
+  font-weight: var(--lia-font-medium);
+}
+
+.home-title {
+  margin: 0;
+  font-size: clamp(70px, 10cqi, 112px);
+  font-weight: var(--lia-font-bold);
+  line-height: 0.95;
+  letter-spacing: -0.075em;
+  text-shadow: 0 5px 30px var(--lia-bg-app);
+}
+
+.home-subtitle {
+  margin: var(--lia-space-3) 0 0;
+  color: var(--lia-text-secondary);
+  font-size: var(--lia-text-xl);
+  line-height: 1.4;
+}
+
+.home-action {
+  min-block-size: 48px;
+  max-inline-size: 100%;
+  margin-block-start: var(--lia-space-6);
+  padding-inline: var(--lia-space-6);
+  font-size: var(--lia-text-lg);
+}
+
+.home-stop-action {
+  display: block;
+  margin-block-start: var(--lia-space-3);
+}
+
+.home-status,
+.home-first-run {
+  margin-block-start: var(--lia-space-4);
+}
+
+.home-status-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.home-status-row,
 .home-recovery {
   display: flex;
   flex-wrap: wrap;
   gap: var(--lia-space-2);
+}
+
+.home-status-row :deep(.lia-status-chip) {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  background: color-mix(in srgb, var(--lia-bg-app) 82%, transparent);
+}
+
+.home-status-row :deep(.lia-status-chip__dot) {
+  flex-shrink: 0;
+}
+
+.home-recovery {
   margin-block-start: var(--lia-space-3);
 }
-.home {
-  container-type: inline-size;
-  margin: 0 auto;
-  max-width: 1120px;
-  min-width: 0;
-}
 
-.home-layout {
-  display: grid;
-  gap: var(--lia-space-4);
-  grid-template-areas: "hero" "status" "setup";
-  grid-template-columns: minmax(0, 1fr);
-}
-
-/* A. Hero ------------------------------------------------------------ */
-.home-hero {
-  --lia-home-visual-size: clamp(160px, 38cqi, 274px);
-  grid-area: hero;
-  border-color: var(--lia-border-accent);
-  position: relative;
-  overflow: hidden;
-  align-items: center;
-  display: flex;
-  flex-direction: column;
-  padding: var(--lia-home-visual-size) var(--lia-space-6) var(--lia-space-6);
-  text-align: center;
-}
-
-/* The hero visual SLOT: sized for the canonical Lia image (a later
-   production asset); the wired brand mark occupies it until then. */
-.home-hero-visual {
-  position: absolute;
-  inset: 0 0 auto;
-  height: var(--lia-home-visual-size);
-  overflow: hidden;
-  mask-image: linear-gradient(var(--lia-text-primary) 76%, transparent);
-}
-.home-hero-image {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 28%;
-}
-
-.home-title {
-  text-shadow: 0 0 28px var(--lia-accent);
-  font-size: var(--lia-text-2xl);
-  font-weight: var(--lia-font-bold);
-  letter-spacing: 0.5px;
-  margin: var(--lia-space-4) 0 0;
-}
-.home-subtitle {
-  color: var(--lia-text-secondary);
+.home-hint,
+.home-error,
+.home-feedback,
+.home-first-run-note {
+  margin: var(--lia-space-2) 0 0;
   font-size: var(--lia-text-md);
-  margin: var(--lia-space-1) 0 0;
+  line-height: 1.45;
 }
 
-/* B. Primary action --------------------------------------------------- */
-.home-action {
-  font-size: var(--lia-text-lg);
-  margin-top: var(--lia-space-6);
-  padding: var(--lia-space-3) var(--lia-space-8);
+.home-hint {
+  color: var(--lia-status-warning);
 }
+
 .home-error {
   color: var(--lia-status-error);
-  font-size: var(--lia-text-sm);
-  margin: var(--lia-space-3) 0 0;
-}
-.home-stop-action {
-  margin-top: var(--lia-space-3);
-}
-.home-feedback {
-  color: var(--lia-text-secondary);
-  font-size: var(--lia-text-sm);
-  margin: var(--lia-space-3) 0 0;
 }
 
-/* C. Status summary ----------------------------------------------------- */
-.home-status {
-  align-self: start;
-  grid-area: status;
+.home-feedback,
+.home-first-run-note {
+  color: var(--lia-text-secondary);
 }
-.home-status-title {
+
+.home-first-run {
+  padding: var(--lia-space-3);
+  background: color-mix(in srgb, var(--lia-bg-surface) 91%, transparent);
+}
+
+.home-first-run-title {
+  margin: 0 0 var(--lia-space-2);
   font-size: var(--lia-text-md);
-  font-weight: var(--lia-font-medium);
-  margin: 0 0 var(--lia-space-3);
+  font-weight: var(--lia-font-bold);
 }
-.home-status-row {
+
+.home-first-run-choices {
   display: flex;
   flex-wrap: wrap;
   gap: var(--lia-space-3);
 }
-.home-hint {
-  color: var(--lia-status-warning);
-  font-size: var(--lia-text-sm);
-  margin: var(--lia-space-3) 0 0;
-}
 
-/* 8.0A-5 first-run choice: compact, non-blocking, token-only. */
-.home-first-run {
-  grid-area: setup;
-}
-.home-first-run-title {
-  font-size: var(--lia-text-lg);
-  font-weight: var(--lia-font-medium);
-  margin: 0 0 var(--lia-space-4);
-}
-.home-first-run-choices {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--lia-space-6);
-}
 .home-first-run-choice {
-  align-items: flex-start;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: var(--lia-space-2);
-  min-inline-size: min(100%, 220px);
+  flex: 1 1 105px;
+  min-width: 0;
 }
 
-@container (min-width: 720px) {
-  .home-layout {
-    gap: var(--lia-space-6);
-    grid-template-areas: "hero status" "setup setup";
-    grid-template-columns: minmax(0, 2fr) minmax(15rem, 1fr);
-  }
-
-  .home-hero {
-    --lia-home-visual-size: clamp(224px, 30cqi, 340px);
-  }
-}
 .home-first-run-note {
-  color: var(--lia-text-secondary);
   font-size: var(--lia-text-sm);
-  margin: 0;
+}
+
+@container (min-width: 550px) {
+  .home-hero-visual {
+    inset: 0 0 0 auto;
+    width: 77%;
+    height: auto;
+    mask-image: linear-gradient(90deg, transparent, black 52%);
+  }
+
+  .home-hero-image {
+    object-position: 35% 50%;
+  }
+
+  .home-narrative {
+    max-width: 44%;
+    padding: var(--lia-space-6) 0 var(--lia-space-6) var(--lia-space-8);
+  }
+}
+
+@container (min-width: 900px) {
+  .home-hero-visual {
+    inset: 0 auto 0 0;
+    width: 83%;
+    mask-image: linear-gradient(90deg, black 58%, transparent);
+  }
+
+  .home-hero-image {
+    object-position: 35% 49%;
+  }
+
+  .home-narrative {
+    margin-inline-start: 55%;
+    max-width: 420px;
+    padding: var(--lia-space-8) var(--lia-space-6);
+  }
+}
+
+@media (forced-colors: active) {
+  .home-hero-visual {
+    display: none;
+  }
 }
 </style>

@@ -41,10 +41,9 @@ describe('home uses the 8.0A foundation (A)', () => {
       '--lia-space-6',
       '--lia-space-8',
       '--lia-text-md',
-      '--lia-text-2xl',
+      '--lia-text-xl',
       '--lia-text-secondary',
       '--lia-accent',
-      '--lia-border-accent',
       '--lia-font-bold',
       '--lia-status-error',
       '--lia-status-warning',
@@ -155,10 +154,12 @@ describe('home fits the shell (H)', () => {
     expect(source).toMatch(/<template>\s*<section class="home" aria-labelledby="home-title">/)
     const styleBlock = source.slice(source.indexOf('<style scoped>'))
     // Bounded + centered inside the stage; never forces a width.
-    expect(styleBlock).toContain('max-width: 1120px')
     expect(styleBlock).toContain('container-type: inline-size')
-    expect(styleBlock).toContain('grid-template-areas: "hero status" "setup setup"')
-    expect(styleBlock).toContain('margin: 0 auto')
+    expect(styleBlock).toContain('min-block-size: 100%')
+    expect(styleBlock).toContain('@container (min-width: 550px)')
+    expect(styleBlock).toContain('@container (min-width: 900px)')
+    expect(source).toContain('<div class="home-hero-visual" aria-hidden="true">')
+    expect(source).not.toContain('<LiaPanel class="home-hero">')
     expect(styleBlock).toContain('min-width: 0')
     // Wrapping chips never create a horizontal overflow line.
     expect(styleBlock).toContain('flex-wrap: wrap')

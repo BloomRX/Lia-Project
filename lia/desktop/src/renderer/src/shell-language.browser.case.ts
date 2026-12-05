@@ -52,6 +52,18 @@ afterEach(() => {
 })
 
 describe('saved Launcher language in the real DOM', () => {
+  it('uses the app artwork and exposes one voice status on the immersive Home', async () => {
+    fixture()
+    const screen = await render(App)
+    const mark = screen.container.querySelector<HTMLImageElement>('img.brand-mark')
+    expect(mark?.getAttribute('src')).toContain('IconAppToolBar')
+    expect(mark?.alt).toBe('')
+    expect(screen.container.querySelector('.contextbar')).toBeNull()
+    expect([...screen.container.querySelectorAll('.lia-status-chip')].filter(chip => chip.textContent?.includes('voz:'))).toHaveLength(1)
+    button(screen.container, 'Configuração').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')?.textContent).toContain('voz:'))
+  })
+
   it('distinguishes a failed readiness read from setup and recovers through one explicit retry', async () => {
     const { api } = fixture()
     const retry = Promise.withResolvers<{ ai: { ready: boolean } }>()

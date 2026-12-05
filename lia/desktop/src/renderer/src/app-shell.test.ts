@@ -27,6 +27,8 @@ describe('app shell structure (8.0A-2)', () => {
     expect(template.match(/sidebar-brand/g)?.length).toBe(1)
     expect(template.match(/brand-name/g)?.length).toBe(1)
     expect(template.match(/brand-mark/g)?.length).toBe(1)
+    expect(template).toContain('<img :src="brandIcon" class="brand-mark" alt="">')
+    expect(source).toContain('assets/icons/IconAppToolBar.png')
     // The brand lives in the SIDEBAR, not the top/context bar.
     const sidebarAt = template.indexOf('class="sidebar"')
     expect(template.indexOf('sidebar-brand')).toBeGreaterThan(sidebarAt)
@@ -83,6 +85,7 @@ describe('app shell structure (8.0A-2)', () => {
     // Rendered through the LiaStatusChip primitive with the shared mapping.
     expect(source).toContain('<LiaStatusChip :variant="voiceVariant">')
     expect(source).toContain('{{ text.voicePrefix }}: {{ voiceChip.label }}')
+    expect(source).toContain('<header v-if="page !== \'home\'" class="contextbar">')
   })
 
   it('f: the shell consumes the 8.0A-1 tokens and primitives (no hand-rolled palette)', () => {
@@ -97,8 +100,6 @@ describe('app shell structure (8.0A-2)', () => {
       '--lia-border-accent',
       '--lia-text-primary',
       '--lia-text-secondary',
-      '--lia-accent',
-      '--lia-radius-md',
       '--lia-space-2',
       '--lia-focus-ring',
       '--lia-transition-fast',
