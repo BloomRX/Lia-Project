@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import LiaButton from '../components/lia/LiaButton.vue'
+import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
@@ -15,7 +16,7 @@ const props = defineProps<{ api: any, status?: any, language?: string }>()
 const english = computed(() => pickVoiceEngineLocale(props.language) === 'en-US')
 const text = computed(() => english.value
   ? {
-      title: 'Artificial intelligence',
+      title: 'AI & Resources',
       intro: 'Choose the AI service Lia uses to chat. The connection is saved on this computer and shared with conversation and tools.',
       onePerProvider: 'One connection per service. To change the key or the model, edit it here.',
       loading: 'Loading providers…',
@@ -80,7 +81,7 @@ const text = computed(() => english.value
       removed: 'Connection removed.',
     }
   : {
-      title: 'Inteligência artificial',
+      title: 'IA & Recursos',
       intro: 'Escolha o serviço de IA que a Lia usa para conversar. A conexão fica guardada neste computador e é compartilhada com a conversa e as ferramentas.',
       onePerProvider: 'Uma conexão por serviço. Para trocar a chave ou o modelo, edite aqui.',
       loading: 'Carregando provedores…',
@@ -170,6 +171,7 @@ const notice = ref<{ key: keyof typeof text.value } | { code: string }>()
 const stageRunning = ref(false)
 const hasKey = ref(false)
 const selected = ref(false)
+const configuring = ref(false)
 const connectionId = ref('')
 const revision = ref(0)
 const savedBaseUrl = ref('')
@@ -310,6 +312,7 @@ async function loadProvider(definitionId: string) {
 }
 
 async function selectProvider(provider: ProviderCard) {
+  configuring.value = true
   if (provider.availability !== 'ready' || busy.value || provider.definitionId === activeId.value)
     return
   busy.value = 'provider'
@@ -518,10 +521,19 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="ai-resources" :aria-busy="loading || !!busy">
-    <header>
-      <h2>{{ text.title }}</h2>
-      <p>{{ text.intro }}</p>
+    <header class="editorial-heading">
+      <LiaGlyph name="ai" />
+      <div><h2>{{ text.title }}</h2><p>{{ text.intro }}</p></div>
     </header>
+    <section v-if="activeProvider && !loading" class="lia-ai-overview" aria-labelledby="ai-overview-title">
+      <LiaGlyph name="ai" />
+      <div>
+        <h3 id="ai-overview-title">{{ language?.startsWith('en') ? 'Lia’s intelligence' : 'Inteligência da Lia' }}</h3>
+        <p v-if="selected && savedModelId" class="lia-ai-model">{{ savedModelId }}</p>
+        <p v-else>{{ text.notConfigured }}</p>
+        <p class="hint">{{ localOnly ? text.localLabel : activeProvider.label }}</p>
+      </div>
+    </section>
     <p v-if="loading" role="status">
       {{ text.loading }}
     </p>
@@ -563,6 +575,8 @@ onBeforeUnmount(() => {
         {{ text.readingConnection }}
       </p>
       <LiaPanel v-else-if="activeProvider && manageable" class="connection-panel">
+        <details class="connection-settings" :open="configuring || !selected">
+          <summary>{{ language?.startsWith('en') ? 'Connection settings' : 'Configurar conexão' }}</summary>
         <p v-if="localOnly" class="hint">
           {{ text.localPreparation }}
         </p>
@@ -657,6 +671,7 @@ onBeforeUnmount(() => {
         <details class="advanced">
           <summary>{{ text.details }}</summary><p>{{ localOnly ? text.localTestDetails : text.detailHelp }}</p>
         </details>
+        </details>
       </LiaPanel>
       <p v-else-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">
         {{ feedback }}
@@ -669,6 +684,10 @@ onBeforeUnmount(() => {
 .ai-resources { container-type: inline-size; max-width: 1120px; color: var(--lia-text-primary); }
 .ai-resources header { margin-bottom: var(--lia-space-6); }
 .ai-resources header p, .hint, .advanced { color: var(--lia-text-secondary); }
+.lia-ai-overview { display: flex; align-items: center; gap: 18px; padding: 20px; margin-bottom: 16px; border-radius: var(--lia-radius-lg); background: var(--lia-editorial-panel); border: 1px solid var(--lia-border-subtle); }
+.lia-ai-overview h3, .lia-ai-overview p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.lia-ai-overview > svg { align-self: start; }
+.lia-ai-model { font-size: var(--lia-text-xl); font-weight: var(--lia-font-bold); }
 .ai-workspace { display: grid; gap: var(--lia-space-4); align-items: start; }
 .provider-panel, .connection-panel { min-width: 0; }
 @container (min-width: 760px) {
@@ -694,4 +713,5 @@ onBeforeUnmount(() => {
 .advanced { margin-top: var(--lia-space-6); }
 .current { display: grid; gap: var(--lia-space-1); margin: 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
+.connection-settings > summary { padding-block: 4px 12px; font-weight: 600; }
 </style>

@@ -16,6 +16,7 @@ import { computed, ref } from 'vue'
 import liaHero from '../../../../../assets/character/LiaHeroImage.png'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
+import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaStatusChip from '../components/lia/LiaStatusChip.vue'
 
 import { voiceStatusChipVariant, voiceStatusChipVm } from '../components/voice-engine-card.vm'
@@ -234,7 +235,7 @@ async function encerrarConversa() {
           {{ language?.startsWith('en') ? "Hi, I’m" : 'Oi, eu sou a' }}
         </p>
         <h1 id="home-title" class="home-title">
-          Lia
+          Lia <LiaGlyph name="heart" class="home-heart" />
         </h1>
         <p class="home-subtitle">
           {{ language?.startsWith('en') ? 'your desktop companion' : 'sua companhia de desktop' }}
@@ -248,6 +249,7 @@ async function encerrarConversa() {
           :aria-describedby="blockerHint && !statusFailed ? 'home-readiness-hint' : undefined"
           @click="conversar"
         >
+          <LiaGlyph name="chat" />
           {{ statusFailed ? readinessCopy.talk : conversationLabel }}
         </LiaButton>
         <LiaButton
@@ -366,13 +368,18 @@ async function encerrarConversa() {
   font-weight: var(--lia-font-medium);
 }
 
+.home-heart { color: var(--lia-accent); inline-size: .42em; block-size: .42em; vertical-align: .12em; filter: drop-shadow(0 0 12px var(--lia-editorial-glow)); }
 .home-title {
+  width: fit-content;
+  background: var(--lia-editorial-title-ink);
+  background-clip: text;
+  color: transparent;
   margin: 0;
   font-size: clamp(70px, 10cqi, 112px);
   font-weight: var(--lia-font-bold);
   line-height: 0.95;
   letter-spacing: -0.075em;
-  text-shadow: 0 5px 30px var(--lia-bg-app);
+  filter: drop-shadow(0 5px 13px var(--lia-editorial-shadow));
 }
 
 .home-subtitle {
@@ -383,7 +390,11 @@ async function encerrarConversa() {
 }
 
 .home-action {
-  min-block-size: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--lia-space-2);
+  min-block-size: 52px;
   max-inline-size: 100%;
   margin-block-start: var(--lia-space-6);
   padding-inline: var(--lia-space-6);
@@ -545,8 +556,8 @@ async function encerrarConversa() {
   }
 
   .home-narrative {
-    margin-inline-start: 57.5%;
-    max-width: 420px;
+    margin-inline-start: 53%;
+    max-width: 455px;
     padding: var(--lia-space-8) var(--lia-space-6);
   }
 }

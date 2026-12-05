@@ -336,6 +336,10 @@ async function bootstrap(): Promise<void> {
     backgroundColor: '#0d0a12',
     height: 860,
     title: 'Lia',
+    ...(process.platform === 'win32' && {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#17101e', symbolColor: '#e6dff8', height: 44 },
+    }),
     webPreferences: {
       ...LIA_MAIN_WEB_PREFERENCES,
       preload: join(import.meta.dirname, '../preload/index.cjs'),

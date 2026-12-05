@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import LiaButton from '../components/lia/LiaButton.vue'
+import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
@@ -108,10 +109,11 @@ const rows = computed(() => [
 
 <template>
   <section class="diag" aria-labelledby="diagnostics-title">
-    <header class="diag-header">
-      <h2 id="diagnostics-title">
-        {{ copy.title }}
-      </h2>
+    <header class="diag-header editorial-heading">
+      <div class="diag-heading-copy">
+        <LiaGlyph name="diagnostics" />
+        <h2 id="diagnostics-title">{{ copy.title }}</h2>
+      </div>
       <LiaButton type="button" :disabled="reading" @click="refreshReadings">
         {{ reading ? copy.refreshPending : copy.refresh }}
       </LiaButton>
@@ -121,16 +123,12 @@ const rows = computed(() => [
       <h3 id="diagnostics-summary-title">
         {{ copy.summary }}
       </h3>
-      <table>
-        <tbody>
-          <tr v-for="r in rows" :key="r.label">
-            <th scope="row" class="dim">
-              {{ r.label }}
-            </th>
-            <td>{{ r.value }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <dl class="diag-facts">
+        <div v-for="r in rows" :key="r.label">
+          <dt class="dim">{{ r.label }}</dt>
+          <dd>{{ r.value }}</dd>
+        </div>
+      </dl>
       <p v-if="voiceState === 'failed'" role="alert">
         {{ copy.voiceFailed }}
       </p>
@@ -206,6 +204,11 @@ const rows = computed(() => [
 
 <style scoped>
 .diag { display: flex; flex-direction: column; gap: var(--lia-space-4); max-width: 960px; }
+.diag-heading-copy { display: flex; align-items: center; gap: 14px; }
+.diag-heading-copy > svg { color: var(--lia-accent); width: 31px; height: 31px; }
+.diag-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: var(--lia-space-3); margin: var(--lia-space-3) 0 0; }
+.diag-facts > div { padding: 12px 14px; background: var(--lia-foundation-input); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); }
+.diag-facts dd { margin: 3px 0 0; font-weight: var(--lia-font-medium); }
 .diag-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--lia-space-3); }
 .diag-readings {
   display: grid;

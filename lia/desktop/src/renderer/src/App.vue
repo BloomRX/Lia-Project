@@ -17,7 +17,9 @@
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
+import portrait from '../../../../assets/character/LiaHeroImage.png'
 import brandIcon from '../../../../assets/icons/IconAppToolBar.png'
+import LiaGlyph from './components/lia/LiaGlyph.vue'
 import LiaStatusChip from './components/lia/LiaStatusChip.vue'
 import AiResourcesView from './views/AiResourcesView.vue'
 import ConfigView from './views/ConfigView.vue'
@@ -117,11 +119,11 @@ const voiceVariant = computed(() => voiceStatusChipVariant(voiceChip.value.tone)
  * The persistent middle navigation. Global settings intentionally live in
  * the sidebar FOOTER gear (§7) - every destination stays reachable.
  */
-const nav = computed<{ icon: string, id: Page, label: string }[]>(() => [
-  { icon: '●', id: 'home', label: text.value.home },
-  { icon: '✦', id: 'ai', label: text.value.ai },
-  { icon: '🎙', id: 'voice', label: text.value.voice },
-  { icon: '◧', id: 'diagnostics', label: text.value.diagnostics },
+const nav = computed<{ id: Page, label: string }[]>(() => [
+  { id: 'home', label: text.value.home },
+  { id: 'ai', label: text.value.ai },
+  { id: 'voice', label: text.value.voice },
+  { id: 'diagnostics', label: text.value.diagnostics },
 ])
 
 const current = computed(() => {
@@ -161,12 +163,17 @@ watch(page, (destination) => {
 
 <template>
   <div class="shell">
-    <!-- Persistent sidebar: brand ONCE (top), nav (middle), settings (footer). -->
-    <aside class="sidebar">
+    <header class="lia-titlebar">
       <div class="sidebar-brand">
         <img :src="brandIcon" class="brand-mark" alt="">
-        <span class="brand-name">Lia</span>
+        <span><strong class="brand-name">Lia</strong><small>{{ language?.startsWith('en') ? 'Your desktop companion' : 'Sua companhia de desktop' }}</small></span>
       </div>
+      <div v-if="page !== 'home'" class="contextbar">
+        <LiaStatusChip :variant="voiceVariant">{{ text.voicePrefix }}: {{ voiceChip.label }}</LiaStatusChip>
+      </div>
+    </header>
+    <!-- Persistent sidebar: brand ONCE (top), nav (middle), settings (footer). -->
+    <aside class="sidebar">
 
       <nav class="sidebar-nav">
         <button
@@ -174,10 +181,11 @@ watch(page, (destination) => {
           :key="item.id"
           class="nav-item"
           :class="{ active: page === item.id }"
+          :aria-current="page === item.id ? 'page' : undefined"
           :aria-label="item.label"
           @click="page = item.id"
         >
-          <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
+          <LiaGlyph :name="item.id" class="nav-icon" />
           <span class="nav-label">{{ item.label }}</span>
         </button>
       </nav>
@@ -191,21 +199,17 @@ watch(page, (destination) => {
           :aria-label="text.settings"
           @click="page = 'config'"
         >
-          <span class="nav-icon" aria-hidden="true">⚙</span>
+          <LiaGlyph name="settings" class="nav-icon" />
           <span class="nav-label">{{ text.settings }}</span>
         </button>
       </div>
     </aside>
 
     <div class="main">
-      <!-- Na Home, a voz já aparece junto aos demais estados. -->
-      <header v-if="page !== 'home'" class="contextbar">
-        <LiaStatusChip :variant="voiceVariant">
-          {{ text.voicePrefix }}: {{ voiceChip.label }}
-        </LiaStatusChip>
-      </header>
-
-      <main class="stage" :class="{ 'stage--home': page === 'home' }">
+      <main class="stage" :class="{ 'stage--home': page === 'home', 'stage--editorial': page === 'ai' || page === 'voice' }">
+        <div v-if="page === 'ai' || page === 'voice'" class="editorial-art" aria-hidden="true">
+          <img :src="portrait" alt="">
+        </div>
         <!-- Home additionally consumes the shell's readiness facts (same
              source of truth - never a second state model); other views are
              untouched and receive nothing extra. -->
@@ -244,8 +248,10 @@ watch(page, (destination) => {
 .shell {
   background: var(--lia-bg-app);
   color: var(--lia-text-primary);
-  display: flex;
+  display: grid;
+  grid-template: 'title title' 76px 'nav view' minmax(0, 1fr) / 192px minmax(0, 1fr);
   height: 100vh;
+  overflow: hidden;
 }
 
 /* ---- Sidebar ---------------------------------------------------------- */
@@ -256,7 +262,8 @@ watch(page, (destination) => {
   flex-direction: column;
   flex-shrink: 0;
   padding: var(--lia-space-4) var(--lia-space-3);
-  width: 180px;
+  grid-area: nav;
+  width: auto;
 }
 
 /* The ONE brand surface (§6): compact mark + name, top-left, never repeated. */
@@ -264,7 +271,7 @@ watch(page, (destination) => {
   align-items: center;
   display: flex;
   gap: var(--lia-space-3);
-  padding: var(--lia-space-1) var(--lia-space-2) var(--lia-space-4);
+  padding: 0;
 }
 .brand-mark {
   display: block;
@@ -321,6 +328,8 @@ watch(page, (destination) => {
 
 /* ---- Main column ------------------------------------------------------- */
 .main {
+  grid-area: view;
+  min-height: 0;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -339,15 +348,65 @@ watch(page, (destination) => {
 
 /* Content stage: consistent token spacing, independent scroll. */
 .stage {
+  position: relative;
+  isolation: isolate;
   flex: 1;
   min-width: 0;
   overflow-y: auto;
   padding: var(--lia-space-6);
 }
 
-.stage--home {
-  padding: 0;
+.stage--home { padding: 0; }
+.lia-titlebar {
+  grid-area: title;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 max(24px, calc(100vw - env(titlebar-area-width, 100vw) + 18px)) 0 24px;
+  background: var(--lia-editorial-titlebar);
+  border-bottom: 1px solid var(--lia-border-subtle);
+  -webkit-app-region: drag;
 }
+.lia-titlebar small { display: block; color: var(--lia-text-secondary); }
+.lia-titlebar .contextbar { -webkit-app-region: no-drag; padding: 0; background: transparent; border: 0; }
+.brand-mark { width: 44px; height: 44px; flex-basis: 44px; }
+.sidebar { background: var(--lia-editorial-sidebar); }
+.sidebar-nav { gap: 8px; }
+.nav-item { border: 1px solid transparent; min-height: 46px; }
+.nav-icon { color: var(--lia-accent-soft); width: 22px; }
+.nav-item.active { background: var(--lia-editorial-active); box-shadow: inset 0 0 16px var(--lia-editorial-glow-subtle); }
+.nav-item.active .nav-icon { color: var(--lia-accent); }
+.editorial-art {
+  position: absolute;
+  inset: 0 0 auto auto;
+  width: 49%;
+  height: 100%;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, var(--lia-editorial-mask) 35%);
+}
+.editorial-art img { width: 100%; height: 100%; object-fit: cover; object-position: 44% center; }
+.stage--editorial { padding-right: clamp(280px, 33vw, 470px); }
+@media (max-width: 1080px) {
+  .shell { grid-template-columns: 152px minmax(0, 1fr); }
+  .stage--editorial { padding-right: clamp(150px, 24vw, 234px); }
+  .editorial-art { width: 54%; }
+  .editorial-art img { object-position: 43% center; }
+}
+@media (max-width: 760px) {
+  .shell { grid-template-columns: 64px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr); }
+  .nav-label { display: none; }
+  .sidebar { padding: 12px 8px; }
+  .nav-item { justify-content: center; padding-inline: 0; }
+  .stage--editorial { padding-right: var(--lia-space-6); }
+  .editorial-art { width: 68%; height: 310px; opacity: .34; mask-image: linear-gradient(125deg, transparent, var(--lia-editorial-mask) 64%, transparent); }
+}
+@media (max-width: 530px) {
+  .lia-titlebar small { display: none; }
+}
+
 
 /* Functional footer: the bounded never-secret event log strip. */
 .logbar {

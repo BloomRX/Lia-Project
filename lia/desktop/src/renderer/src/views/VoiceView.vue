@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import LiaButton from '../components/lia/LiaButton.vue'
+import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import VoiceEngineCard from '../components/VoiceEngineCard.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
@@ -29,7 +30,7 @@ const emit = defineEmits<{ (e: 'refresh'): void }>()
 
 const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
-      title: 'Voice',
+      title: 'Lia’s voice',
       intro: 'Choose how Lia speaks and how your voice is transcribed.',
       synthesisHeading: 'How Lia speaks',
       recognitionHeading: 'How Lia listens',
@@ -127,7 +128,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       },
     }
   : {
-      title: 'Voz',
+      title: 'Voz da Lia',
       intro: 'Escolha como a Lia fala e como sua voz é transcrita.',
       synthesisHeading: 'Como a Lia fala',
       recognitionHeading: 'Como a Lia ouve',
@@ -566,11 +567,9 @@ async function importVoice() {
 <template>
   <section class="voice">
     <!-- 8.0A-4 page header: product words, no implementation jargon. -->
-    <header class="voice-header">
-      <h2>{{ copy.title }}</h2>
-      <p class="voice-intro">
-        {{ copy.intro }}
-      </p>
+    <header class="voice-header editorial-heading">
+      <LiaGlyph name="voice" />
+      <div><h2>{{ copy.title }}</h2><p class="voice-intro">{{ copy.intro }}</p></div>
     </header>
 
     <div class="voice-workspace">
