@@ -256,7 +256,7 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
   async function saveTurn(result: Extract<StageChatResult, { ok: true }>, route: string, text: string, reusable: boolean): Promise<StageChatResult> {
     try {
       const sources = result.contextSources?.filter(source => source.kind !== 'markdown')
-      await storage?.append({ route, user: text, assistant: result.text.slice(0, 8_000), reusable,
+      await storage?.append({ route, user: text, assistant: result.text, reusable,
         ...(sources?.length ? { contextSources: sources } : {}) })
       return result
     }
