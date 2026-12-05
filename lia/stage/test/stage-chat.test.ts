@@ -86,6 +86,39 @@ test('clock permission is opt-in and unknown tool calls cannot trigger a follow-
   assert.equal(requests.length, 2)
 })
 
+for (const [place, limit] of [['local', 300_000], ['remote', 120_000]] as const) {
+  test(`waits for a slow ${place} reply well past the runtime default and still gives up`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const url = new URL('https://api.groq.com/openai/v1')
+    const transport = place === 'local'
+      ? { ...record, baseUrl: 'http://127.0.0.1:1234/v1' }
+      : { ...record, providerId: 'groq', definitionId: 'groq', baseUrl: url.href, credentialRef: { scope: 'groq', key: 'apiKey' as const } }
+    const asked = Promise.withResolvers<void>()
+    const send = createStageChat({
+      async fetch(_url, input) {
+        asked.resolve()
+        return await new Promise<Response>((_resolve, reject) => input?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+      },
+      readCredential: () => bindCredential('groq', url, 'stage-synthetic-token', 'chat'),
+      async readProduct() {
+        return { filePath: '', status: 'ok', value: { brain: { mode: 'automatic' }, provider: { chat: { preferred: { providerId: transport.providerId, modelId: 'test-model' } } } } }
+      },
+      async readTransports() {
+        return { schemaVersion: 1, revision: 1, records: [transport], tombstones: [], migration: { version: 1, imported: [] } }
+      },
+    })
+    let result: unknown
+    const pending = send('Oi', new AbortController().signal).then(value => result = value)
+    await asked.promise
+    t.mock.timers.tick(limit - 1_000)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(result, undefined)
+    t.mock.timers.tick(1_000)
+    await pending
+    assert.deepEqual(result, { ok: false, code: 'timeout' })
+  })
+}
+
 test('suggests or requests confirmation without dispatching a model or capability', async () => {
   const send = fixture([{ ...record, baseUrl: 'http://127.0.0.1:1234/v1' }])
   const signal = new AbortController().signal
