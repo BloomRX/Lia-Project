@@ -257,7 +257,7 @@ async function save() {
         </label>
         <label class="field">
           {{ text.key }} <span class="dim">({{ status?.ai?.ready ? text.keyStored : text.keyMissing }})</span>
-          <input v-model="form.apiKey" autocomplete="off" :placeholder="text.keyPlaceholder" type="password">
+          <input v-model.trim="form.apiKey" autocomplete="off" :placeholder="text.keyPlaceholder" type="password">
         </label>
         <p class="dim field-note">
           {{ text.keyNote }}
