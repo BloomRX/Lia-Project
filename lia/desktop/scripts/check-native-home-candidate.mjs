@@ -22,7 +22,7 @@ assert.equal(git(['status', '--porcelain', '--untracked-files=no']), '', 'A capt
 const source = git(['rev-parse', 'HEAD'])
 const profile = await mkdtemp(join(tmpdir(), 'lia-home-review-'))
 const appData = join(profile, 'AppData')
-await Promise.all([mkdir(appData), mkdir(values.output, { recursive: true })])
+await Promise.all([mkdir(appData), mkdir(values.output)])
 const productPath = join(profile, 'lia-product.json')
 const setup = async (completed, ready = false) => {
   await writeFile(productPath, JSON.stringify({

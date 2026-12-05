@@ -294,7 +294,7 @@ async function encerrarConversa() {
           </h2>
           <div class="home-first-run-choices">
             <div class="home-first-run-choice">
-              <LiaButton variant="primary" :disabled="firstRunBusy" @click="chooseFirstRun('complete')">
+              <LiaButton :disabled="firstRunBusy" @click="chooseFirstRun('complete')">
                 {{ firstRunCopy.complete }}
               </LiaButton>
               <p class="home-first-run-note">
@@ -390,6 +390,12 @@ async function encerrarConversa() {
   font-size: var(--lia-text-lg);
 }
 
+.home-action:disabled {
+  background: var(--lia-bg-surface-raised);
+  color: var(--lia-text-secondary);
+  opacity: 1;
+}
+
 .home-stop-action {
   display: block;
   margin-block-start: var(--lia-space-3);
@@ -424,6 +430,10 @@ async function encerrarConversa() {
 
 .home-status-row :deep(.lia-status-chip__dot) {
   flex-shrink: 0;
+}
+
+.home-status-row :deep(.lia-status-chip--disabled) {
+  opacity: 1;
 }
 
 .home-recovery {
@@ -508,7 +518,7 @@ async function encerrarConversa() {
   }
 
   .home-narrative {
-    margin-inline-start: 55%;
+    margin-inline-start: 57.5%;
     max-width: 420px;
     padding: var(--lia-space-8) var(--lia-space-6);
   }
