@@ -328,6 +328,7 @@ function showContextSources(sources) {
 function appendMessage(author, text, container = messages, saved, contextSources) {
   const entry = document.createElement('div')
   entry.className = 'message'
+  entry.dataset.author = author === 'Lia' ? 'lia' : 'user'
   const label = document.createElement('span')
   label.textContent = `${author}: ${text}`
   entry.append(label)
