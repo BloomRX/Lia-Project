@@ -1,5 +1,10 @@
 # LIA — MASTER AGENT PROMPT
 
+
+## Encerramento e retenção
+
+Aplique a diretriz canônica “Git como fonte de verdade e retenção mínima” em `BloomRX/Lia-AgentHub/AGENTS.md`. O [handoff de orquestração](docs/project/AGENT-ORCHESTRATION.md#retenção-de-trabalho-e-evidências) indica como entrar nesse fluxo.
+
 ## Entrada vigente na main
 
 O produto oficial fica em `lia/`. Execute as tarefas na raiz e use

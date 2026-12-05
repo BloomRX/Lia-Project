@@ -63,3 +63,7 @@ Antes de usar: `python3 .agents/skills/alethe/scripts/orchestrate.py doctor`.
 `installedProviders` vazio significa que não há worker — divida a tarefa e execute
 direto. Não instale CLI para deixar checklist verde. Orçamento de tokens do Alethe
 é contabilizado depois: limite real é `--max-calls` e prazo.
+
+## Retenção no encerramento
+
+Inclua o checkpoint de manutenção no handoff. Consulte [Retenção de trabalho e evidências](../../../docs/project/AGENT-ORCHESTRATION.md#retenção-de-trabalho-e-evidências). O agente principal verifica a publicação e as evidências antes da limpeza, e coordena os recursos e exclusões da missão.

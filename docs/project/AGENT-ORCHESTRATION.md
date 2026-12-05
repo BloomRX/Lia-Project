@@ -177,6 +177,13 @@ O detalhe de suítes, diretórios e armadilhas fica em
 
 ---
 
+## Retenção de trabalho e evidências
+
+Siga a diretriz canônica “Git como fonte de verdade e retenção mínima” em
+`BloomRX/Lia-AgentHub/AGENTS.md`. O agente principal inclui a manutenção no
+checkpoint de `lia-agent-orchestration` e no fechamento da Alethe v19.
+Ao apurar economia física, não conte hardlinks em duplicidade.
+
 ## 6. Alethe: quando faz sentido
 
 Alethe (`.agents/skills/alethe/`) coordena **CLIs externas** — Codex, Claude Code,

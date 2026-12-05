@@ -272,6 +272,10 @@ does. Stop a wave that is no longer useful with `stop`; workers that already ran
 For plan examples, result semantics, selective dirty-state seeding, and cleanup, read
 [references/operations.md](references/operations.md).
 
+## Encerrar missões na Lia
+
+Antes do relatório final no ecossistema Lia, aplique [Retenção de trabalho e evidências](../../../docs/project/AGENT-ORCHESTRATION.md#retenção-de-trabalho-e-evidências). Valide a publicação dos commits e a evidência mínima antes de retirar worktrees. Centralize exclusões com o responsável principal e encerre processos temporários próprios. Limite contexto, CPU, RAM, GPU e operações de disco ao que o gate exige.
+
 ## Worker contract
 
 Each brief must state the task goal, definition of done, owned paths, relevant repository rules, checks,
