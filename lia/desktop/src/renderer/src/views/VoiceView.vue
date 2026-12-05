@@ -793,7 +793,7 @@ h3 { margin: 0 0 var(--lia-space-3); }
 .choices {
   display: grid;
   gap: var(--lia-space-4);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 198px), 1fr));
 }
 .choice {
   align-items: flex-start;

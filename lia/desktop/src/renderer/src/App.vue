@@ -226,17 +226,17 @@ watch(page, (destination) => {
       </main>
 
       <footer v-if="page === 'diagnostics'" class="logbar">
-        <div class="log-title">
-          {{ text.log }}
-        </div>
-        <div class="log-lines">
-          <div v-for="(line, i) in logLines.slice(-6)" :key="i">
-            {{ line }}
+        <details class="log-details">
+          <summary class="log-title">{{ text.log }}</summary>
+          <div class="log-lines">
+            <div v-for="(line, i) in logLines.slice(-6)" :key="i">
+              {{ line }}
+            </div>
+            <div v-if="!logLines.length" class="log-empty">
+              {{ text.emptyLog }}
+            </div>
           </div>
-          <div v-if="!logLines.length" class="log-empty">
-            {{ text.emptyLog }}
-          </div>
-        </div>
+        </details>
       </footer>
     </div>
   </div>
@@ -390,10 +390,11 @@ watch(page, (destination) => {
 .editorial-art img { width: 100%; height: 100%; object-fit: cover; object-position: 44% center; }
 .stage--editorial { padding-right: clamp(280px, 33vw, 470px); }
 @media (max-width: 1080px) {
-  .shell { grid-template-columns: 152px minmax(0, 1fr); }
+  .shell { grid-template-columns: 161px minmax(0, 1fr); }
   .stage--editorial { padding-right: clamp(150px, 24vw, 234px); }
-  .editorial-art { width: 54%; }
-  .editorial-art img { object-position: 43% center; }
+  .editorial-art { width: 54%; mask-image: linear-gradient(90deg, transparent 8%, var(--lia-editorial-mask) 61%); }
+  .editorial-art img { object-position: 32% center; }
+  .nav-item { gap: 8px; padding-inline: 10px; }
 }
 @media (max-width: 760px) {
   .shell { grid-template-columns: 64px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr); }
@@ -421,12 +422,15 @@ watch(page, (destination) => {
   color: var(--lia-text-secondary);
   font-size: var(--lia-text-xs);
   text-transform: uppercase;
+  cursor: pointer;
 }
+.log-details { width: 100%; min-width: 0; }
 .log-lines {
   color: var(--lia-text-secondary);
   font-family: 'Consolas', monospace;
   font-size: var(--lia-text-xs);
   overflow-y: auto;
+  max-block-size: 86px;
 }
 .log-empty {
   font-style: italic;
