@@ -12,12 +12,20 @@ import { pickVoiceEngineLocale } from '../voice-engine-strings'
  * It never validates an endpoint, never stores a key and never decides which
  * provider is available - Main owns all of that.
  */
-const props = defineProps<{ api: any, status?: any, language?: string }>()
+const props = defineProps<{ api: any, status?: any, language?: string, statusPending?: boolean }>()
+const emit = defineEmits<{ refresh: [] }>()
 const english = computed(() => pickVoiceEngineLocale(props.language) === 'en-US')
 const text = computed(() => english.value
   ? {
       title: 'AI & Resources',
-      intro: 'Choose the AI service Lia uses to chat. The connection is saved on this computer and shared with conversation and tools.',
+      intro: 'Choose the intelligence Lia uses to talk to you.',
+      activeIntelligence: 'Lia’s intelligence',
+      configure: 'Manage connection',
+      manualSource: 'Manual connection',
+      chosen: 'Model selected',
+      readyForChat: 'Ready to chat',
+      checkConnection: 'Check the connection',
+      chatCapability: 'Text conversation',
       onePerProvider: 'One connection per service. To change the key or the model, edit it here.',
       loading: 'Loading providers…',
       retry: 'Reload services',
@@ -73,7 +81,7 @@ const text = computed(() => english.value
       stopping: 'Ending conversation…',
       stopped: 'Conversation ended. You can save your settings now.',
       stopFailed: 'Could not end the conversation. Please try again.',
-      current: 'Current connection',
+      current: 'Service being configured',
       savedModel: 'Saved model',
       noSavedModel: 'Address saved. Choose a conversation model.',
       notConfigured: 'No connection saved yet.',
@@ -82,7 +90,14 @@ const text = computed(() => english.value
     }
   : {
       title: 'IA & Recursos',
-      intro: 'Escolha o serviço de IA que a Lia usa para conversar. A conexão fica guardada neste computador e é compartilhada com a conversa e as ferramentas.',
+      intro: 'Escolha a inteligência com que a Lia conversa.',
+      activeIntelligence: 'Inteligência da Lia',
+      configure: 'Gerenciar conexão',
+      manualSource: 'Conexão manual',
+      chosen: 'Modelo selecionado',
+      readyForChat: 'Pronta para conversar',
+      checkConnection: 'Confira a conexão',
+      chatCapability: 'Conversa de texto',
       onePerProvider: 'Uma conexão por serviço. Para trocar a chave ou o modelo, edite aqui.',
       loading: 'Carregando provedores…',
       retry: 'Recarregar serviços',
@@ -138,7 +153,7 @@ const text = computed(() => english.value
       stopping: 'Encerrando conversa…',
       stopped: 'Conversa encerrada. Você já pode salvar a configuração.',
       stopFailed: 'Não foi possível encerrar a conversa. Tente novamente.',
-      current: 'Conexão atual',
+      current: 'Serviço em configuração',
       savedModel: 'Modelo salvo',
       noSavedModel: 'Endereço salvo. Escolha um modelo para conversar.',
       notConfigured: 'Nenhuma conexão salva ainda.',
@@ -162,6 +177,8 @@ interface ProviderCard {
 
 const providers = ref<ProviderCard[]>([])
 const activeId = ref('')
+const savedIntelligence = ref<{ definitionId?: string, modelId: string, providerId?: string }>()
+const connectionDetails = ref<HTMLDetailsElement>()
 const loading = ref(true)
 const loadFailed = ref(false)
 const busy = ref('')
@@ -202,6 +219,18 @@ const shownProviders = computed(() => english.value
 const activeProvider = computed(() => shownProviders.value.find(provider => provider.definitionId === activeId.value))
 const manageable = computed(() => activeProvider.value?.availability === 'ready')
 const localOnly = computed(() => activeProvider.value?.localOnly === true)
+const intelligenceProvider = computed(() => {
+  const definition = shownProviders.value.find(provider => provider.definitionId === savedIntelligence.value?.definitionId)
+  return definition?.localOnly ? text.value.localLabel : definition?.label ?? savedIntelligence.value?.providerId
+})
+
+async function configureConnection() {
+  const provider = shownProviders.value.find(item => item.definitionId === savedIntelligence.value?.definitionId)
+  if (provider && provider.definitionId !== activeId.value)
+    await selectProvider(provider)
+  configuring.value = true
+  void nextTick(() => connectionDetails.value?.querySelector('summary')?.focus())
+}
 function hostOf(value: string) {
   try {
     return new URL(value).hostname
@@ -227,6 +256,7 @@ const modelOptions = computed(() => {
   }
   return rows
 })
+const canDiscover = computed(() => !!savedBaseUrl.value && form.baseUrl.trim() === savedBaseUrl.value && !busy.value)
 const canTest = computed(() => selected.value && !!savedModelId.value && form.modelId.trim() === savedModelId.value
   && form.baseUrl.trim() === savedBaseUrl.value && !busy.value && !loading.value)
 const errors = computed<Record<string, string>>(() => english.value
@@ -239,6 +269,7 @@ const errors = computed<Record<string, string>>(() => english.value
       'http': localOnly.value ? text.value.localHttp : 'The service refused the connection. Check the address, key and model.',
       'network': localOnly.value ? text.value.localOffline : 'Could not reach the AI service. Check your connection and try again.',
       'unconfigured': 'Save the service and select a model first.',
+      'read': 'Could not read the saved connection. Reload the services and try again.',
       'storage': 'Could not save the settings safely. Reopen this page and save the service address and key again.',
       'stage-running': 'End the conversation before changing the service or key.',
       'unconfirmed-host': localOnly.value ? text.value.localConfirm : 'Confirm the new address before saving. Changing the host also requires a new key.',
@@ -255,6 +286,7 @@ const errors = computed<Record<string, string>>(() => english.value
       'http': localOnly.value ? text.value.localHttp : 'O serviço recusou a conexão. Confira o endereço, a chave e o modelo.',
       'network': localOnly.value ? text.value.localOffline : 'Não foi possível alcançar o serviço de IA. Confira a conexão e tente novamente.',
       'unconfigured': 'Salve o serviço e selecione um modelo primeiro.',
+      'read': 'Não foi possível ler a conexão guardada. Recarregue os serviços e tente novamente.',
       'storage': 'Não foi possível guardar a configuração com segurança. Reabra esta página e salve novamente o endereço e a chave do serviço.',
       'stage-running': 'Encerre a conversa antes de alterar o serviço ou a chave.',
       'unconfirmed-host': localOnly.value ? text.value.localConfirm : 'Confirme o novo endereço antes de salvar. Trocar o servidor também exige uma chave nova.',
@@ -290,6 +322,8 @@ function applyState(state: any, definitionId = activeId.value) {
   revision.value = state.revision
   hasKey.value = state.hasKey === true
   selected.value = state.selected === true
+  if (selected.value && typeof state.modelId === 'string' && state.modelId)
+    savedIntelligence.value = { definitionId, modelId: state.modelId }
   connectionId.value = typeof state.connectionId === 'string' ? state.connectionId : ''
   savedBaseUrl.value = state.connectionId ? state.baseUrl : ''
   savedModelId.value = state.modelId ?? ''
@@ -307,7 +341,7 @@ async function loadProvider(definitionId: string) {
   }
   catch {
     if (active)
-      showError('storage')
+      showError('read')
   }
 }
 
@@ -326,6 +360,25 @@ async function selectProvider(provider: ProviderCard) {
   }
 }
 
+async function readSavedIntelligence(state: any) {
+  if (state?.selected && typeof state.definitionId === 'string' && typeof state.modelId === 'string' && state.modelId)
+    return { definitionId: state.definitionId, modelId: state.modelId }
+  try {
+    const product = await props.api.productConfig?.()
+    const preferred = product?.snapshot?.provider?.chat?.preferred
+    if (product?.status === 'ok' && typeof preferred?.providerId === 'string'
+      && typeof preferred?.modelId === 'string' && preferred.modelId)
+      return { providerId: preferred.providerId, modelId: preferred.modelId }
+  }
+  catch { /* The catalogue and its controls still work if the summary cannot be read. */ }
+}
+
+async function refreshSavedIntelligence(state?: any) {
+  const saved = await readSavedIntelligence(state ?? await props.api.aiConnectionGet().catch(() => undefined))
+  if (active)
+    savedIntelligence.value = saved
+}
+
 async function load() {
   loading.value = true
   loadFailed.value = false
@@ -338,6 +391,7 @@ async function load() {
       throw new Error('catalog')
     providers.value = catalog
     const current = await props.api.aiConnectionGet()
+    await refreshSavedIntelligence(current)
     const preferred = catalog.find((provider: ProviderCard) => provider.definitionId === current?.definitionId && provider.availability === 'ready')
       ?? catalog.find((provider: ProviderCard) => provider.availability === 'ready')
     if (!preferred)
@@ -349,7 +403,7 @@ async function load() {
   catch {
     if (active) {
       loadFailed.value = true
-      showError('storage')
+      showError('read')
     }
   }
   finally {
@@ -360,6 +414,11 @@ async function load() {
 
 function edited() {
   resetFeedback()
+}
+
+function addressEdited() {
+  confirmHost.value = false
+  edited()
 }
 
 async function save() {
@@ -387,7 +446,12 @@ async function save() {
       return
     }
     applyState(result.state)
+    if (!selected.value && savedIntelligence.value?.definitionId === activeId.value)
+      await refreshSavedIntelligence()
+    if (!active)
+      return
     notice.value = { key: localOnly.value && !result.state.selected ? 'localSaved' : 'saved' }
+    emit('refresh')
   }
   catch {
     if (active)
@@ -415,9 +479,15 @@ async function removeConnection() {
       showError(result?.code)
       return
     }
+    const removedSelected = savedIntelligence.value?.definitionId === activeId.value
     applyState(result.state)
+    if (removedSelected)
+      await refreshSavedIntelligence()
+    if (!active)
+      return
     removed = true
     notice.value = { key: 'removed' }
+    emit('refresh')
   }
   catch {
     if (active)
@@ -435,7 +505,7 @@ async function removeConnection() {
 }
 
 async function discover() {
-  if (!manageable.value || busy.value)
+  if (!manageable.value || !canDiscover.value)
     return
   busy.value = 'models'
   resetFeedback()
@@ -525,13 +595,22 @@ onBeforeUnmount(() => {
       <LiaGlyph name="ai" />
       <div><h2>{{ text.title }}</h2><p>{{ text.intro }}</p></div>
     </header>
-    <section v-if="activeProvider && !loading" class="lia-ai-overview" aria-labelledby="ai-overview-title">
-      <LiaGlyph name="ai" />
-      <div>
-        <h3 id="ai-overview-title">{{ language?.startsWith('en') ? 'Lia’s intelligence' : 'Inteligência da Lia' }}</h3>
-        <p v-if="selected && savedModelId" class="lia-ai-model">{{ savedModelId }}</p>
+    <section v-if="!loading && !loadFailed" class="lia-ai-overview" aria-labelledby="ai-overview-title">
+      <div class="intelligence">
+        <h3 id="ai-overview-title">{{ text.activeIntelligence }}</h3>
+        <p v-if="savedIntelligence" class="lia-ai-model">{{ savedIntelligence.modelId }}</p>
         <p v-else>{{ text.notConfigured }}</p>
-        <p class="hint">{{ localOnly ? text.localLabel : activeProvider.label }}</p>
+        <p v-if="savedIntelligence" class="hint">
+          {{ intelligenceProvider || text.manualSource }} · {{ text.chatCapability }}
+        </p>
+      </div>
+      <div class="intelligence-actions">
+        <span v-if="savedIntelligence" class="badge" :class="{ 'badge-ok': !statusPending && status?.ai?.ready }">
+          {{ statusPending ? text.chosen : status?.ai?.ready === true ? text.readyForChat : status?.ai?.ready === false ? text.checkConnection : text.chosen }}
+        </span>
+        <LiaButton v-if="manageable" type="button" :disabled="!!busy" @click="configureConnection">
+          {{ text.configure }}
+        </LiaButton>
       </div>
     </section>
     <p v-if="loading" role="status">
@@ -556,7 +635,7 @@ onBeforeUnmount(() => {
             <span v-if="provider.availability !== 'ready'" class="badge">
               {{ text.unavailable }}: {{ provider.unavailableReason }}
             </span>
-            <span v-else-if="provider.definitionId === activeId && selected" class="badge badge-ok">{{ text.inUse }}</span>
+            <span v-else-if="provider.definitionId === savedIntelligence?.definitionId" class="badge badge-ok">{{ text.inUse }}</span>
             <span v-else class="badge">{{ text.ready }}</span>
           </button>
         </fieldset>
@@ -575,102 +654,102 @@ onBeforeUnmount(() => {
         {{ text.readingConnection }}
       </p>
       <LiaPanel v-else-if="activeProvider && manageable" class="connection-panel">
-        <details class="connection-settings" :open="configuring || !selected">
+        <details ref="connectionDetails" class="connection-settings" :open="configuring || !selected">
           <summary>{{ language?.startsWith('en') ? 'Connection settings' : 'Configurar conexão' }}</summary>
-        <p v-if="localOnly" class="hint">
-          {{ text.localPreparation }}
-        </p>
-        <form class="ai-form" @submit.prevent="save">
-          <p class="current">
-            <strong>{{ text.current }}:</strong> {{ localOnly ? text.localLabel : activeProvider.label }}
-            <span class="hint">{{ savedModelId ? `${text.savedModel}: ${savedModelId}` : connectionId ? text.noSavedModel : text.notConfigured }}</span>
+          <p v-if="localOnly" class="hint">
+            {{ text.localPreparation }}
           </p>
-
-          <label for="ai-address">{{ text.address }}</label>
-          <input id="ai-address" ref="addressInput" v-model="form.baseUrl" type="url" required autocomplete="url" spellcheck="false" :disabled="!!busy" aria-describedby="ai-address-help" @input="edited">
-          <p id="ai-address-help" class="hint">
-            {{ localOnly ? text.localAddressHelp : text.addressHelp }}
-          </p>
-          <label v-if="hostChanged" class="key-option">
-            <input v-model="confirmHost" type="checkbox" :disabled="!!busy" @change="edited">
-            {{ text.confirmHost }}
-          </label>
-          <p v-if="hostChanged && !localOnly" class="hint warning">
-            {{ text.newKeyForHost }}
-          </p>
-
-          <template v-if="!localOnly">
-            <label for="ai-key">{{ text.key }} <span class="hint">{{ hasKey ? text.keySaved : (activeProvider.requiresApiKey ? text.keyMissing : '') }}</span></label>
-            <input id="ai-key" v-model.trim="form.apiKey" type="password" autocomplete="new-password" spellcheck="false" :disabled="!!busy" @input="edited">
-            <p class="hint">
-              {{ text.keyHelp }}
+          <form class="ai-form" @submit.prevent="save">
+            <p class="current">
+              <strong>{{ text.current }}:</strong> {{ localOnly ? text.localLabel : activeProvider.label }}
+              <span class="hint">{{ savedModelId ? `${text.savedModel}: ${savedModelId}` : connectionId ? text.noSavedModel : text.notConfigured }}</span>
             </p>
-          </template>
 
-          <div class="actions">
-            <LiaButton type="submit" variant="primary" :disabled="!!busy || !form.baseUrl || (hostChanged && !confirmHost)">
-              {{ busy === 'save' ? text.saving : text.save }}
-            </LiaButton>
-            <LiaButton type="button" :disabled="!!busy || !savedBaseUrl" @click="discover">
-              {{ busy === 'models' ? text.finding : text.find }}
-            </LiaButton>
-            <LiaButton v-if="connectionId" type="button" :disabled="!!busy || stageRunning" @click="removeConnection">
-              {{ text.remove }}
-            </LiaButton>
-          </div>
+            <label for="ai-address">{{ text.address }}</label>
+            <input id="ai-address" ref="addressInput" v-model="form.baseUrl" type="url" required autocomplete="url" spellcheck="false" :disabled="!!busy" aria-describedby="ai-address-help" @input="addressEdited">
+            <p id="ai-address-help" class="hint">
+              {{ localOnly ? text.localAddressHelp : text.addressHelp }}
+            </p>
+            <label v-if="hostChanged" class="key-option">
+              <input v-model="confirmHost" type="checkbox" :disabled="!!busy" @change="edited">
+              {{ text.confirmHost }}
+            </label>
+            <p v-if="hostChanged && !localOnly" class="hint warning">
+              {{ text.newKeyForHost }}
+            </p>
 
-          <p v-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">{{ feedback }}</p>
-          <label for="ai-model">{{ text.model }}</label>
-          <label class="key-option">
-            <input v-model="manual" type="checkbox" :disabled="!!busy" @change="edited">
-            {{ text.manualToggle }}
-          </label>
-          <input
-            v-if="manual"
-            id="ai-model"
-            v-model="form.modelId"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            :placeholder="suggestions.find(model => model.recommended)?.id"
-            :disabled="!!busy"
-            aria-describedby="ai-model-help"
-            @input="edited"
-          >
-          <select v-else id="ai-model" v-model="form.modelId" :disabled="!!busy || !modelOptions.length" @change="edited">
-            <option value="" disabled>
-              {{ text.choose }}
-            </option>
-            <option v-if="form.modelId && !modelOptions.some(row => row.id === form.modelId)" :value="form.modelId">
-              {{ form.modelId }} {{ text.selected }}
-            </option>
-            <option v-for="model in modelOptions" :key="model.id" :value="model.id">
-              {{ model.label }}
-            </option>
-          </select>
-          <p id="ai-model-help" class="hint">
-            {{ manual ? text.manualHelp : text.modelHelp }}
-          </p>
-          <p v-if="discovered.length > 1" class="hint">
-            {{ text.discovered }}
-          </p>
-          <p v-else-if="!manual && suggestions.length" class="hint">
-            {{ text.suggestions }}
-          </p>
+            <template v-if="!localOnly">
+              <label for="ai-key">{{ text.key }} <span class="hint">{{ hasKey ? text.keySaved : (activeProvider.requiresApiKey ? text.keyMissing : '') }}</span></label>
+              <input id="ai-key" v-model.trim="form.apiKey" type="password" autocomplete="new-password" spellcheck="false" :disabled="!!busy" @input="edited">
+              <p class="hint">
+                {{ text.keyHelp }}
+              </p>
+            </template>
 
-          <LiaButton type="button" :disabled="!canTest" @click="test">
-            {{ busy === 'test' ? (localOnly ? text.localTesting : text.testing) : text.test }}
+            <div class="actions">
+              <LiaButton type="submit" variant="primary" :disabled="!!busy || !form.baseUrl || (hostChanged && !confirmHost)">
+                {{ busy === 'save' ? text.saving : text.save }}
+              </LiaButton>
+              <LiaButton type="button" :disabled="!canDiscover" @click="discover">
+                {{ busy === 'models' ? text.finding : text.find }}
+              </LiaButton>
+              <LiaButton v-if="connectionId" type="button" :disabled="!!busy || stageRunning" @click="removeConnection">
+                {{ text.remove }}
+              </LiaButton>
+            </div>
+
+            <p v-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">{{ feedback }}</p>
+            <label for="ai-model">{{ text.model }}</label>
+            <label class="key-option">
+              <input v-model="manual" type="checkbox" :disabled="!!busy" @change="edited">
+              {{ text.manualToggle }}
+            </label>
+            <input
+              v-if="manual"
+              id="ai-model"
+              v-model="form.modelId"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              :placeholder="suggestions.find(model => model.recommended)?.id"
+              :disabled="!!busy"
+              aria-describedby="ai-model-help"
+              @input="edited"
+            >
+            <select v-else id="ai-model" v-model="form.modelId" :disabled="!!busy || !modelOptions.length" @change="edited">
+              <option value="" disabled>
+                {{ text.choose }}
+              </option>
+              <option v-if="form.modelId && !modelOptions.some(row => row.id === form.modelId)" :value="form.modelId">
+                {{ form.modelId }} {{ text.selected }}
+              </option>
+              <option v-for="model in modelOptions" :key="model.id" :value="model.id">
+                {{ model.label }}
+              </option>
+            </select>
+            <p id="ai-model-help" class="hint">
+              {{ manual ? text.manualHelp : text.modelHelp }}
+            </p>
+            <p v-if="discovered.length > 1" class="hint">
+              {{ text.discovered }}
+            </p>
+            <p v-else-if="!manual && suggestions.length" class="hint">
+              {{ text.suggestions }}
+            </p>
+
+            <LiaButton type="button" :disabled="!canTest" @click="test">
+              {{ busy === 'test' ? (localOnly ? text.localTesting : text.testing) : text.test }}
+            </LiaButton>
+          </form>
+          <LiaButton v-if="stageRunning" type="button" :disabled="!!busy" @click="stopConversation">
+            {{ busy === 'stop' ? text.stopping : text.stop }}
           </LiaButton>
-        </form>
-        <LiaButton v-if="stageRunning" type="button" :disabled="!!busy" @click="stopConversation">
-          {{ busy === 'stop' ? text.stopping : text.stop }}
-        </LiaButton>
-        <p v-if="busy === 'test'" class="hint" role="status">
-          {{ text.testHelp }}
-        </p>
-        <details class="advanced">
-          <summary>{{ text.details }}</summary><p>{{ localOnly ? text.localTestDetails : text.detailHelp }}</p>
-        </details>
+          <p v-if="busy === 'test'" class="hint" role="status">
+            {{ text.testHelp }}
+          </p>
+          <details class="advanced">
+            <summary>{{ text.details }}</summary><p>{{ localOnly ? text.localTestDetails : text.detailHelp }}</p>
+          </details>
         </details>
       </LiaPanel>
       <p v-else-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">
@@ -684,23 +763,45 @@ onBeforeUnmount(() => {
 .ai-resources { container-type: inline-size; max-width: 1120px; color: var(--lia-text-primary); }
 .ai-resources header { margin-bottom: var(--lia-space-6); }
 .ai-resources header p, .hint, .advanced { color: var(--lia-text-secondary); }
-.lia-ai-overview { display: flex; align-items: center; gap: 18px; padding: 20px; margin-bottom: 16px; border-radius: var(--lia-radius-lg); background: var(--lia-editorial-panel); border: 1px solid var(--lia-border-subtle); }
-.lia-ai-overview h3, .lia-ai-overview p { margin: 0 0 4px; overflow-wrap: anywhere; }
-.lia-ai-overview > svg { align-self: start; }
-.lia-ai-model { font-size: var(--lia-text-xl); font-weight: var(--lia-font-bold); }
+.lia-ai-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--lia-space-4);
+  padding: var(--lia-space-6);
+  margin-bottom: var(--lia-space-4);
+  border-radius: var(--lia-radius-xl);
+  background: var(--lia-editorial-panel);
+  border: 1px solid var(--lia-border-subtle);
+  box-shadow: var(--lia-editorial-depth);
+}
+.intelligence h3 { margin: 0 0 10px; font-size: var(--lia-text-md); color: var(--lia-text-secondary); }
+.intelligence p { margin: 0; overflow-wrap: anywhere; }
+.intelligence .hint { margin-block-start: var(--lia-space-2); }
+.lia-ai-model { font-size: clamp(25px, 4cqi, 37px); font-weight: var(--lia-font-bold); letter-spacing: -.035em; }
+.intelligence-actions { display: grid; justify-items: end; gap: var(--lia-space-2); }
+@container (max-width: 480px) {
+  .lia-ai-overview { grid-template-columns: minmax(0, 1fr); padding: var(--lia-space-4); }
+  .intelligence-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+}
 .ai-workspace { display: grid; gap: var(--lia-space-4); align-items: start; }
 .provider-panel, .connection-panel { min-width: 0; }
 @container (min-width: 760px) {
   .ai-workspace { grid-template-columns: minmax(230px, 1fr) minmax(0, 2fr); }
 }
-.providers { display: grid; gap: var(--lia-space-3); margin: 0; padding: 0; border: 0; }
+.providers { display: grid; gap: var(--lia-space-2); margin: 0 0 var(--lia-space-2); padding: 0; border: 0; }
 .providers legend { font-weight: 600; margin-bottom: var(--lia-space-3); padding: 0; }
-.provider-card { display: grid; gap: var(--lia-space-1); text-align: start; color: var(--lia-text-primary); background: var(--lia-bg-surface-raised); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; cursor: pointer; }
-.provider-card.active { border-color: var(--lia-border-accent); }
+@container (430px <= width < 760px) {
+  .providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .provider-card.unavailable { grid-column: 1 / -1; }
+}
+.provider-card { display: grid; gap: var(--lia-space-1); text-align: start; color: var(--lia-text-primary); background: var(--lia-foundation-input); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; cursor: pointer; }
+.provider-card.active { border-color: var(--lia-border-accent); background: var(--lia-editorial-active); }
+.provider-card:is(:hover, :focus-visible):not(:disabled) { border-color: var(--lia-accent-soft); }
 .provider-card.unavailable { cursor: not-allowed; opacity: 0.7; }
 .provider-name { font-weight: 600; }
 .badge { font-size: var(--lia-text-sm); color: var(--lia-text-secondary); }
-.badge-ok { color: var(--lia-accent); }
+.badge-ok { color: var(--lia-accent-soft); font-weight: var(--lia-font-medium); }
 .ai-form { display: grid; gap: var(--lia-space-3); }
 .ai-form input, .ai-form select { width: 100%; box-sizing: border-box; color: var(--lia-text-primary); background: var(--lia-bg-surface-raised); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; }
 .ai-form input:focus-visible, .ai-form select:focus-visible, summary:focus-visible { outline: none; box-shadow: var(--lia-focus-ring); }

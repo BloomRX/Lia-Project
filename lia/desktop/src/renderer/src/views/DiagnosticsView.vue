@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
+import { voiceStatusChipVm } from '../components/voice-engine-card.vm'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
 
 /**
@@ -16,28 +17,32 @@ const props = defineProps<{ api: any, status: any, language?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
-      title: 'Diagnostics', summary: 'Summary', unknown: 'unknown', yes: 'yes', no: 'no',
-      voiceInstalled: 'Voice system installed', voiceMissing: 'Missing for the local voice', voiceState: 'Voice system state', stageAvailable: 'Stage (companion) available',
+      title: 'Diagnostics', voiceSummary: 'Local voice', stageSummary: 'Conversation window', storageSummary: 'Configuration and library', unknown: 'unknown', yes: 'yes', no: 'no',
+      voiceInstalled: 'Local voice installed', voiceMissing: 'Missing for the local voice', voiceState: 'Process state', voiceReadiness: 'Voice readiness',
+      voiceOnDemand: 'On demand in the conversation window', stageAvailable: 'Stage (companion) available',
       stageState: 'Stage state', voices: 'Imported voices', config: 'Configuration document',
       timings: 'Startup evidence', noTimings: 'no marks recorded yet', bridge: 'Stage contract (read only)',
       paths: 'Canonical paths', userData: 'User data', voiceLibrary: 'Voice library',
       loading: 'Loading…', retry: 'Try again',
       refresh: 'Refresh readings', refreshPending: 'Refreshing readings…',
       voiceFailed: 'Could not check the local voice requirements.',
+      readinessFailed: 'Could not check voice readiness.',
       bridgeDetails: 'Show contract details', noBridge: 'No contract details available.',
       timingsFailed: 'Could not read the startup marks.', bridgeFailed: 'Could not read the Stage contract.',
       phases: { error: 'error', notInstalled: 'not installed', ready: 'ready', running: 'running', starting: 'starting', stopped: 'stopped', stopping: 'stopping' },
       configStates: { invalid: 'invalid', missing: 'not created', ok: 'available', 'read-error': 'could not read' },
     }
   : {
-      title: 'Diagnósticos', summary: 'Resumo', unknown: 'desconhecido', yes: 'sim', no: 'não',
-      voiceInstalled: 'Sistema de voz instalado', voiceMissing: 'Falta para a voz local', voiceState: 'Estado do sistema de voz', stageAvailable: 'Stage (companhia) disponível',
+      title: 'Diagnósticos', voiceSummary: 'Voz local', stageSummary: 'Janela da conversa', storageSummary: 'Configuração e biblioteca', unknown: 'desconhecido', yes: 'sim', no: 'não',
+      voiceInstalled: 'Voz local instalada', voiceMissing: 'Falta para a voz local', voiceState: 'Estado do processo', voiceReadiness: 'Prontidão da voz',
+      voiceOnDemand: 'Sob demanda na janela da conversa', stageAvailable: 'Stage (companhia) disponível',
       stageState: 'Estado do stage', voices: 'Vozes importadas', config: 'Documento de configuração',
       timings: 'Evidência de inicialização', noTimings: 'nenhuma marca registrada ainda', bridge: 'Contrato com o stage (somente leitura)',
       paths: 'Caminhos canônicos', userData: 'Dados do usuário', voiceLibrary: 'Biblioteca de vozes',
       loading: 'Carregando…', retry: 'Tentar de novo',
       refresh: 'Atualizar leituras', refreshPending: 'Atualizando leituras…',
       voiceFailed: 'Não foi possível conferir os requisitos da voz local.',
+      readinessFailed: 'Não foi possível conferir a prontidão da voz.',
       bridgeDetails: 'Mostrar detalhes do contrato', noBridge: 'Nenhum detalhe do contrato disponível.',
       timingsFailed: 'Não foi possível ler as marcas de inicialização.', bridgeFailed: 'Não foi possível ler o contrato com o stage.',
       phases: { error: 'erro', notInstalled: 'não instalado', ready: 'pronto', running: 'em execução', starting: 'iniciando', stopped: 'parado', stopping: 'encerrando' },
@@ -47,11 +52,13 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
 type LoadState = 'failed' | 'loading' | 'ready'
 const voiceMissing = ref<string>()
 const voiceState = ref<LoadState>('loading')
+const readinessState = ref<LoadState>('loading')
+const readiness = ref<Parameters<typeof voiceStatusChipVm>[0]>()
 const timings = ref<{ ms: number, name: string }[]>([])
 const timingsState = ref<LoadState>('loading')
 const bridge = ref<any>(undefined)
 const bridgeState = ref<LoadState>('loading')
-const reading = computed(() => [voiceState.value, timingsState.value, bridgeState.value].includes('loading'))
+const reading = computed(() => [voiceState.value, readinessState.value, timingsState.value, bridgeState.value].includes('loading'))
 
 // Each reading fails on its own: this page is where someone looks when
 // something is already wrong, so a failure must not read as an empty result.
@@ -72,9 +79,13 @@ const loadBridge = () => load(bridgeState, async () => { bridge.value = await pr
 const loadVoiceMissing = () => load(voiceState, async () => {
   voiceMissing.value = (await props.api?.voiceEngineState?.())?.missingRequirement
 })
+const loadVoiceReadiness = () => load(readinessState, async () => {
+  readiness.value = await props.api?.voiceProvisioningState?.()
+})
 
 function loadReadings() {
   void loadVoiceMissing()
+  void loadVoiceReadiness()
   void loadTimings()
   void loadBridge()
 }
@@ -96,14 +107,39 @@ function stateLabel(labels: Record<string, string>, state: unknown): string {
   return typeof state === 'string' && Object.hasOwn(labels, state) ? labels[state]! : copy.value.unknown
 }
 
-const rows = computed(() => [
-  { label: copy.value.voiceInstalled, value: availability(props.status?.voice?.installed) },
-  { label: copy.value.voiceState, value: stateLabel(copy.value.phases, props.status?.voice?.phase) },
-  ...(voiceState.value === 'ready' && voiceMissing.value ? [{ label: copy.value.voiceMissing, value: voiceMissing.value }] : []),
-  { label: copy.value.stageAvailable, value: availability(props.status?.stage?.available) },
-  { label: copy.value.stageState, value: stateLabel(copy.value.phases, props.status?.stage?.state?.phase) },
-  { label: copy.value.voices, value: typeof props.status?.voices?.count === 'number' ? props.status.voices.count : copy.value.unknown },
-  { label: copy.value.config, value: stateLabel(copy.value.configStates, props.status?.config?.status) },
+const summaryGroups = computed(() => [
+  {
+    id: 'voice',
+    name: copy.value.voiceSummary,
+    rows: [
+      { label: copy.value.voiceInstalled, value: availability(props.status?.voice?.installed) },
+      { label: copy.value.voiceReadiness, value: readinessState.value === 'loading'
+        ? copy.value.loading
+        : readinessState.value === 'ready' && readiness.value
+          ? voiceStatusChipVm(readiness.value, props.language).label
+          : copy.value.unknown },
+      { label: copy.value.voiceState, value: props.status?.voice?.phase === 'stopped' && props.status.voice.installed
+        ? copy.value.voiceOnDemand
+        : stateLabel(copy.value.phases, props.status?.voice?.phase) },
+      ...(voiceState.value === 'ready' && voiceMissing.value ? [{ label: copy.value.voiceMissing, value: voiceMissing.value }] : []),
+    ],
+  },
+  {
+    id: 'conversation',
+    name: copy.value.stageSummary,
+    rows: [
+      { label: copy.value.stageAvailable, value: availability(props.status?.stage?.available) },
+      { label: copy.value.stageState, value: stateLabel(copy.value.phases, props.status?.stage?.state?.phase) },
+    ],
+  },
+  {
+    id: 'data',
+    name: copy.value.storageSummary,
+    rows: [
+      { label: copy.value.config, value: stateLabel(copy.value.configStates, props.status?.config?.status) },
+      { label: copy.value.voices, value: typeof props.status?.voices?.count === 'number' ? props.status.voices.count : copy.value.unknown },
+    ],
+  },
 ])
 </script>
 
@@ -119,20 +155,27 @@ const rows = computed(() => [
       </LiaButton>
     </header>
 
-    <LiaPanel aria-labelledby="diagnostics-summary-title">
-      <h3 id="diagnostics-summary-title">
-        {{ copy.summary }}
-      </h3>
-      <dl class="diag-facts">
-        <div v-for="r in rows" :key="r.label">
-          <dt class="dim">{{ r.label }}</dt>
-          <dd>{{ r.value }}</dd>
-        </div>
-      </dl>
-      <p v-if="voiceState === 'failed'" role="alert">
-        {{ copy.voiceFailed }}
-      </p>
-    </LiaPanel>
+    <div class="diag-summary">
+      <LiaPanel v-for="group in summaryGroups" :key="group.id" :aria-labelledby="`diagnostics-summary-${group.id}`">
+        <h3 :id="`diagnostics-summary-${group.id}`">{{ group.name }}</h3>
+        <dl class="diag-facts">
+          <div v-for="r in group.rows" :key="r.label">
+            <dt class="dim">{{ r.label }}</dt>
+            <dd>{{ r.value }}</dd>
+          </div>
+        </dl>
+        <template v-if="group.id === 'voice'">
+          <div v-if="voiceState === 'failed'">
+            <p role="alert">{{ copy.voiceFailed }}</p>
+            <LiaButton type="button" @click="loadVoiceMissing">{{ copy.retry }}</LiaButton>
+          </div>
+          <div v-if="readinessState === 'failed'">
+            <p role="alert">{{ copy.readinessFailed }}</p>
+            <LiaButton type="button" @click="loadVoiceReadiness">{{ copy.retry }}</LiaButton>
+          </div>
+        </template>
+      </LiaPanel>
+    </div>
 
     <div class="diag-readings">
       <LiaPanel aria-labelledby="diagnostics-startup-title">
@@ -203,19 +246,22 @@ const rows = computed(() => [
 </template>
 
 <style scoped>
-.diag { display: flex; flex-direction: column; gap: var(--lia-space-4); max-width: 960px; }
+.diag { container-type: inline-size; display: flex; flex-direction: column; gap: var(--lia-space-4); max-width: 960px; }
 .diag-heading-copy { display: flex; align-items: center; gap: 14px; }
 .diag-heading-copy > svg { color: var(--lia-accent); width: 31px; height: 31px; }
-.diag-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: var(--lia-space-3); margin: var(--lia-space-3) 0 0; }
-.diag-facts > div { padding: 12px 14px; background: var(--lia-foundation-input); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); }
-.diag-facts dd { margin: 3px 0 0; font-weight: var(--lia-font-medium); }
+.diag-facts { display: grid; gap: var(--lia-space-2); margin: 0; }
+.diag-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--lia-space-1) var(--lia-space-3); border-top: 1px solid var(--lia-border-subtle); padding-top: var(--lia-space-2); }
+.diag-facts dd { margin: 0; font-weight: var(--lia-font-medium); overflow-wrap: anywhere; }
 .diag-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--lia-space-3); }
-.diag-readings {
+.diag-summary, .diag-readings {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
   gap: var(--lia-space-4);
 }
-.diag-readings > * { min-width: 0; }
+.diag-summary > *, .diag-readings > * { min-width: 0; }
+@container (580px <= width < 875px) {
+  .diag-summary > :last-child { grid-column: 1 / -1; }
+}
 h2 { margin: 0; }
 h3 { margin: 0 0 var(--lia-space-3); font-size: var(--lia-text-lg); }
 table { border-collapse: collapse; width: 100%; }

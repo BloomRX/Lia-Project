@@ -65,9 +65,6 @@ withDefaults(defineProps<{
   background: var(--lia-status-error);
 }
 
-.lia-status-chip--disabled {
-  opacity: 0.6;
-}
 .lia-status-chip--disabled .lia-status-chip__dot {
   background: var(--lia-status-disabled);
 }

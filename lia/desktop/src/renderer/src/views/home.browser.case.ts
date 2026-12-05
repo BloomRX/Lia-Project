@@ -92,3 +92,23 @@ describe('Home conversation shutdown', () => {
     await vi.waitFor(() => expect(conversar).toHaveBeenCalledTimes(1))
   })
 })
+
+describe('Home first-use choices', () => {
+  it.each([
+    ['pt-BR', 'Texto e voz', 'Somente texto', 'A Lia prepara a voz automaticamente.', 'Você pode ativá-la depois.'],
+    ['en-US', 'Text and voice', 'Text only', 'Lia prepares the voice automatically.', 'You can turn it on later.'],
+  ])('keeps the choices aligned at compact width and names their consequences in %s', async (language, voiceLabel, textLabel, voiceNote, textNote) => {
+    const screen = await render(HomeView, { props: { api: {}, status: status('stopped'), language } })
+    screen.container.style.inlineSize = '720px'
+    const voice = button(screen.container, voiceLabel)
+    const text = button(screen.container, textLabel)
+    const voiceBounds = voice.getBoundingClientRect()
+    const textBounds = text.getBoundingClientRect()
+
+    expect(voiceBounds.top).toBe(textBounds.top)
+    expect(voiceBounds.height).toBe(textBounds.height)
+    expect(voiceBounds.height).toBeGreaterThanOrEqual(44)
+    expect(document.getElementById(voice.getAttribute('aria-describedby')!)?.textContent).toContain(voiceNote)
+    expect(document.getElementById(text.getAttribute('aria-describedby')!)?.textContent).toContain(textNote)
+  })
+})

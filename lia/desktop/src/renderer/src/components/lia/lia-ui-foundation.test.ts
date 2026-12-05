@@ -106,7 +106,7 @@ describe('8.0A-1 LiaPanel (standard surface)', () => {
     // The default slot IS the content path.
     expect(source).toMatch(/<section class="lia-panel">\s*<slot \/>/)
     // Surface contract comes from the tokens, not hand-picked values.
-    expect(source).toContain('background: var(--lia-bg-surface)')
+    expect(source).toContain('background: var(--lia-editorial-panel, var(--lia-bg-surface))')
     expect(source).toContain('border: 1px solid var(--lia-border-subtle)')
     expect(source).toContain('border-radius: var(--lia-radius-lg)')
     expect(source).toContain('padding: var(--lia-space-4) var(--lia-space-6)')

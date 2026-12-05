@@ -32,12 +32,22 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
       title: 'Lia’s voice',
       intro: 'Choose how Lia speaks and how your voice is transcribed.',
+      selectedVoice: 'Selected voice',
+      noVoiceSelected: 'No voice selected',
+      selectionUnavailable: 'Could not read the selected voice',
+      selectionLoading: 'Checking the selected voice…',
+      unspecifiedVoice: 'Voice chosen by the service',
+      voiceNavigation: 'Voice settings sections',
+      voiceChoices: 'Choose what to configure',
+      adjustSpeech: 'Speech',
+      adjustListening: 'Recognition',
+      jumpPreview: 'Voice preview',
       synthesisHeading: 'How Lia speaks',
       recognitionHeading: 'How Lia listens',
       recognitionHint: 'Choose where to transcribe. Start recording and select the microphone in the conversation window.',
-      stageSynthesis: 'Synthesis on the Stage',
-      stageSynthesisChoice: 'local engine or configured HTTPS service',
-      ownVoice: 'My own voice',
+      stageSynthesis: 'Voice for conversation',
+      stageSynthesisChoice: 'Local voice or connected service',
+      ownVoice: 'Voice library',
       ownVoiceChoice: 'library of imported profiles',
       voiceSystem: 'Voice system',
       customLocation: 'custom location',
@@ -58,10 +68,10 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       importNote: 'The files are copied into Lia’s canonical library — nothing is duplicated into another folder. The current Stage does not yet use imported profiles to synthesize replies.',
       importUnavailable: 'Importing new voices is turned off in this version: none of its voice engines accepts voice files. Voices you already imported stay listed and can be removed; the current Stage does not yet use them to synthesize replies.',
       advanced: 'Advanced',
-      canonicalLibrary: 'Canonical library:',
       stageSynthesisHint: 'Use the installed local engine or configure an HTTPS service in the synthesis section.',
       localVoice: 'Local voice',
-      localSynthesisActive: 'Local synthesis is active.',
+      localVoiceChoice: 'Apply this voice to use it in conversations.',
+      localSynthesisActive: 'Local synthesis selected.',
       selectLocalEngine: 'Select local engine',
       compatibleSynthesis: 'OpenAI-compatible synthesis',
       apiAddress: 'API address',
@@ -79,7 +89,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       useCustomVoice: 'Select custom voice',
       stopPreview: 'Stop preview',
       playPreview: 'Play preview',
-      customVoiceActive: 'Custom voice is active.',
+      customVoiceActive: 'Custom voice selected for conversation.',
       compatibleTranscription: 'OpenAI-compatible speech recognition',
       transcribeWhere: 'Where to transcribe',
       remoteService: 'Remote service (HTTPS)',
@@ -130,12 +140,22 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   : {
       title: 'Voz da Lia',
       intro: 'Escolha como a Lia fala e como sua voz é transcrita.',
+      selectedVoice: 'Voz selecionada',
+      noVoiceSelected: 'Nenhuma voz selecionada',
+      selectionUnavailable: 'Não foi possível ler a voz selecionada',
+      selectionLoading: 'Conferindo a voz selecionada…',
+      unspecifiedVoice: 'Voz definida pelo serviço',
+      voiceNavigation: 'Seções de configuração de voz',
+      voiceChoices: 'Escolha o que configurar',
+      adjustSpeech: 'Fala',
+      adjustListening: 'Escuta',
+      jumpPreview: 'Prévia de voz',
       synthesisHeading: 'Como a Lia fala',
       recognitionHeading: 'Como a Lia ouve',
       recognitionHint: 'Escolha onde transcrever. Inicie a gravação e selecione o microfone na janela da conversa.',
-      stageSynthesis: 'Síntese no Stage',
-      stageSynthesisChoice: 'motor local ou serviço HTTPS configurado',
-      ownVoice: 'Minha própria voz',
+      stageSynthesis: 'Voz para a conversa',
+      stageSynthesisChoice: 'Voz local ou serviço conectado',
+      ownVoice: 'Biblioteca de vozes',
       ownVoiceChoice: 'biblioteca de perfis importados',
       voiceSystem: 'Sistema de voz',
       customLocation: 'local personalizado',
@@ -156,10 +176,10 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       importNote: 'Os arquivos são copiados para a biblioteca canônica da Lia — nada é duplicado em outra pasta. O Stage atual ainda não usa perfis importados para sintetizar respostas.',
       importUnavailable: 'A importação de novas vozes está desativada nesta versão: nenhum motor de voz dela aceita arquivos de voz. As vozes já importadas continuam na lista e podem ser removidas; o Stage atual ainda não as usa para sintetizar respostas.',
       advanced: 'Avançado',
-      canonicalLibrary: 'Biblioteca canônica:',
       stageSynthesisHint: 'Use o motor local instalado ou configure um serviço HTTPS na seção de síntese.',
       localVoice: 'Voz local',
-      localSynthesisActive: 'Síntese local ativa.',
+      localVoiceChoice: 'Aplique esta escolha para usar a voz nas conversas.',
+      localSynthesisActive: 'Síntese local selecionada.',
       selectLocalEngine: 'Selecionar motor local',
       compatibleSynthesis: 'Síntese compatível com OpenAI',
       apiAddress: 'Endereço da API',
@@ -177,7 +197,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       useCustomVoice: 'Selecionar voz personalizada',
       stopPreview: 'Parar prévia',
       playPreview: 'Ouvir prévia',
-      customVoiceActive: 'Voz personalizada ativa.',
+      customVoiceActive: 'Voz personalizada selecionada para a conversa.',
       compatibleTranscription: 'Reconhecimento de fala compatível com OpenAI',
       transcribeWhere: 'Onde transcrever',
       remoteService: 'Serviço remoto (HTTPS)',
@@ -241,7 +261,6 @@ function noticeText(notice: Notice) {
 }
 
 const profiles = ref<any[]>([])
-const advanced = ref(false)
 const kind = ref<'custom' | 'ready'>('ready')
 const busy = ref(false)
 const feedback = ref<Notice>()
@@ -272,6 +291,11 @@ function cancelPreview() {
   if (previewState.value === 'loading')
     void props.api?.cancelCustomSpeechPreview?.().catch(() => {})
   clearPreview()
+}
+
+function stopPreview() {
+  cancelPreview()
+  customFeedback.value = { key: 'previewStopped' }
 }
 
 async function playCustomPreview() {
@@ -342,7 +366,7 @@ async function saveCustomSpeech() {
   try {
     if (!await props.api?.useCustomSpeech?.(customSpeech.value.voiceId))
       throw new Error('custom-speech-save')
-    await Promise.all([loadCustomSpeech(), loadLocalSpeech()])
+    await Promise.all([loadCustomSpeech(), loadLocalSpeech(), loadPreferredVoice()])
     customFeedback.value = { key: 'customSaved' }
   }
   catch {
@@ -355,6 +379,38 @@ async function saveCustomSpeech() {
 const speechFeedback = ref<Notice>()
 const localSpeech = ref<{ voices: string[], active: boolean, voiceId: string }>({ voices: [], active: false, voiceId: '' })
 const voiceLabels: Record<string, string> = { pf_dora: 'Dora', pm_alex: 'Alex', pm_santa: 'Santa' }
+const preferredVoice = ref<{ providerId: string, voiceId?: string } | null>()
+const selectionFailed = ref(false)
+
+function voiceName(voiceId: string) {
+  return Object.hasOwn(voiceLabels, voiceId) ? voiceLabels[voiceId] : voiceId
+}
+
+const selectedVoice = computed(() => {
+  if (selectionFailed.value)
+    return copy.value.selectionUnavailable
+  if (preferredVoice.value === undefined)
+    return copy.value.selectionLoading
+  if (!preferredVoice.value)
+    return copy.value.noVoiceSelected
+  return preferredVoice.value.voiceId ? voiceName(preferredVoice.value.voiceId) : copy.value.unspecifiedVoice
+})
+
+async function loadPreferredVoice() {
+  try {
+    const config = await props.api?.productConfig?.()
+    if (!config || (config.status && config.status !== 'ok' && config.status !== 'missing'))
+      throw new Error('voice-selection-unavailable')
+    const target = config.snapshot?.voice?.tts?.preferred
+    preferredVoice.value = typeof target?.providerId === 'string' && target.providerId
+      ? { providerId: target.providerId, voiceId: typeof target.voiceId === 'string' ? target.voiceId : undefined }
+      : null
+    selectionFailed.value = false
+  }
+  catch {
+    selectionFailed.value = true
+  }
+}
 
 async function loadLocalSpeech() {
   try {
@@ -427,7 +483,7 @@ async function saveSpeech() {
     const { baseUrl, modelId, voiceId, apiKey } = speech.value
     if (!await props.api?.speechConnectionSave?.({ baseUrl, modelId, voiceId, ...(apiKey ? { apiKey } : {}) }))
       throw new Error('speech-save')
-    await Promise.all([loadSpeech(), loadLocalSpeech(), loadCustomSpeech()])
+    await Promise.all([loadSpeech(), loadLocalSpeech(), loadCustomSpeech(), loadPreferredVoice()])
     speechFeedback.value = { key: 'speechSaved' }
   }
   catch {
@@ -445,7 +501,7 @@ async function useLocalSpeech(fromSettings = false) {
   try {
     const saved = await props.api?.useLocalSpeech?.(localSpeech.value.voiceId || undefined)
     if (saved)
-      await Promise.all([loadLocalSpeech(), loadCustomSpeech()])
+      await Promise.all([loadLocalSpeech(), loadCustomSpeech(), loadPreferredVoice()])
     notice.value = { key: saved ? 'localSelected' : 'localSelectFailed' }
   }
   catch {
@@ -468,12 +524,12 @@ async function reloadLocation() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadSpeech(), loadTranscription(), loadCustomSpeech()])
+  await Promise.all([loadSpeech(), loadTranscription(), loadCustomSpeech(), loadPreferredVoice()])
   await reload()
   await loadLocalSpeech()
   await reloadLocation()
-  const preferred = (await props.api?.productConfig?.())?.snapshot?.voice?.tts?.preferred
-  kind.value = preferred?.providerId === 'custom-local-voice' ? 'custom' : 'ready'
+  if (preferredVoice.value?.providerId === 'custom-local-voice')
+    kind.value = 'custom'
 })
 
 async function changeLocation() {
@@ -572,9 +628,21 @@ async function importVoice() {
       <div><h2>{{ copy.title }}</h2><p class="voice-intro">{{ copy.intro }}</p></div>
     </header>
 
+    <LiaPanel class="voice-selection" aria-labelledby="voice-selected-title">
+      <div>
+        <h3 id="voice-selected-title">{{ copy.selectedVoice }}</h3>
+        <p class="selected-voice" role="status">{{ selectedVoice }}</p>
+      </div>
+      <nav class="voice-sections" :aria-label="copy.voiceNavigation">
+        <a href="#voice-synthesis-title">{{ copy.adjustSpeech }}</a>
+        <a href="#voice-recognition-title">{{ copy.adjustListening }}</a>
+        <a v-if="customSpeech.active" href="#voice-preview-title">{{ copy.jumpPreview }}</a>
+      </nav>
+    </LiaPanel>
+
     <div class="voice-workspace">
       <section class="voice-stack" aria-labelledby="voice-synthesis-title">
-        <h3 id="voice-synthesis-title" class="voice-stack-title">{{ copy.synthesisHeading }}</h3>
+        <h3 id="voice-synthesis-title" class="voice-stack-title" tabindex="-1">{{ copy.synthesisHeading }}</h3>
         <!--
           Phase 7.9G finalize: the Voice Engine card IS the product's selected
           voice-engine surface - independent from the ready/custom voice-kind
@@ -583,41 +651,21 @@ async function importVoice() {
         -->
         <VoiceEngineCard v-if="props.api" :api="props.api" @changed="emit('refresh')" />
 
-        <div class="choices">
-          <label class="choice" :class="{ active: kind === 'ready' }" @click="kind = 'ready'">
-            <input v-model="kind" type="radio" value="ready">
+        <fieldset class="choices">
+          <legend>{{ copy.voiceChoices }}</legend>
+          <label class="choice" :class="{ active: kind === 'ready' }">
+            <input v-model="kind" name="voice-kind" type="radio" value="ready">
             <strong>{{ copy.stageSynthesis }}</strong>
             <span class="dim">{{ copy.stageSynthesisChoice }}</span>
           </label>
-          <label class="choice" :class="{ active: kind === 'custom' }" @click="kind = 'custom'">
-            <input v-model="kind" type="radio" value="custom">
+          <label class="choice" :class="{ active: kind === 'custom' }">
+            <input v-model="kind" name="voice-kind" type="radio" value="custom">
             <strong>{{ copy.ownVoice }}</strong>
             <span class="dim">{{ copy.ownVoiceChoice }}</span>
           </label>
-        </div>
+        </fieldset>
 
         <template v-if="kind === 'custom'">
-          <LiaPanel>
-            <h3>{{ copy.voiceSystem }}</h3>
-            <!-- Location preference: the actions are preserved exactly; the
-                 normal surface names the choice in product words only. -->
-            <div class="location-row">
-              <span v-if="runtimeLocation?.customActive" class="badge">{{ copy.customLocation }}</span>
-              <span v-else class="dim">{{ copy.defaultLocation }}</span>
-              <span class="location-actions">
-                <LiaButton :disabled="busy" @click="changeLocation">
-                  {{ copy.changeLocation }}
-                </LiaButton>
-                <LiaButton v-if="runtimeLocation?.customActive" :disabled="busy" @click="resetLocation">
-                  {{ copy.useDefaultLocation }}
-                </LiaButton>
-              </span>
-            </div>
-            <p class="dim field-note">
-              {{ copy.locationNote }}
-            </p>
-          </LiaPanel>
-
           <LiaPanel>
             <h3>{{ copy.importedVoices }}</h3>
             <p v-if="!profiles.length" class="dim">
@@ -633,7 +681,10 @@ async function importVoice() {
               </li>
             </ul>
             <div class="import-row">
-              <input v-model="importName" class="name" :placeholder="copy.newVoiceName" :disabled="!importAvailable">
+              <label class="import-name" for="voice-import-name">
+                {{ copy.newVoiceName }}
+                <input id="voice-import-name" v-model="importName" class="name" :disabled="!importAvailable">
+              </label>
               <LiaButton variant="primary" :disabled="busy || !importAvailable" :aria-describedby="importAvailable ? undefined : 'voice-import-unavailable'" @click="importVoice">
                 {{ busy ? copy.wait : copy.importVoice }}
               </LiaButton>
@@ -646,16 +697,6 @@ async function importVoice() {
             </p>
           </LiaPanel>
 
-          <!-- The ONLY technical detail left on the page stays collapsed
-               behind its disclosure, exactly as before 8.0A-4. -->
-          <div class="advanced">
-            <button class="advanced-toggle" @click="advanced = !advanced">
-              {{ copy.advanced }} {{ advanced ? '▾' : '▸' }}
-            </button>
-            <p v-if="advanced" class="dim advanced-body">
-              {{ copy.canonicalLibrary }} <code>{{ status?.paths?.voicesRoot }}</code>
-            </p>
-          </div>
         </template>
 
         <LiaPanel v-else>
@@ -663,25 +704,41 @@ async function importVoice() {
           <p class="dim">
             {{ copy.stageSynthesisHint }}
           </p>
-          <div class="local-speech-field">
-            <label for="local-speech-voice">{{ copy.localVoice }}</label>
-            <select id="local-speech-voice" v-model="localSpeech.voiceId" :disabled="speechBusy || !localSpeech.voices.length">
-              <option v-for="voiceId in localSpeech.voices" :key="voiceId" :value="voiceId">
-                {{ voiceLabels[voiceId] ?? voiceId }}
-              </option>
-            </select>
-          </div>
-          <p v-if="localSpeech.active" class="dim">{{ copy.localSynthesisActive }}</p>
-          <div class="ready-actions">
+          <div class="local-speech-controls">
+            <div class="local-speech-field">
+              <label for="local-speech-voice">{{ copy.localVoice }}</label>
+              <select id="local-speech-voice" v-model="localSpeech.voiceId" aria-describedby="local-voice-choice" :disabled="speechBusy || !localSpeech.voices.length">
+                <option v-for="voiceId in localSpeech.voices" :key="voiceId" :value="voiceId">
+                  {{ voiceName(voiceId) }}
+                </option>
+              </select>
+            </div>
             <LiaButton variant="primary" :disabled="busy || speechBusy || !localSpeech.voices.includes(localSpeech.voiceId)" @click="useLocalSpeech()">
               {{ copy.selectLocalEngine }}
             </LiaButton>
           </div>
+          <p id="local-voice-choice" class="field-note dim">{{ copy.localVoiceChoice }}</p>
+          <p v-if="localSpeech.active" class="dim">{{ copy.localSynthesisActive }}</p>
         </LiaPanel>
 
         <p v-if="feedback" class="feedback" role="status">
           {{ noticeText(feedback) }}
         </p>
+        <details class="speech-settings">
+          <summary class="advanced-toggle">{{ copy.advanced }} · {{ copy.voiceSystem }}</summary>
+          <div class="location-row">
+            <span v-if="runtimeLocation?.customActive" class="badge">{{ copy.customLocation }}</span>
+            <span v-else class="dim">{{ copy.defaultLocation }}</span>
+            <div class="location-actions">
+              <LiaButton :disabled="busy" @click="changeLocation">{{ copy.changeLocation }}</LiaButton>
+              <LiaButton v-if="runtimeLocation?.customActive" :disabled="busy" @click="resetLocation">{{ copy.useDefaultLocation }}</LiaButton>
+            </div>
+          </div>
+          <p class="dim field-note">{{ copy.locationNote }}</p>
+          <p v-if="status?.paths?.voicesRoot" class="dim advanced-body">
+            {{ copy.ownVoice }} <code>{{ status.paths.voicesRoot }}</code>
+          </p>
+        </details>
         <details class="speech-settings">
           <summary>{{ copy.compatibleSynthesis }}</summary>
           <form @submit.prevent="saveSpeech">
@@ -691,15 +748,23 @@ async function importVoice() {
               <label>{{ copy.voice }} <input v-model.trim="speech.voiceId" required maxlength="256"></label>
               <label>{{ copy.apiKey }} <input v-model.trim="speech.apiKey" :required="!speech.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
               <div class="speech-actions">
-                <button type="submit">{{ copy.saveAndUse }}</button>
-                <button type="button" @click="useLocalSpeech(true)">{{ copy.backToLocalEngine }}</button>
+                <LiaButton variant="primary" type="submit">{{ copy.saveAndUse }}</LiaButton>
+                <LiaButton type="button" @click="useLocalSpeech(true)">{{ copy.backToLocalEngine }}</LiaButton>
               </div>
             </fieldset>
           </form>
           <p class="feedback" role="status">{{ noticeText(speechFeedback) }}</p>
         </details>
-        <details class="speech-settings">
-          <summary>{{ copy.customVoiceSection }}</summary>
+        <details class="speech-settings" :open="customSpeech.active">
+          <summary id="voice-preview-title">{{ copy.customVoiceSection }}</summary>
+          <p v-if="customSpeech.active" class="dim">{{ copy.customVoiceActive }}</p>
+          <div class="speech-actions">
+            <LiaButton type="button" :variant="previewState ? 'secondary' : 'primary'" :disabled="!previewState && (speechBusy || !customSpeech.voiceId)" @click="previewState ? stopPreview() : playCustomPreview()">
+              {{ previewState ? copy.stopPreview : copy.playPreview }}
+            </LiaButton>
+          </div>
+          <audio id="custom-preview-audio" ref="previewAudio" hidden @ended="clearPreview(); customFeedback = { key: 'previewFinished' }"></audio>
+          <p class="feedback" role="status">{{ noticeText(customFeedback) }}</p>
           <p class="dim">{{ copy.customVoiceHint(customSpeechServiceName) }}</p>
           <form @submit.prevent="saveCustomSpeech">
             <fieldset :disabled="speechBusy">
@@ -708,26 +773,17 @@ async function importVoice() {
                 <option v-for="name in customVoices" :key="name" :value="name"></option>
               </datalist>
               <div class="speech-actions">
-                <button type="button" @click="checkCustomSpeech">{{ copy.listVoices }}</button>
-                <button type="submit">{{ copy.useCustomVoice }}</button>
+                <LiaButton type="button" @click="checkCustomSpeech">{{ copy.listVoices }}</LiaButton>
+                <LiaButton variant="primary" type="submit">{{ copy.useCustomVoice }}</LiaButton>
               </div>
             </fieldset>
           </form>
-          <div class="speech-actions">
-            <button v-if="previewState" type="button" @click="cancelPreview(); customFeedback = { key: 'previewStopped' }">
-              {{ copy.stopPreview }}
-            </button>
-            <button v-else type="button" :disabled="speechBusy || !customSpeech.voiceId" @click="playCustomPreview">{{ copy.playPreview }}</button>
-          </div>
-          <audio id="custom-preview-audio" ref="previewAudio" hidden @ended="clearPreview(); customFeedback = { key: 'previewFinished' }"></audio>
-          <p v-if="customSpeech.active" class="dim">{{ copy.customVoiceActive }}</p>
-          <p class="feedback" role="status">{{ noticeText(customFeedback) }}</p>
         </details>
       </section>
 
       <section aria-labelledby="voice-recognition-title">
         <LiaPanel class="recognition-panel">
-          <h3 id="voice-recognition-title">{{ copy.recognitionHeading }}</h3>
+          <h3 id="voice-recognition-title" tabindex="-1">{{ copy.recognitionHeading }}</h3>
           <p class="dim">{{ copy.recognitionHint }}</p>
             <details class="speech-settings">
               <summary>{{ copy.compatibleTranscription }}</summary>
@@ -743,7 +799,7 @@ async function importVoice() {
                   <label>{{ copy.transcriptionAddress }} <input v-model.trim="transcription.baseUrl" required type="url" maxlength="4096" :placeholder="transcription.local ? 'http://127.0.0.1:8080/v1' : copy.apiAddressExample"></label>
                   <label>{{ copy.transcriptionModel }} <input v-model.trim="transcription.modelId" required maxlength="256"></label>
                   <label v-if="!transcription.local">{{ copy.transcriptionKey }} <input v-model.trim="transcription.apiKey" :required="!transcription.hasKey" type="password" maxlength="2048" autocomplete="new-password"></label>
-                  <button type="submit">{{ copy.saveTranscription }}</button>
+                  <LiaButton type="submit" variant="primary">{{ copy.saveTranscription }}</LiaButton>
                 </fieldset>
               </form>
               <p class="feedback" role="status">{{ noticeText(transcriptionFeedback) }}</p>
@@ -773,6 +829,29 @@ async function importVoice() {
 
 h3 { margin: 0 0 var(--lia-space-3); }
 
+.voice-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--lia-space-3);
+  background: var(--lia-editorial-panel);
+}
+.voice-selection h3 { margin: 0; color: var(--lia-text-secondary); font-size: var(--lia-text-sm); }
+.selected-voice { margin: var(--lia-space-1) 0 0; font-size: var(--lia-text-xl); overflow-wrap: anywhere; }
+.voice-sections { display: flex; gap: var(--lia-space-2); flex-wrap: wrap; }
+.voice-sections a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  border: 1px solid var(--lia-border-subtle);
+  border-radius: var(--lia-radius-md);
+  color: var(--lia-text-primary);
+  padding-inline: var(--lia-space-4);
+}
+.voice-sections a:hover { border-color: var(--lia-border-accent); }
+.voice-sections a:focus-visible, .speech-settings summary:focus-visible { outline: 2px solid var(--lia-accent); outline-offset: 2px; }
+
 .voice-workspace, .voice-stack {
   display: grid;
   gap: var(--lia-space-4);
@@ -791,10 +870,15 @@ h3 { margin: 0 0 var(--lia-space-3); }
 
 /* Kind choice: selectable cards on tokens (no hardcoded palette usage). */
 .choices {
+  border: 0;
   display: grid;
-  gap: var(--lia-space-4);
+  gap: var(--lia-space-3);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 198px), 1fr));
+  margin: 0;
+  min-inline-size: 0;
+  padding: 0;
 }
+.choices legend { color: var(--lia-text-secondary); font-size: var(--lia-text-sm); margin-bottom: var(--lia-space-2); }
 .choice {
   align-items: flex-start;
   background: var(--lia-bg-surface);
@@ -809,6 +893,7 @@ h3 { margin: 0 0 var(--lia-space-3); }
 }
 .choice:hover { border-color: var(--lia-border-accent); }
 .choice.active { border-color: var(--lia-accent); }
+.choice:has(input:focus-visible) { box-shadow: var(--lia-focus-ring); }
 
 /* Location preference row wraps cleanly on narrow stages. */
 .location-row {
@@ -816,7 +901,7 @@ h3 { margin: 0 0 var(--lia-space-3); }
   display: flex;
   flex-wrap: wrap;
   gap: var(--lia-space-3);
-  margin-bottom: var(--lia-space-3);
+  margin-block: var(--lia-space-3);
 }
 .location-actions {
   display: flex;
@@ -851,20 +936,20 @@ h3 { margin: 0 0 var(--lia-space-3); }
 .profile-name { font-weight: var(--lia-font-medium); }
 
 .import-row {
-  align-items: center;
+  align-items: end;
   display: flex;
   flex-wrap: wrap;
   gap: var(--lia-space-3);
   margin-bottom: var(--lia-space-3);
 }
+.import-name { display: grid; gap: var(--lia-space-1); flex: 1 1 12rem; min-width: 0; }
 .name {
   background: var(--lia-bg-app);
   border: 1px solid var(--lia-border-subtle);
   border-radius: var(--lia-radius-md);
   color: var(--lia-text-primary);
-  flex: 1;
   font-family: var(--lia-font-family);
-  min-width: 220px;
+  min-width: 0;
   padding: var(--lia-space-2) var(--lia-space-3);
 }
 .name:focus-visible {
@@ -872,20 +957,6 @@ h3 { margin: 0 0 var(--lia-space-3); }
   outline: none;
 }
 
-/* Advanced disclosure: collapsed by default, internal detail on demand. */
-.advanced-toggle {
-  background: none;
-  border: none;
-  color: var(--lia-accent);
-  cursor: pointer;
-  font-family: var(--lia-font-family);
-  font-size: var(--lia-text-sm);
-  padding: 0;
-}
-.advanced-toggle:focus-visible {
-  box-shadow: var(--lia-focus-ring);
-  outline: none;
-}
 .advanced-body { margin: var(--lia-space-2) 0 0; }
 .advanced-body code {
   color: var(--lia-accent);
@@ -893,7 +964,14 @@ h3 { margin: 0 0 var(--lia-space-3); }
   word-break: break-all;
 }
 
-.local-speech-field { display: grid; gap: var(--lia-space-1); max-width: 18rem; }
+.local-speech-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--lia-space-2) var(--lia-space-3);
+  margin-bottom: var(--lia-space-2);
+}
+.local-speech-field { display: grid; flex: 1 1 10rem; gap: var(--lia-space-1); min-width: 0; max-width: 18rem; }
 .ready-actions { margin-top: var(--lia-space-2); }
 .feedback { font-size: var(--lia-text-sm); margin: 0; }
 .speech-settings {
@@ -903,6 +981,7 @@ h3 { margin: 0 0 var(--lia-space-3); }
   padding: var(--lia-space-4);
 }
 .speech-settings summary { cursor: pointer; font-weight: var(--lia-font-medium); }
+.speech-settings summary + .speech-actions { margin-top: var(--lia-space-3); }
 .speech-settings fieldset {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));

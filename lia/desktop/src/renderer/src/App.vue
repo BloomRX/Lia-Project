@@ -15,7 +15,7 @@
  * rendered with LiaStatusChip from the SAME provisioning source of truth
  * the Voice page uses (§8 contextual priority, no technical-chip rows).
  */
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import portrait from '../../../../assets/character/LiaHeroImage.png'
 import brandIcon from '../../../../assets/icons/IconAppToolBar.png'
@@ -33,6 +33,7 @@ import { pickVoiceEngineLocale } from './voice-engine-strings'
 type Page = 'config' | 'diagnostics' | 'home' | 'voice' | 'ai'
 
 const page = ref<Page>('home')
+const content = ref<HTMLElement>()
 const status = ref<any>(undefined)
 const statusFailed = ref(false)
 const statusPending = ref(false)
@@ -48,8 +49,8 @@ const logLines = reactive<string[]>([])
 
 const api = computed(() => (window as any).liaApi)
 const text = computed(() => pickVoiceEngineLocale(language.value) === 'en-US'
-  ? { home: 'Home', ai: 'AI & Resources', voice: 'Voice', diagnostics: 'Diagnostics', settings: 'Settings', voicePrefix: 'voice', log: 'Log', emptyLog: 'quiet here', statusFailed: 'Could not refresh the status.' }
-  : { home: 'Início', ai: 'IA & Recursos', voice: 'Voz', diagnostics: 'Diagnósticos', settings: 'Configuração', voicePrefix: 'voz', log: 'Log', emptyLog: 'silêncio por aqui', statusFailed: 'Não foi possível atualizar o estado.' })
+  ? { home: 'Home', ai: 'AI & Resources', voice: 'Voice', diagnostics: 'Diagnostics', settings: 'Settings', voicePrefix: 'voice', log: 'Log', emptyLog: 'quiet here', statusFailed: 'Could not refresh the status.', skip: 'Skip to content', navigation: 'Launcher navigation' }
+  : { home: 'Início', ai: 'IA & Recursos', voice: 'Voz', diagnostics: 'Diagnósticos', settings: 'Configuração', voicePrefix: 'voz', log: 'Log', emptyLog: 'silêncio por aqui', statusFailed: 'Não foi possível atualizar o estado.', skip: 'Ir para o conteúdo', navigation: 'Navegação do Launcher' })
 let unsubscribe: (() => void) | undefined
 let configRequest = 0
 let statusRequest = 0
@@ -126,6 +127,11 @@ const nav = computed<{ id: Page, label: string }[]>(() => [
   { id: 'diagnostics', label: text.value.diagnostics },
 ])
 
+function openContent(destination: Page) {
+  page.value = destination
+  void nextTick(() => content.value?.focus())
+}
+
 const current = computed(() => {
   switch (page.value) {
     case 'ai': return AiResourcesView
@@ -156,6 +162,8 @@ onMounted(() => {
 onUnmounted(() => unsubscribe?.())
 
 watch(page, (destination) => {
+  if (content.value)
+    content.value.scrollTop = 0
   if (destination === 'home')
     void refresh()
 })
@@ -163,19 +171,20 @@ watch(page, (destination) => {
 
 <template>
   <div class="shell">
+    <a class="skip-link" href="#lia-content" @click.prevent="content?.focus()">{{ text.skip }}</a>
     <header class="lia-titlebar">
       <div class="sidebar-brand">
         <img :src="brandIcon" class="brand-mark" alt="">
         <span><strong class="brand-name">Lia</strong><small>{{ language?.startsWith('en') ? 'Your desktop companion' : 'Sua companhia de desktop' }}</small></span>
       </div>
-      <div v-if="page !== 'home'" class="contextbar">
+      <div v-if="page === 'ai' || page === 'config'" class="contextbar">
         <LiaStatusChip :variant="voiceVariant">{{ text.voicePrefix }}: {{ voiceChip.label }}</LiaStatusChip>
       </div>
     </header>
     <!-- Persistent sidebar: brand ONCE (top), nav (middle), settings (footer). -->
     <aside class="sidebar">
 
-      <nav class="sidebar-nav">
+      <nav class="sidebar-nav" :aria-label="text.navigation">
         <button
           v-for="item in nav"
           :key="item.id"
@@ -183,6 +192,7 @@ watch(page, (destination) => {
           :class="{ active: page === item.id }"
           :aria-current="page === item.id ? 'page' : undefined"
           :aria-label="item.label"
+          :title="item.label"
           @click="page = item.id"
         >
           <LiaGlyph :name="item.id" class="nav-icon" />
@@ -197,6 +207,8 @@ watch(page, (destination) => {
           class="nav-item settings"
           :class="{ active: page === 'config' }"
           :aria-label="text.settings"
+          :title="text.settings"
+          :aria-current="page === 'config' ? 'page' : undefined"
           @click="page = 'config'"
         >
           <LiaGlyph name="settings" class="nav-icon" />
@@ -206,7 +218,7 @@ watch(page, (destination) => {
     </aside>
 
     <div class="main">
-      <main class="stage" :class="{ 'stage--home': page === 'home', 'stage--editorial': page === 'ai' || page === 'voice' }">
+      <main id="lia-content" ref="content" tabindex="-1" class="stage" :class="'stage--' + page">
         <div v-if="page === 'ai' || page === 'voice'" class="editorial-art" aria-hidden="true">
           <img :src="portrait" alt="">
         </div>
@@ -218,10 +230,11 @@ watch(page, (destination) => {
           :status="status"
           :api="api"
           :language="language"
-          v-bind="page === 'home' ? { language, readiness, setup, statusFailed, statusPending } : {}"
+          v-bind="page === 'home' ? { language, readiness, setup, statusFailed, statusPending } : page === 'ai' ? { statusPending } : {}"
           @refresh="refresh"
-          @open-ai="page = 'ai'"
-          @open-diagnostics="page = 'diagnostics'"
+          @open-ai="openContent('ai')"
+          @open-diagnostics="openContent('diagnostics')"
+          @open-voice="openContent('voice')"
         />
       </main>
 
@@ -388,12 +401,37 @@ watch(page, (destination) => {
   mask-image: linear-gradient(90deg, transparent, var(--lia-editorial-mask) 35%);
 }
 .editorial-art img { width: 100%; height: 100%; object-fit: cover; object-position: 44% center; }
-.stage--editorial { padding-right: clamp(280px, 33vw, 470px); }
+.stage--ai .editorial-art {
+  height: clamp(290px, 58vh, 530px);
+  width: 45%;
+  mask-image: linear-gradient(115deg, transparent 0 18%, var(--lia-editorial-mask) 55%, transparent 97%);
+}
+.stage--ai .editorial-art img { object-position: 38% 38%; }
+.stage--voice .editorial-art {
+  mask-image: linear-gradient(105deg, transparent 12%, var(--lia-editorial-mask) 58%);
+}
+.stage--voice .editorial-art img { object-position: 48% center; }
+.stage--diagnostics { padding-block-end: var(--lia-space-4); }
+.skip-link {
+  position: absolute;
+  z-index: 2;
+  left: 12px;
+  top: 12px;
+  padding: 10px 14px;
+  transform: translateY(-180%);
+  background: var(--lia-bg-surface);
+  border-radius: var(--lia-radius-sm);
+}
+.skip-link:focus { transform: none; }
+.main > .stage:focus-visible { outline-offset: -4px; }
+:is(.stage--ai, .stage--voice) { padding-right: clamp(280px, 33vw, 470px); }
 @media (max-width: 1080px) {
   .shell { grid-template-columns: 161px minmax(0, 1fr); }
-  .stage--editorial { padding-right: clamp(150px, 24vw, 234px); }
+  :is(.stage--ai, .stage--voice) { padding-right: clamp(150px, 24vw, 234px); }
   .editorial-art { width: 54%; mask-image: linear-gradient(90deg, transparent 8%, var(--lia-editorial-mask) 61%); }
   .editorial-art img { object-position: 32% center; }
+  .stage--ai .editorial-art { width: 53%; }
+  .stage--voice .editorial-art img { object-position: 32% center; }
   .nav-item { gap: 8px; padding-inline: 10px; }
 }
 @media (max-width: 760px) {
@@ -401,7 +439,7 @@ watch(page, (destination) => {
   .nav-label { display: none; }
   .sidebar { padding: 12px 8px; }
   .nav-item { justify-content: center; padding-inline: 0; }
-  .stage--editorial { padding-right: var(--lia-space-6); }
+  :is(.stage--ai, .stage--voice) { padding-right: var(--lia-space-6); }
   .editorial-art { width: 68%; height: 310px; opacity: .34; mask-image: linear-gradient(125deg, transparent, var(--lia-editorial-mask) 64%, transparent); }
 }
 @media (max-width: 530px) {

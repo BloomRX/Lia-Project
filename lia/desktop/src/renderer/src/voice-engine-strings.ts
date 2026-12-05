@@ -21,17 +21,18 @@ export const LIA_VOICE_ENGINE_STRINGS = {
     'lia.voice.engines.install.hint': 'Installs a new local Lia voice on this computer. It takes a few minutes on the first time.',
     'lia.voice.engines.kokoro.name': 'Kokoro',
     'lia.voice.engines.select.action': 'Select',
-    'lia.voice.engines.selected': 'Selected',
+    'lia.voice.engines.selected': 'Preferred engine',
     'lia.voice.engines.state.installing': 'Installing',
     'lia.voice.engines.state.notInstalled': 'Not installed',
-    'lia.voice.engines.state.ready': 'Ready',
+    'lia.voice.engines.state.installed': 'Installed',
     'lia.voice.engines.state.unavailable': 'Unavailable',
-    'lia.voice.engines.title': 'Lia voice',
+    'lia.voice.engines.title': 'Local voice engine',
     // Phase 7.9H: automatic first-run provisioning copy. Normal-product
     // words only - no Python/ONNX/pip/paths/backend names, no invented
     // percentages (progress is step-labeled, never numeric fiction).
     'lia.voice.provisioning.disable.action': 'Turn voice off',
     'lia.voice.provisioning.enable.action': 'Turn voice on',
+    'lia.voice.provisioning.switch': 'Spoken replies',
     'lia.voice.provisioning.retry.action': 'Try again',
     'lia.voice.provisioning.state.checking': 'Checking voice…',
     'lia.voice.provisioning.state.disabled': 'Off',
@@ -61,18 +62,19 @@ export const LIA_VOICE_ENGINE_STRINGS = {
     'lia.voice.engines.install.hint': 'Instala uma nova voz local da Lia neste computador. Na primeira vez, pode levar alguns minutos.',
     'lia.voice.engines.kokoro.name': 'Kokoro',
     'lia.voice.engines.select.action': 'Selecionar',
-    'lia.voice.engines.selected': 'Selecionado',
+    'lia.voice.engines.selected': 'Motor preferido',
     'lia.voice.engines.state.installing': 'Instalando…',
     'lia.voice.engines.state.notInstalled': 'Não instalado',
-    'lia.voice.engines.state.ready': 'Pronto',
+    'lia.voice.engines.state.installed': 'Instalado',
     'lia.voice.engines.state.unavailable': 'Não disponível',
-    'lia.voice.engines.title': 'Voz da Lia',
+    'lia.voice.engines.title': 'Motor de voz local',
     // Phase 7.9H: copy do provisionamento automático de primeira execução.
     // Só vocabulário normal de produto - nada de Python/ONNX/pip/paths/nomes
     // de backend, sem percentuais inventados (progresso por etapa, nunca
     // número fictício).
     'lia.voice.provisioning.disable.action': 'Desativar voz',
     'lia.voice.provisioning.enable.action': 'Ativar voz',
+    'lia.voice.provisioning.switch': 'Respostas em voz',
     'lia.voice.provisioning.retry.action': 'Tentar novamente',
     'lia.voice.provisioning.state.checking': 'Verificando voz…',
     'lia.voice.provisioning.state.disabled': 'Desativada',

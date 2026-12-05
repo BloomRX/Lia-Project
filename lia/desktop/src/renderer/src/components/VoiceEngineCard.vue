@@ -164,10 +164,9 @@ async function toggleVoiceEnabled() {
          product words only, no jargon, no invented percentages,
          voice-off is "Desativada". -->
     <div class="readiness">
-      <LiaStatusChip :variant="voiceStatusChipVariant(chipVm.tone)">
+      <LiaStatusChip :variant="voiceStatusChipVariant(chipVm.tone)" role="status">
         {{ chipVm.label }}
       </LiaStatusChip>
-      <span v-if="provVm.progressLabel" class="dim progress">{{ provVm.progressLabel }}</span>
       <LiaButton
         v-if="provVm.canRetry"
         :disabled="busy"
@@ -177,10 +176,14 @@ async function toggleVoiceEnabled() {
       </LiaButton>
       <LiaButton
         class="toggle"
-        :disabled="busySwitch"
+        type="button"
+        role="switch"
+        :aria-checked="provVm.enabled"
+        :disabled="busySwitch || !readiness"
         @click="toggleVoiceEnabled"
       >
-        {{ provVm.toggleLabel }}
+        {{ voiceEngineText(vm.locale, 'lia.voice.provisioning.switch') }}
+        <span class="switch-mark" aria-hidden="true" />
       </LiaButton>
     </div>
 
@@ -234,8 +237,19 @@ h3 { margin: 0 0 var(--lia-space-3); }
   gap: var(--lia-space-3);
   margin: 0 0 var(--lia-space-3);
 }
-.readiness .progress { font-size: var(--lia-text-xs); }
-.readiness .toggle { margin-left: auto; }
+.readiness .toggle { align-items: center; display: inline-flex; gap: var(--lia-space-2); margin-left: auto; }
+.switch-mark {
+  align-items: center;
+  border: 1px solid var(--lia-text-secondary);
+  border-radius: var(--lia-radius-pill);
+  display: inline-flex;
+  inline-size: 1.65rem;
+  block-size: .95rem;
+  padding: 2px;
+}
+.switch-mark::before { background: var(--lia-text-secondary); border-radius: 50%; content: ''; inline-size: .62rem; block-size: .62rem; }
+.toggle[aria-checked="true"] .switch-mark { border-color: var(--lia-accent); justify-content: end; }
+.toggle[aria-checked="true"] .switch-mark::before { background: var(--lia-accent); }
 
 .engines {
   display: flex;

@@ -121,13 +121,13 @@ describe('home stays product-clean (C, D, E)', () => {
 describe('legacy ConfigView selection errors remain actionable', () => {
   it('sends the expected selection and presents managed/stale errors as accessible localized feedback', () => {
     const source = readSource('./ConfigView.vue')
-    expect(source).toContain('expectedPreferred,')
+    expect(source).toMatch(/\.\.\.\(providerTouched \|\| secretTouched \? \{ expectedPreferred \} : \{\}\)/)
     expect(source).toContain("result?.status === 'selection-owned-by-launcher'")
     expect(source).toContain("result?.status === 'stale-selection'")
     expect(source).toContain("result?.status === 'selection-read-failed'")
     expect(source).toContain('This AI service is managed by AI Settings.')
     expect(source).toContain('Este serviço de IA é gerenciado pelas Configurações de IA.')
-    expect(source).toContain('<span v-if="feedback" class="feedback" role="status">')
+    expect(source).toContain(":role=\"feedback === 'saved' ? 'status' : 'alert'\"")
     expect(source).toContain('{{ text[feedback] }}')
   })
 })

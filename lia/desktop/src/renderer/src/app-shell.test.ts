@@ -81,7 +81,7 @@ describe('app shell structure (8.0A-2)', () => {
     // Rendered through the LiaStatusChip primitive with the shared mapping.
     expect(source).toContain('<LiaStatusChip :variant="voiceVariant">')
     expect(source).toContain('{{ text.voicePrefix }}: {{ voiceChip.label }}')
-    expect(source).toContain('<div v-if="page !== \'home\'" class="contextbar">')
+    expect(source).toContain('<div v-if="page === \'ai\' || page === \'config\'" class="contextbar">')
   })
 
   it('f: the shell consumes the 8.0A-1 tokens and primitives (no hand-rolled palette)', () => {
@@ -124,8 +124,10 @@ describe('app shell structure (8.0A-2)', () => {
     expect(source).toContain(':status="status"')
     expect(source).toContain(':api="api"')
     expect(source).toContain('@refresh="refresh"')
-    expect(source).toContain('v-bind="page === \'home\' ? { language, readiness, setup, statusFailed, statusPending } : {}"')
-    expect(source).toContain('@open-diagnostics="page = \'diagnostics\'"')
+    expect(source).toContain('v-bind="page === \'home\' ? { language, readiness, setup, statusFailed, statusPending } : page === \'ai\' ? { statusPending } : {}"')
+    expect(source).toContain('@open-diagnostics="openContent(\'diagnostics\')"')
+    expect(source).toContain('@open-voice="openContent(\'voice\')"')
+    expect(source).toContain('content.value?.focus()')
     expect(source).toContain('switch (page.value)')
     // Views stay imported exactly as before - nothing migrated or replaced.
     for (const view of ['ConfigView', 'DiagnosticsView', 'HomeView', 'VoiceView'])
