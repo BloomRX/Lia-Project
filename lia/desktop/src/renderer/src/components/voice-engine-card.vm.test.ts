@@ -312,6 +312,15 @@ describe('voice install on a full disk (card)', () => {
     expect(voiceEngineCardVm(state, 'en-US').failureText).toContain('499 MB were free, about 500 MB needed')
   })
 
+  it('says retrying is not enough when the computer lacks a component, without naming it', () => {
+    const state = { engines: [missing], missingRequirement: 'Python 3.10–3.13', phase: 'error' as const, selectedId: 'kokoro' }
+    expect(voiceEngineCardVm(state).failureText).toContain('só funciona depois que ele existir')
+    expect(voiceEngineCardVm(state, 'en-US').failureText).toContain('only works once it is there')
+    expect(voiceEngineCardVm(state).failureText).not.toContain('Python')
+    expect(voiceEngineCardVm(state).rows[0]!.canInstall).toBe(true)
+    expect(voiceEngineCardVm({ ...state, phase: 'installing' }).failureText).toBeUndefined()
+  })
+
   it('stays quiet without a shortage and while a new attempt runs', () => {
     expect(voiceEngineCardVm({ engines: [missing], phase: 'error' }).failureText).toBeUndefined()
     expect(voiceEngineCardVm({ diskShortage, engines: [missing], phase: 'installing' }).failureText).toBeUndefined()
