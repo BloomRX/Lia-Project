@@ -78,17 +78,20 @@ const source = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encodi
 const sourceModified = Boolean(execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: desktop, encoding: 'utf8' }).trim())
 const report = { source, sourceModified, result: 'FAIL', phase: 'startup', checks: {}, calls }
 let app
+let launcherPid
 
 async function launch() {
   app = await _electron.launch({ executablePath, args: [join(desktop, 'out', 'main', 'index.js')], env })
   const actual = await app.evaluate(({ app }) => ({
     electron: process.versions.electron,
+    pid: process.pid,
     userData: app.getPath('userData'),
     sessionData: app.getPath('sessionData'),
   }))
   assert.equal(actual.electron, '43.4.1')
   assert.equal(actual.userData, join(product, 'native-launcher-profile'))
   assert.equal(actual.sessionData, actual.userData)
+  launcherPid = actual.pid
   report.electron = actual.electron
   const page = await app.firstWindow()
   page.setDefaultTimeout(10_000)
@@ -117,6 +120,10 @@ async function stopStage(page, pid) {
   await button(page, 'Encerrar conversa').click()
   await page.getByText('Conversa encerrada.', { exact: true }).waitFor({ timeout: 20_000 })
   assert.deepEqual(await registry.read(), { ok: false, problem: 'missing' })
+  await waitForExit(pid, 'Stage')
+}
+
+async function waitForExit(pid, label) {
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
       process.kill(pid, 0)
@@ -127,7 +134,16 @@ async function stopStage(page, pid) {
     }
     await delay(100)
   }
-  throw new Error('O processo Main do Stage permaneceu aberto.')
+  throw new Error('O processo Main permaneceu aberto: ' + label)
+}
+
+async function closeLauncher() {
+  const closed = app.waitForEvent('close', { timeout: 10_000 })
+  // Queue the normal supervisor quit after replying to the inspector.
+  const requested = app.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+  await Promise.all([requested, closed])
+  await waitForExit(launcherPid, 'Launcher')
+  app = undefined
 }
 
 async function sendThroughStage(pid, text, reply, { recordHistory = false, previousReply = '' } = {}) {
@@ -185,8 +201,7 @@ try {
   assert.equal(calls.chat, 1)
   report.checks.firstConversation = true
   await stopStage(page, firstPid)
-  await app.close()
-  app = undefined
+  await closeLauncher()
 
   report.phase = 'reopen-and-recover'
   page = await launch()
@@ -195,8 +210,11 @@ try {
   assert.equal(calls.resumed, 1)
   assert.equal(calls.invalid, 0)
   await stopStage(page, secondPid)
+  report.phase = 'launcher-close'
+  await closeLauncher()
   report.checks.historyRecoveredInUiAndInRequest = true
   report.checks.stageExitedBothTimes = true
+  report.checks.launcherExitedBothTimes = true
   report.result = 'PASS'
   delete report.phase
 }
@@ -211,9 +229,14 @@ finally {
       await invokeRuntimeControl(last.record, 'runtime.shutdown')
   }
   finally {
-    await app?.close()
-    server.closeAllConnections()
-    await new Promise(resolve => server.close(resolve))
-    await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2))
+    try {
+      if (app)
+        await closeLauncher()
+    }
+    finally {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+      await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2))
+    }
   }
 }
