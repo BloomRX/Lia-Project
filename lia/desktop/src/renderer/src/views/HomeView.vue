@@ -40,8 +40,10 @@ const props = defineProps<{
   language?: string
   /** Shell-provided first-run marker (canonical product config). */
   setup?: { completed?: boolean }
+  statusFailed?: boolean
+  statusPending?: boolean
 }>()
-const emit = defineEmits<{ (e: 'refresh' | 'open-ai'): void }>()
+const emit = defineEmits<{ (e: 'refresh' | 'open-ai' | 'open-diagnostics'): void }>()
 
 const busy = ref(false)
 const error = ref<string | undefined>(undefined)
@@ -71,6 +73,9 @@ const aiChip = computed(() => homeAiChipVm(props.status, props.language))
 const blockerHint = computed(() => homeBlockerHintVm(props.status, props.language))
 const conversationLabel = computed(() => homeConversationLabelVm(props.status, props.language))
 const readinessKnown = computed(() => typeof props.status?.ai?.ready === 'boolean')
+const readinessCopy = computed(() => props.language?.startsWith('en')
+  ? { checking: 'Checking readiness…', failure: 'Could not check readiness.', retry: 'Retry status', diagnostics: 'Open Diagnostics', talk: 'Talk to Lia' }
+  : { checking: 'Verificando prontidão…', failure: 'Não foi possível verificar a prontidão.', retry: 'Tentar de novo', diagnostics: 'Abrir Diagnósticos', talk: 'Conversar com Lia' })
 const conversationStarting = computed(() => homeConversationStartingVm(props.status))
 const conversationStopping = computed(() => homeConversationStoppingVm(props.status))
 const stopVisible = computed(() => homeConversationStopVisibleVm(props.status))
@@ -170,7 +175,7 @@ async function chooseFirstRun(choice: FirstRunChoice) {
 }
 
 async function conversar() {
-  if (busy.value || conversationStarting.value || conversationStopping.value || !readinessKnown.value)
+  if (busy.value || conversationStarting.value || conversationStopping.value || !readinessKnown.value || props.statusFailed)
     return
   if (!stopVisible.value && props.status.ai.ready === false) {
     emit('open-ai')
@@ -219,7 +224,7 @@ async function encerrarConversa() {
 </script>
 
 <template>
-  <section class="home">
+  <section class="home" aria-labelledby="home-title">
     <div class="home-layout">
       <!-- A. Hero / Lia presence: she is the protagonist (§11-12). The
            visual slot is structured for the canonical hero image; until it
@@ -229,7 +234,7 @@ async function encerrarConversa() {
         <div class="home-hero-visual" aria-label="Lia" role="img">
           <img :src="liaHero" alt="" class="home-hero-image">
         </div>
-        <h1 class="home-title">
+        <h1 id="home-title" class="home-title">
           Lia
         </h1>
         <p class="home-subtitle">
@@ -239,12 +244,12 @@ async function encerrarConversa() {
         <LiaButton
           class="home-action"
           variant="primary"
-          :disabled="busy || conversationStarting || conversationStopping || !readinessKnown"
-          :aria-busy="busy || conversationStarting || conversationStopping || !readinessKnown"
-          :aria-describedby="blockerHint ? 'home-readiness-hint' : undefined"
+          :disabled="busy || conversationStarting || conversationStopping || !readinessKnown || statusFailed"
+          :aria-busy="busy || conversationStarting || conversationStopping || statusPending"
+          :aria-describedby="blockerHint && !statusFailed ? 'home-readiness-hint' : undefined"
           @click="conversar"
         >
-          {{ conversationLabel }}
+          {{ statusFailed ? readinessCopy.talk : conversationLabel }}
         </LiaButton>
         <LiaButton
           v-if="stopVisible || stopBusy"
@@ -269,14 +274,22 @@ async function encerrarConversa() {
           {{ language?.startsWith('en') ? 'Readiness' : 'Prontidão' }}
         </h2>
         <div class="home-status-row" role="status" aria-atomic="true">
-          <LiaStatusChip :variant="aiChip.variant">
-            {{ aiChip.label }}
+          <LiaStatusChip :variant="statusFailed ? 'error' : readinessKnown ? aiChip.variant : 'neutral'">
+            {{ statusFailed ? readinessCopy.failure : readinessKnown ? aiChip.label : readinessCopy.checking }}
           </LiaStatusChip>
           <LiaStatusChip :variant="voiceVariant">
             {{ language?.startsWith('en') ? 'voice' : 'voz' }}: {{ voiceChip.label }}
           </LiaStatusChip>
         </div>
-        <p v-if="blockerHint" id="home-readiness-hint" class="home-hint">
+        <div v-if="statusFailed" class="home-recovery">
+          <LiaButton :disabled="statusPending" @click="emit('refresh')">
+            {{ readinessCopy.retry }}
+          </LiaButton>
+          <LiaButton @click="emit('open-diagnostics')">
+            {{ readinessCopy.diagnostics }}
+          </LiaButton>
+        </div>
+        <p v-else-if="blockerHint" id="home-readiness-hint" class="home-hint">
           {{ blockerHint }}
         </p>
       </LiaPanel>
@@ -313,6 +326,12 @@ async function encerrarConversa() {
 
 <style scoped>
 /* Spacious, character-first Home on semantic tokens only. */
+.home-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lia-space-2);
+  margin-block-start: var(--lia-space-3);
+}
 .home {
   container-type: inline-size;
   margin: 0 auto;

@@ -52,6 +52,33 @@ afterEach(() => {
 })
 
 describe('saved Launcher language in the real DOM', () => {
+  it('distinguishes a failed readiness read from setup and recovers through one explicit retry', async () => {
+    const { api } = fixture()
+    const retry = Promise.withResolvers<{ ai: { ready: boolean } }>()
+    api.homeStatus.mockRejectedValueOnce(new Error('PRIVATE_SENTINEL')).mockReturnValueOnce(retry.promise)
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Não foi possível verificar a prontidão.'))
+    expect(screen.container.textContent).not.toContain('PRIVATE_SENTINEL')
+    expect(screen.container.textContent).not.toContain('IA a configurar')
+    expect(button(screen.container, 'Conversar com Lia').disabled).toBe(true)
+    button(screen.container, 'Tentar de novo').click()
+    await vi.waitFor(() => expect(button(screen.container, 'Tentar de novo').disabled).toBe(true))
+    expect(api.homeStatus).toHaveBeenCalledTimes(2)
+    retry.resolve({ ai: { ready: true } })
+    await vi.waitFor(() => expect(button(screen.container, 'Conversar com Lia').disabled).toBe(false))
+    expect(screen.container.textContent).not.toContain('Não foi possível verificar a prontidão.')
+  })
+
+  it('shows a localized recovery path for a read failure reported by the Main', async () => {
+    const { api } = fixture('en-US')
+    api.homeStatus.mockResolvedValue({ ai: { ready: false }, config: { status: 'read-error' } })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Could not check readiness.'))
+    expect(button(screen.container, 'Talk to Lia').disabled).toBe(true)
+    button(screen.container, 'Open Diagnostics').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.logbar')).not.toBeNull())
+  })
+
   it('keeps the newer readiness when an older Launcher status response arrives late', async () => {
     const { api, event } = fixture()
     const older = Promise.withResolvers<{ ai: { ready: boolean } }>()

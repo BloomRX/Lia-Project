@@ -31,6 +31,8 @@ type Page = 'config' | 'diagnostics' | 'home' | 'voice' | 'ai'
 
 const page = ref<Page>('home')
 const status = ref<any>(undefined)
+const statusFailed = ref(false)
+const statusPending = ref(false)
 // Phase 7.9H-B2: the voice chip reads the SAME provisioning readiness
 // state the Voice page shows (7.9H source of truth - one state model).
 const readiness = ref<any>(undefined)
@@ -67,14 +69,23 @@ async function refresh() {
   if (!api.value)
     return
   const request = ++statusRequest
+  statusPending.value = true
   try {
     const nextStatus = await api.value.homeStatus()
-    if (request === statusRequest)
+    if (request === statusRequest) {
       status.value = nextStatus
+      statusFailed.value = nextStatus?.config?.status === 'read-error'
+    }
   }
   catch {
-    if (request === statusRequest)
+    if (request === statusRequest) {
+      statusFailed.value = true
       push(text.value.statusFailed)
+    }
+  }
+  finally {
+    if (request === statusRequest)
+      statusPending.value = false
   }
 }
 
@@ -198,9 +209,10 @@ onUnmounted(() => unsubscribe?.())
           :status="status"
           :api="api"
           :language="language"
-          v-bind="page === 'home' ? { language, readiness, setup } : {}"
+          v-bind="page === 'home' ? { language, readiness, setup, statusFailed, statusPending } : {}"
           @refresh="refresh"
           @open-ai="page = 'ai'"
+          @open-diagnostics="page = 'diagnostics'"
         />
       </main>
 
