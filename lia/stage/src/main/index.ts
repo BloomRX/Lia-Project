@@ -33,6 +33,7 @@ import { stageChatAuthorizePlayback, stageChatStopSpeech, stageHubContextCancel,
 import { isExpressionPhase } from '../shared/expression-phase.ts'
 import { stageLocale, stageText } from '../shared/locale.ts'
 import { createStageHubContextReader, isStageHubContextMember, stageHubContextMaxBytes } from './stage-hub-context.ts'
+import { createStageHubTurn, StageSkillContextError } from './stage-hub-turn.ts'
 import { createStageHubRequestStore } from './stage-hub-request.ts'
 import { createStageHubSkill } from './stage-hub-skill.ts'
 import { createStageChat, readMemorySelection } from './stage-chat.ts'
@@ -69,6 +70,7 @@ async function main(): Promise<void> {
   const hubSkill = createStageHubSkill(createStageHubRequestStore(join(app.getPath('userData'), 'lia-stage-hub-request.json')))
   const hubContext = createStageHubContextReader()
   const hubRevocations = process.env.LIA_AGENTHUB_REVOCATIONS?.trim() || undefined
+  const hubTurn = createStageHubTurn(hubContext.read, hubRevocations)
   let readingHubContext: AbortController | undefined
   let hubContextProcess: ReturnType<typeof hubContext.read> | undefined
   await app.whenReady()
@@ -145,6 +147,7 @@ async function main(): Promise<void> {
   let markdownReview: AbortController | undefined
   let markdownContextRevision = 0
   const clearMarkdownContext = () => {
+    hubTurn.clear()
     markdownContextRevision++
     markdownSearch?.abort()
     projectSearch?.abort()
@@ -306,6 +309,7 @@ async function main(): Promise<void> {
     const allowed = () => !controller.signal.aborted && hubActionAllowed(event)
     try {
       const locale = await readLocale()
+      const scope = (await history.memoryContext()).conversationId
       if (!allowed())
         return { ok: false, code: 'cancelled' }
       const pin = await dialog.showOpenDialog(owner, {
@@ -329,14 +333,21 @@ async function main(): Promise<void> {
         title: 'Lia Agent Hub',
         message: stageText(locale, 'Ler este arquivo do pacote local?'),
         detail: [basename(lock), basename(packagePath), member, String(maxBytes) + ' bytes'].join('\n'),
-        buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Ler arquivo')],
+        buttons: [stageText(locale, 'Cancelar'), stageText(locale, 'Ler arquivo'),
+          locale === 'en-US' ? 'Read and select for chat' : 'Ler e selecionar para o chat'],
         defaultId: 0, cancelId: 0, noLink: true, signal: controller.signal,
       })
-      if (response !== 1 || !allowed())
+      if ((response !== 1 && response !== 2) || !allowed())
         return { ok: false, code: 'cancelled' }
       hubContextProcess = hubContext.read({ lock, packagePath, member, maxBytes, revocations: hubRevocations }, controller.signal)
       const result = await hubContextProcess
-      return allowed() ? result : { ok: false, code: 'cancelled' }
+      if (!allowed() || (await history.memoryContext()).conversationId !== scope || !allowed())
+        return { ok: false, code: 'cancelled' }
+      if (result.ok && response === 2) {
+        const turnSelection = hubTurn.select(scope, { lock, packagePath, member }, result.value)
+        return { ...result, turnSelection }
+      }
+      return result
     }
     catch {
       return { ok: false, code: allowed() ? 'unavailable' : 'cancelled' }
@@ -994,6 +1005,28 @@ async function main(): Promise<void> {
     const controller = new AbortController()
     active = controller
     try {
+      const skillPrompt = typeof input === 'string' && /^\/skill-context(?:\s|$)/.test(input)
+        ? input.slice('/skill-context'.length).trim() : undefined
+      if (skillPrompt !== undefined) {
+        if (!skillPrompt || image !== undefined || (allowClock !== undefined && allowClock !== false) || selectedNote !== undefined)
+          return { ok: false, code: 'invalid' }
+        const owner = window
+        const allowed = () => !controller.signal.aborted && !closingStage && authorized(event)
+        const scope = (await history.memoryContext()).conversationId
+        if (!owner || !allowed())
+          return { ok: false, code: 'cancelled' }
+        const turn = hubTurn.take(scope)
+        if (!turn)
+          return { ok: false, code: 'skill-context-unavailable' }
+        const result = await send(skillPrompt, controller.signal, undefined, undefined, undefined, undefined, async signal => {
+          if (!allowed() || (await history.memoryContext()).conversationId !== scope)
+            throw new StageSkillContextError('skill-context-unavailable')
+          return turn.prepare(signal)
+        })
+        if (result.ok)
+          updateAnswer(result)
+        return result
+      }
       const query = readMarkdownCommand(input)
       if (query !== undefined) {
         send.clearProposal()

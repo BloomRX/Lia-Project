@@ -7,6 +7,7 @@ import type { StageClockChoice, StageContextSource, StageMarkdownSelection, Stag
 import type { CognitiveTurn } from './stage-cognition.ts'
 import type { createStageHistory } from './stage-history.ts'
 import type { StageMarkdownTurn } from './stage-markdown.ts'
+import type { StageSkillTurn } from './stage-hub-turn.ts'
 
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -20,6 +21,9 @@ import { maxProjectSuggestionChars } from '../shared/chat-ipc.ts'
 import { stageLocale, stageText } from '../shared/locale.ts'
 import { chatWithLocalClock, readLocalClock } from './stage-clock-tool.ts'
 import { asksForLocalTime, composeStageContext, decideStageTurn, defaultPersonality } from './stage-cognition.ts'
+import { StageSkillContextError } from './stage-hub-turn.ts'
+
+type PrepareSkillTurn = StageSkillTurn['prepare']
 
 interface StageChatDependencies {
   fetch?: typeof globalThis.fetch
@@ -41,6 +45,7 @@ export type StageChatResult
     | { ok: false, code: 'confirmation-required', capability: 'local-clock' }
     | { ok: false, code: 'proposal-unavailable' }
     | { ok: false, code: 'markdown-note-unavailable' | 'markdown-note-text-only' }
+    | { ok: false, code: 'skill-context-unavailable' | 'skill-context-budget' | 'skill-context-local-only' }
     | { ok: false, code: 'invalid' | 'image-invalid' | 'image-unavailable' | 'configuration' | 'persona-unavailable' | 'memory-note-unavailable' | 'memory-note-local-only' | 'tool-unavailable' | 'unavailable' | 'cancelled' | 'busy' | 'credentials' | 'timeout' | 'rate-limit' }
 
 const historyTurns = 6
@@ -270,7 +275,7 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
     }
   }
 
-  async function send(input: unknown, signal: AbortSignal, image?: unknown, intent?: unknown, confirmClock?: () => Promise<boolean>, selectedNote?: unknown): Promise<StageChatResult> {
+  async function send(input: unknown, signal: AbortSignal, image?: unknown, intent?: unknown, confirmClock?: () => Promise<boolean>, selectedNote?: unknown, prepareSkills?: PrepareSkillTurn): Promise<StageChatResult> {
     const previousProposal = clockProposal
     clockProposal = undefined
     if (typeof input !== 'string' || input.length > 8_000 || !input.trim())
@@ -292,8 +297,11 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       return { ok: false, code: 'invalid' }
     if (markdown && (attachment || choice || decision !== 'respond'))
       return { ok: false, code: 'markdown-note-text-only' }
+    if (prepareSkills && (attachment || selectedNote !== undefined || intent !== undefined))
+      return { ok: false, code: 'invalid' }
     let selectedNoteUnavailable = false
     let markdownUnavailable = false
+    let skillContextUnavailable = false
     try {
       signal.throwIfAborted()
       const initial = await resolveRoute(Boolean(attachment))
@@ -305,6 +313,8 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
         return { ok: false, code: 'proposal-unavailable' }
       if ((selection || markdown) && !definition.localOnly)
         return { ok: false, code: 'memory-note-local-only' }
+      if (prepareSkills && !definition.localOnly)
+        return { ok: false, code: 'skill-context-local-only' }
       if (decision !== 'respond' && (!definition.localOnly || attachment))
         return { ok: false, code: 'tool-unavailable' }
       const sameRoute = async () => {
@@ -312,7 +322,7 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
         return typeof currentRoute !== 'string' && routeKey(currentRoute) === initialKey
       }
       signal.throwIfAborted()
-      if (decision === 'suggest' || (!markdown && !choice && decision === 'respond' && definition.localOnly && !attachment && asksForLocalTime(text))) {
+      if (decision === 'suggest' || (!prepareSkills && !markdown && !choice && decision === 'respond' && definition.localOnly && !attachment && asksForLocalTime(text))) {
         const id = randomUUID()
         clockProposal = { id, text, selection, route: initialKey }
         return { ok: false, code: 'capability-suggested', capability: 'local-clock', proposalId: id }
@@ -353,7 +363,7 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       const excerpt = markdown ? await prepareMarkdown?.(markdown) : undefined
       if (markdown && !excerpt)
         return { ok: false, code: 'markdown-note-unavailable' }
-      const recalled = !selection && !markdown && definition.localOnly
+      const recalled = !prepareSkills && !selection && !markdown && definition.localOnly
         ? await recallMemory?.(text.slice(0, LIA_MEMORY_LIMITS.query))
         : undefined
       signal.throwIfAborted()
@@ -371,6 +381,7 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       const noteContext = selected?.ok ? selected.value : recalled?.ok ? recalled.value : undefined
       const context = excerpt?.text ?? noteContext?.text ?? ''
       const expiresAt = selected?.ok ? selected.value.expiresAt : undefined
+      const references = prepareSkills ? JSON.stringify((await prepareSkills(signal)).context) : undefined
       const fetchWithContext: typeof globalThis.fetch = async (url, init) => {
         // The runtime can yield while preparing its request. Validate immediately before the network call.
         const operationSignal = init?.signal ?? signal
@@ -382,6 +393,16 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
           markdownUnavailable = true
           throw new ProviderError('configuration')
         }
+        if (prepareSkills) {
+          try {
+            if (JSON.stringify((await prepareSkills(operationSignal)).context) !== references || !await sameRoute())
+              throw new StageSkillContextError('skill-context-unavailable')
+          }
+          catch {
+            skillContextUnavailable = true
+            throw new ProviderError('configuration')
+          }
+        }
         operationSignal.throwIfAborted()
         return (fetch ?? globalThis.fetch)(url, init)
       }
@@ -389,13 +410,13 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
       const registry = new ProviderRegistry()
       registry.register({ id: providerId, protocol: 'chat-completions', credentialRequired: definition.requiresApiKey })
       const runtime = new ProviderRuntime(registry, {
-        fetch: expiresAt === undefined && !excerpt ? fetch : fetchWithContext,
+        fetch: expiresAt === undefined && !excerpt && !prepareSkills ? fetch : fetchWithContext,
         resolveCredential: () => credential,
       })
       const config = { providerId, baseUrl: destination.href, timeoutMs: definition.localOnly ? localReplyTimeoutMs : remoteReplyTimeoutMs }
       const request: Parameters<typeof runtime.chat>[1] = {
         model: requestModel,
-        messages: composeStageContext(personality, context, current.turns, text, attachment, Boolean(excerpt)),
+        messages: composeStageContext(personality, context, current.turns, text, attachment, Boolean(excerpt), references),
       }
       const response = useClock
         ? await chatWithLocalClock(runtime, config, request, signal, async () => {
@@ -412,6 +433,8 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
         return { ok: false, code: 'unavailable' }
       if (excerpt)
         return { ok: true, text: response.text, localVoiceOnly: true, sessionOnly: true, contextSources: [excerpt.source] }
+      if (prepareSkills)
+        return { ok: true, text: response.text, localVoiceOnly: true, sessionOnly: true }
       if (!context && !attachment && !useClock)
         current.turns = [...current.turns, { user: text, assistant: response.text.slice(0, 8_000) }].slice(-historyTurns)
       const sources: StageContextSource[] | undefined = noteContext?.references.map(reference => ({
@@ -430,6 +453,10 @@ export function createStageChat({ fetch, storage, recallMemory, recallSelectedMe
         return { ok: false, code: 'memory-note-unavailable' }
       if (markdownUnavailable)
         return { ok: false, code: 'markdown-note-unavailable' }
+      if (skillContextUnavailable)
+        return { ok: false, code: 'skill-context-unavailable' }
+      if (error instanceof StageSkillContextError)
+        return { ok: false, code: error.code }
       if (error instanceof ProviderError) {
         if (error.code === 'configuration')
           return unavailableConfiguration()

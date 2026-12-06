@@ -358,7 +358,23 @@ contextRead.addEventListener('click', async () => {
     const { path, bytes, text } = response.value
     contextResult.value = text
     contextResult.hidden = false
-    contextStatus.textContent = t('Arquivo lido') + ' · ' + path + ' · ' + bytes + ' bytes'
+    const isEnglish = document.documentElement.lang === 'en-US'
+    const turnMessages = isEnglish ? {
+      selected: 'Use /skill-context followed by your message in this conversation.',
+      duplicate: 'This reference is already selected.',
+      limit: 'The reference exceeds the remaining turn allowance.',
+      'count-limit': 'Eight references are already selected for this turn.',
+    } : {
+      selected: 'Nesta conversa, use /skill-context seguido da sua mensagem.',
+      duplicate: 'Esta referência já foi selecionada.',
+      limit: 'A referência excede o saldo de contexto do turno.',
+      'count-limit': 'Este turno já tem oito referências selecionadas.',
+    }
+    const turnMessage = turnMessages[response.turnSelection?.status]
+    const balance = response.turnSelection
+      ? `${response.turnSelection.remaining} ${isEnglish ? 'bytes left' : 'bytes de saldo'}`
+      : ''
+    contextStatus.textContent = [t('Arquivo lido') + ' · ' + path + ' · ' + bytes + ' bytes', turnMessage, balance].filter(Boolean).join(' · ')
   }
   catch {
     if (contextPanel.open && panel.open)
