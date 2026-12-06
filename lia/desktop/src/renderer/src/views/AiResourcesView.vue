@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
+import D02Icon from '../components/d02/D02Icon.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
-import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
+import AiOverview from './ai/AiOverview.vue'
 
 /**
  * AI Settings (PROMPT-39). The renderer is a VIEW: it lists the providers the
@@ -12,13 +13,17 @@ import { pickVoiceEngineLocale } from '../voice-engine-strings'
  * It never validates an endpoint, never stores a key and never decides which
  * provider is available - Main owns all of that.
  */
-const props = defineProps<{ api: any, status?: any, language?: string, statusPending?: boolean }>()
-const emit = defineEmits<{ refresh: [] }>()
+const props = defineProps<{ api: any, status?: any, language?: string, statusPending?: boolean, voiceState?: { label: string, ready: boolean } }>()
+const emit = defineEmits<{ refresh: [], openVoice: [] }>()
 const english = computed(() => pickVoiceEngineLocale(props.language) === 'en-US')
 const text = computed(() => english.value
   ? {
       title: 'AI & Resources',
-      intro: 'Choose the intelligence Lia uses to talk to you.',
+      intro: 'Configure how Lia understands, perceives and speaks with you.',
+      back: 'Back to overview',
+      quoteTop: 'More than a model…\nIt is what lets me be here with you.',
+      quoteSide: 'Always\nnearby ♡',
+      quoteCard: 'With these abilities I can understand your world better and stay even closer to you. ♡',
       activeIntelligence: 'Lia’s intelligence',
       configure: 'Manage connection',
       manualSource: 'Manual connection',
@@ -90,7 +95,11 @@ const text = computed(() => english.value
     }
   : {
       title: 'IA & Recursos',
-      intro: 'Escolha a inteligência com que a Lia conversa.',
+      intro: 'Configure como a Lia entende, percebe e fala com você.',
+      back: 'Voltar à visão geral',
+      quoteTop: 'Mais do que um modelo…\nÉ o que me permite estar aqui com você.',
+      quoteSide: 'Sempre\npor perto ♡',
+      quoteCard: 'Com essas capacidades, posso entender melhor o seu mundo e estar ainda mais presente ao seu lado. ♡',
       activeIntelligence: 'Inteligência da Lia',
       configure: 'Gerenciar conexão',
       manualSource: 'Conexão manual',
@@ -223,6 +232,17 @@ const intelligenceProvider = computed(() => {
   const definition = shownProviders.value.find(provider => provider.definitionId === savedIntelligence.value?.definitionId)
   return definition?.localOnly ? text.value.localLabel : definition?.label ?? savedIntelligence.value?.providerId
 })
+
+const hearing = ref<boolean>()
+async function readHearing() {
+  try {
+    const saved = await props.api.transcriptionConnection?.()
+    if (active && saved)
+      hearing.value = !!(saved.baseUrl && saved.modelId)
+  }
+  catch { /* Sem leitura, o cartão diz que não sabe. */ }
+}
+const showConfiguration = computed(() => configuring.value || loadFailed.value)
 
 async function configureConnection() {
   const provider = shownProviders.value.find(item => item.definitionId === savedIntelligence.value?.definitionId)
@@ -397,8 +417,12 @@ async function load() {
     if (!preferred)
       throw new Error('catalog')
     const state = current?.definitionId === preferred.definitionId ? current : await props.api.aiConnectionGet(preferred.definitionId)
-    if (active)
+    if (active) {
       applyState(state, preferred.definitionId)
+      // Sem inteligência escolhida, a configuração já abre.
+      if (!selected.value && !savedIntelligence.value)
+        configuring.value = true
+    }
   }
   catch {
     if (active) {
@@ -582,7 +606,10 @@ async function stopConversation() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void readHearing()
+})
 onBeforeUnmount(() => {
   active = false
   form.apiKey = ''
@@ -591,32 +618,31 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="ai-resources" :aria-busy="loading || !!busy">
-    <header class="editorial-heading">
-      <LiaGlyph name="ai" />
+    <header class="d02-heading">
+      <D02Icon name="brain" />
       <div><h2>{{ text.title }}</h2><p>{{ text.intro }}</p></div>
     </header>
-    <section v-if="!loading && !loadFailed" class="lia-ai-overview" aria-labelledby="ai-overview-title">
-      <div class="intelligence">
-        <h3 id="ai-overview-title">{{ text.activeIntelligence }}</h3>
-        <p v-if="savedIntelligence" class="lia-ai-model">{{ savedIntelligence.modelId }}</p>
-        <p v-else>{{ text.notConfigured }}</p>
-        <p v-if="savedIntelligence" class="hint">
-          {{ intelligenceProvider || text.manualSource }} · {{ text.chatCapability }}
-        </p>
-      </div>
-      <div class="intelligence-actions">
-        <span v-if="savedIntelligence" class="badge" :class="{ 'badge-ok': !statusPending && status?.ai?.ready }">
-          {{ statusPending ? text.chosen : status?.ai?.ready === true ? text.readyForChat : status?.ai?.ready === false ? text.checkConnection : text.chosen }}
-        </span>
-        <LiaButton v-if="manageable" type="button" :disabled="!!busy" @click="configureConnection">
-          {{ text.configure }}
-        </LiaButton>
-      </div>
-    </section>
+    <p class="d02-quote d02-quote--top" aria-hidden="true">“{{ text.quoteTop }}”<span>— Lia ♡</span></p>
+    <p class="d02-quote d02-quote--side" aria-hidden="true">{{ text.quoteSide }}</p>
+    <p class="d02-quote d02-quote--card" aria-hidden="true"><D02Icon name="spark" />“{{ text.quoteCard }}”</p>
     <p v-if="loading" role="status">
       {{ text.loading }}
     </p>
-    <div v-else class="ai-workspace">
+    <AiOverview
+      v-else-if="!showConfiguration"
+      :english="english"
+      :brain="{ model: savedIntelligence?.modelId, source: intelligenceProvider || text.manualSource, local: localOnly, connectionSaved: !!connectionId, keyStored: hasKey, readiness: statusPending ? undefined : status?.ai?.ready }"
+      :hearing="hearing"
+      :voice="voiceState"
+      :can-configure="shownProviders.length > 0"
+      :busy="!!busy"
+      @configure="configureConnection"
+      @open-voice="emit('openVoice')"
+    />
+    <button v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" type="button" class="d02-back" @click="configuring = false">
+      <D02Icon name="back" />{{ text.back }}
+    </button>
+    <div v-if="!loading && showConfiguration" class="ai-workspace">
       <LiaPanel v-if="shownProviders.length" class="provider-panel">
         <fieldset class="providers" :disabled="!!busy">
           <legend>{{ text.providers }}</legend>
@@ -760,31 +786,25 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.ai-resources { container-type: inline-size; max-width: 1120px; color: var(--lia-text-primary); }
-.ai-resources header { margin-bottom: var(--lia-space-6); }
-.ai-resources header p, .hint, .advanced { color: var(--lia-text-secondary); }
-.lia-ai-overview {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: var(--lia-space-4);
-  padding: var(--lia-space-6);
-  margin-bottom: var(--lia-space-4);
-  border-radius: var(--lia-radius-xl);
-  background: var(--lia-editorial-panel);
-  border: 1px solid var(--lia-border-subtle);
-  box-shadow: var(--lia-editorial-depth);
-}
-.intelligence h3 { margin: 0 0 10px; font-size: var(--lia-text-md); color: var(--lia-text-secondary); }
-.intelligence p { margin: 0; overflow-wrap: anywhere; }
-.intelligence .hint { margin-block-start: var(--lia-space-2); }
-.lia-ai-model { font-size: clamp(25px, 4cqi, 37px); font-weight: var(--lia-font-bold); letter-spacing: -.035em; }
-.intelligence-actions { display: grid; justify-items: end; gap: var(--lia-space-2); }
-@container (max-width: 480px) {
-  .lia-ai-overview { grid-template-columns: minmax(0, 1fr); padding: var(--lia-space-4); }
-  .intelligence-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
-}
-.ai-workspace { display: grid; gap: var(--lia-space-4); align-items: start; }
+.ai-resources { max-width: 840px; color: var(--d02-text, var(--lia-text-primary)); }
+.hint, .advanced { color: var(--lia-text-secondary); }
+.d02-heading { display: flex; align-items: center; gap: 18px; margin-block-end: 14px; max-width: 590px; }
+.d02-heading > svg { inline-size: 48px; block-size: 48px; color: var(--d02-pink); filter: drop-shadow(0 0 12px #ff2fa0aa); }
+.d02-heading h2 { margin: 0; font-size: 29px; line-height: 1.1; letter-spacing: -.02em; }
+.d02-heading p { margin: 4px 0 0; font-size: 13.5px; color: var(--d02-muted); line-height: 1.4; }
+.d02-back { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; margin-block-end: 12px; padding: 0 14px 0 8px; font: inherit; font-size: 13px; color: inherit; background: #ff2fa012; border: 1px solid var(--d02-edge-strong); border-radius: 9px; cursor: pointer; }
+.d02-back .d02-icon { inline-size: 16px; block-size: 16px; }
+.d02-back:focus-visible { outline: 2px solid var(--d02-pink-soft); outline-offset: 3px; }
+.d02-quote { position: absolute; z-index: 1; margin: 0; pointer-events: none; font-family: var(--d02-hand); color: var(--d02-pink-soft); white-space: pre-line; text-shadow: 0 1px 6px #0e0914, 0 0 12px #ff2fa066; }
+.d02-quote span { display: block; text-align: end; }
+.d02-quote--top { top: 16px; right: 205px; max-width: 250px; font-size: 11px; line-height: 1.55; rotate: -2deg; }
+.d02-quote--side { top: 40px; right: 22px; font-size: 17px; line-height: 1.35; text-align: center; rotate: -9deg; }
+.d02-quote--card { right: 14px; bottom: 18px; width: 224px; padding: 14px 16px; font-size: 11.5px; line-height: 1.65; white-space: normal; border: 1px solid var(--d02-edge-strong); border-radius: 10px; background: #170a19c4; box-shadow: var(--d02-glow); rotate: -2deg; }
+.d02-quote--card .d02-icon { display: inline-block; inline-size: 14px; block-size: 14px; margin-inline-end: 6px; vertical-align: middle; }
+@media (max-width: 1250px) { .d02-quote--top { display: none; } }
+@media (max-width: 1080px) { .d02-quote { display: none; } }
+@media (forced-colors: active) { .d02-quote { display: none; } }
+.ai-workspace { container-type: inline-size; display: grid; gap: var(--lia-space-4); align-items: start; }
 .provider-panel, .connection-panel { min-width: 0; }
 @container (min-width: 760px) {
   .ai-workspace { grid-template-columns: minmax(230px, 1fr) minmax(0, 2fr); }

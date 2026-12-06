@@ -58,7 +58,7 @@ let app
 try {
   await once(server, 'listening')
   app = await _electron.launch({
-    executablePath: join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    executablePath: process.env.LIA_QA_ELECTRON || join(stage, 'node_modules', 'electron', 'dist', 'electron.exe'),
     args: [...(scale === 1 ? [] : ['--force-device-scale-factor=' + scale]), join(desktop, 'out', 'main', 'index.js')],
     env: { ...env, APPDATA: appData, LOCALAPPDATA: local, LIA_USER_DATA: home, LIA_ISOLATED_PREVIEW: '1' },
   })

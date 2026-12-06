@@ -17,6 +17,7 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
+import D02Icon from './components/d02/D02Icon.vue'
 import portrait from '../../../../assets/character/LiaHeroImage.png'
 import brandIcon from '../../../../assets/icons/IconAppToolBar.png'
 import LiaGlyph from './components/lia/LiaGlyph.vue'
@@ -116,6 +117,26 @@ const voiceChip = computed(() => voiceStatusChipVm(readiness.value, language.val
 /** Chip tone -> the LiaStatusChip semantic variant (the shared mapping). */
 const voiceVariant = computed(() => voiceStatusChipVariant(voiceChip.value.tone))
 
+// D02: os três estados do topo do concept, cada um com a própria fonte real.
+const stagePhase = ref<string>()
+async function refreshStage() {
+  try {
+    stagePhase.value = (await api.value?.stageState?.())?.phase
+  }
+  catch {
+    stagePhase.value = undefined
+  }
+}
+const d02Chips = computed(() => {
+  const en = pickVoiceEngineLocale(language.value) === 'en-US'
+  const ai = statusPending.value ? undefined : status.value?.ai?.ready
+  return [
+    { id: 'ai', on: ai === true, label: ai === true ? (en ? 'Lia ready' : 'Lia pronta') : ai === false ? (en ? 'AI not ready' : 'IA não pronta') : (en ? 'Checking AI' : 'Conferindo IA') },
+    { id: 'stage', on: stagePhase.value === 'running', label: stagePhase.value === 'running' ? (en ? 'Stage open' : 'Stage aberto') : stagePhase.value === 'stopped' ? (en ? 'Stage stopped' : 'Stage parado') : (en ? 'Stage: no reading' : 'Stage: sem leitura') },
+  ]
+})
+const d02Icons: Record<Page, string> = { home: 'home', ai: 'brain', voice: 'wave', diagnostics: 'diagnostics', config: 'settings' }
+
 /**
  * The persistent middle navigation. Global settings intentionally live in
  * the sidebar FOOTER gear (§7) - every destination stays reachable.
@@ -166,19 +187,25 @@ watch(page, (destination) => {
     content.value.scrollTop = 0
   if (destination === 'home')
     void refresh()
+  if (destination === 'ai')
+    void refreshStage()
 })
 </script>
 
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ 'shell--d02': page === 'ai' }">
     <a class="skip-link" href="#lia-content" @click.prevent="content?.focus()">{{ text.skip }}</a>
     <header class="lia-titlebar">
       <div class="sidebar-brand">
         <img :src="brandIcon" class="brand-mark" alt="">
         <span><strong class="brand-name">Lia</strong><small>{{ language?.startsWith('en') ? 'Your desktop companion' : 'Sua companhia de desktop' }}</small></span>
       </div>
-      <div v-if="page === 'ai' || page === 'config'" class="contextbar">
-        <LiaStatusChip :variant="voiceVariant">{{ text.voicePrefix }}: {{ voiceChip.label }}</LiaStatusChip>
+      <div class="d02-status">
+        <span v-if="page === 'ai'" class="d02-chip" :class="{ on: d02Chips[0].on }"><i aria-hidden="true" />{{ d02Chips[0].label }}</span>
+        <div v-if="page === 'ai' || page === 'config'" class="contextbar">
+          <LiaStatusChip :variant="voiceVariant">{{ text.voicePrefix }}: {{ voiceChip.label }}</LiaStatusChip>
+        </div>
+        <span v-if="page === 'ai'" class="d02-chip" :class="{ on: d02Chips[1].on }"><i aria-hidden="true" />{{ d02Chips[1].label }}</span>
       </div>
     </header>
     <!-- Persistent sidebar: brand ONCE (top), nav (middle), settings (footer). -->
@@ -195,7 +222,8 @@ watch(page, (destination) => {
           :title="item.label"
           @click="page = item.id"
         >
-          <LiaGlyph :name="item.id" class="nav-icon" />
+          <D02Icon v-if="page === 'ai'" :name="d02Icons[item.id]" class="nav-icon" />
+          <template v-else><LiaGlyph :name="item.id" class="nav-icon" /></template>
           <span class="nav-label">{{ item.label }}</span>
         </button>
       </nav>
@@ -211,7 +239,8 @@ watch(page, (destination) => {
           :aria-current="page === 'config' ? 'page' : undefined"
           @click="page = 'config'"
         >
-          <LiaGlyph name="settings" class="nav-icon" />
+          <D02Icon v-if="page === 'ai'" name="settings" class="nav-icon" />
+          <LiaGlyph v-else name="settings" class="nav-icon" />
           <span class="nav-label">{{ text.settings }}</span>
         </button>
       </div>
@@ -231,6 +260,7 @@ watch(page, (destination) => {
           :api="api"
           :language="language"
           v-bind="page === 'home' ? { language, readiness, setup, statusFailed, statusPending } : page === 'ai' ? { statusPending } : {}"
+          :voice-state="page === 'ai' ? { label: voiceChip.label, ready: voiceChip.tone === 'ok' } : undefined"
           @refresh="refresh"
           @open-ai="openContent('ai')"
           @open-diagnostics="openContent('diagnostics')"
