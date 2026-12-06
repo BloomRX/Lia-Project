@@ -2,6 +2,7 @@ import { LIA_MEMORY_LIMITS } from '../../../core/src/memory/contracts.ts'
 
 import { openProjectStepSearch, reconcileProjectStepSearch, setMarkdownContext } from './markdown-notes.js'
 import { t } from './locale.js'
+import { memoryFailureText, memoryNoteCounter } from './memory-limits.ts'
 import { openProjectSuggestion } from './project-suggestion.js'
 import { closeStepCompletion, reviewStepCompletion } from './step-completion.js'
 
@@ -9,6 +10,8 @@ const memory = window.liaStageMemory
 const controls = document.querySelector('#memory-controls')
 const enabled = document.querySelector('#memory-enabled')
 const note = document.querySelector('#memory-note')
+const noteCounter = document.querySelector('#memory-note-count')
+let lastFailure
 const save = document.querySelector('#memory-save')
 const clear = document.querySelector('#memory-clear')
 const entries = document.querySelector('#memory-entries')
@@ -196,7 +199,7 @@ reviewForm.addEventListener('submit', async (event) => {
     chatStatus.textContent = t(projectResume ? 'Ponto de retomada guardado.' : 'Nota salva.')
   }
   else {
-    reviewStatus.textContent = t(projectResume ? 'Não foi possível guardar o ponto. Reabra a revisão e tente novamente.' : 'Não foi possível salvar a nota. Tente novamente.')
+    reviewStatus.textContent = memoryFailureText(lastFailure, projectResume ? 'Não foi possível guardar o ponto. Reabra a revisão e tente novamente.' : 'Não foi possível salvar a nota. Tente novamente.', t)
     reviewNote.focus()
   }
 })
@@ -241,9 +244,16 @@ removeSelection.addEventListener('click', () => {
   message.focus()
 })
 
+function showNoteCount() {
+  noteCounter.textContent = memoryNoteCounter(note.value.length, t)
+}
+note.addEventListener('input', showNoteCount)
+showNoteCount()
+
 function resetEditor() {
   editingId = undefined
   note.value = ''
+  showNoteCount()
   scope.value = project.disabled ? 'global' : 'conversation'
   scope.disabled = false
   kind.value = 'user'
@@ -577,6 +587,7 @@ function render(state) {
       }
       editingId = entry.id
       note.value = entry.text
+      showNoteCount()
       scope.value = entry.scope?.kind ?? 'global'
       scope.disabled = true
       kind.value = entry.metadata?.kind ?? 'user'
@@ -692,6 +703,7 @@ async function run(operation, success = '') {
   controls.disabled = true
   resumeControls.disabled = true
   status.textContent = t('Aguarde…')
+  lastFailure = undefined
   try {
     const result = await operation()
     if (revision !== contextRevision)
@@ -700,6 +712,7 @@ async function run(operation, success = '') {
       status.textContent = ''
       return false
     }
+    lastFailure = result.ok ? undefined : result.code
     if (!result.ok)
       throw new Error('memory')
     render(result.value)
@@ -711,7 +724,7 @@ async function run(operation, success = '') {
       return false
     if (current)
       enabled.checked = current.enabled
-    status.textContent = t('Não foi possível acessar ou alterar a memória. Tente novamente após o envio da mensagem.')
+    status.textContent = memoryFailureText(lastFailure, 'Não foi possível acessar ou alterar a memória. Tente novamente após o envio da mensagem.', t)
     return false
   }
   finally {

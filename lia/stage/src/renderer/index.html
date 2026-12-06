@@ -281,7 +281,9 @@
           <label><input id="memory-enabled" type="checkbox"> <span data-translate>Usar minhas notas</span></label>
           <div id="memory-editor">
             <label for="memory-note" data-translate>Nova nota</label>
-            <textarea id="memory-note" rows="2" maxlength="500"></textarea>
+            <textarea id="memory-note" rows="2" maxlength="500" aria-describedby="memory-limits memory-note-count"></textarea>
+            <small id="memory-note-count"></small>
+            <p id="memory-limits" data-translate>O perfil guarda até 100 notas, de até 500 caracteres cada.</p>
             <label for="memory-scope" data-translate>Escopo da nota</label>
             <select id="memory-scope">
               <option value="global" data-translate>Global</option>
