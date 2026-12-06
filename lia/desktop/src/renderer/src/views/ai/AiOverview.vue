@@ -24,7 +24,7 @@ const t = computed(() => props.english
       perception: 'Perception', perceptionHint: 'How Lia perceives your surroundings.', see: 'See', seeTag: 'In the chat', seeText: 'Attach an image in the conversation. It depends on the chosen model.',
       hear: 'Hear', hearOn: 'Configured', hearOff: 'Not configured', hearUnknown: 'No reading', hearText: 'Turns what you say into text.', openVoice: 'Set up hearing',
       voice: 'Voice', voiceHint: 'How Lia speaks to you.', speak: 'Speak', voiceReady: 'Ready', setupVoice: 'Set up voice',
-      toolsTitle: 'Tools', toolsHint: 'What Lia can do on your computer.', unavailable: 'Not available yet',
+      toolsTitle: 'Tools', toolsHint: 'None of these work yet.', unavailable: 'Not available yet',
       files: 'Files', filesText: 'Read and organise files.', computer: 'Computer', computerText: 'Use mouse and keyboard.', browser: 'Browser', browserText: 'Open and search pages.', games: 'Games', gamesText: 'Use game controls.',
     }
   : {
@@ -33,7 +33,7 @@ const t = computed(() => props.english
       perception: 'Percepção', perceptionHint: 'Como a Lia percebe o seu ambiente.', see: 'Ver', seeTag: 'Na conversa', seeText: 'Anexe uma imagem na conversa. Depende do modelo escolhido.',
       hear: 'Ouvir', hearOn: 'Configurado', hearOff: 'Não configurado', hearUnknown: 'Sem leitura', hearText: 'Transforma o que você fala em texto.', openVoice: 'Configurar escuta',
       voice: 'Voz', voiceHint: 'Como a Lia fala com você.', speak: 'Falar', voiceReady: 'Pronto', setupVoice: 'Configurar voz',
-      toolsTitle: 'Ferramentas', toolsHint: 'O que a Lia pode fazer no seu computador.', unavailable: 'Ainda não disponível',
+      toolsTitle: 'Ferramentas', toolsHint: 'Nenhuma funciona ainda.', unavailable: 'Ainda não disponível',
       files: 'Arquivos', filesText: 'Ler e organizar arquivos.', computer: 'Computador', computerText: 'Usar mouse e teclado.', browser: 'Navegador', browserText: 'Abrir e pesquisar páginas.', games: 'Jogos', gamesText: 'Usar controles de jogo.',
     })
 
@@ -197,7 +197,7 @@ const tools = computed(() => [
 .sense-art--image rect { fill: var(--lc-tint); }
 .sense-art--image circle, .sense-art--image .solid { fill: var(--lc-pink); stroke: none; }
 
-.ov-bottom { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 12px; }
+.ov-bottom { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 12px; }
 .ov-bottom > section { display: flex; flex-direction: column; }
 .speak-card { position: relative; flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; padding: 12px; text-align: center; overflow: hidden; }
 .speak-text { position: relative; z-index: 1; display: grid; justify-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--lc-muted); }

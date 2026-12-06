@@ -14,6 +14,8 @@ import type { FirstRunChoice } from './home-vm'
 import { computed, ref } from 'vue'
 
 import liaHero from '../../../../../assets/character/LiaHeroImage.png'
+import HomeAside from '../components/concept/HomeAside.vue'
+import HomeHighlights from '../components/concept/HomeHighlights.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import LiaGlyph from '../components/lia/LiaGlyph.vue'
@@ -44,7 +46,7 @@ const props = defineProps<{
   statusFailed?: boolean
   statusPending?: boolean
 }>()
-const emit = defineEmits<{ (e: 'refresh' | 'open-ai' | 'open-diagnostics'): void }>()
+const emit = defineEmits<{ (e: 'refresh' | 'open-ai' | 'open-diagnostics' | 'open-voice'): void }>()
 
 const busy = ref(false)
 const error = ref<string | undefined>(undefined)
@@ -323,6 +325,16 @@ async function encerrarConversa() {
         </LiaPanel>
       </div>
     </div>
+    <HomeAside
+      :english="!!language?.startsWith('en')"
+      :ai="statusFailed || !readinessKnown ? undefined : status?.ai?.ready"
+      :stage="statusFailed ? undefined : status?.stage?.state?.phase"
+      :voice="{ label: voiceChip.label, ready: voiceChip.tone === 'ok' }"
+      @open-ai="emit('open-ai')"
+      @open-voice="emit('open-voice')"
+      @open-diagnostics="emit('open-diagnostics')"
+    />
+    <HomeHighlights class="home-bottom" :english="!!language?.startsWith('en')" />
   </section>
 </template>
 
@@ -628,6 +640,22 @@ async function encerrarConversa() {
   .home-action:active:not(:disabled):not(:focus-visible) {
     transform: translateY(1px);
   }
+}
+
+/* Concept 01: herói e coluna de estado lado a lado; destaques e frase embaixo.
+   Consultas de janela: o próprio .home é o contêiner e não pode consultar a si mesmo. */
+.home { gap: 12px; padding: 0 14px 14px 0; align-content: start; }
+.home > .home-aside, .home > .home-bottom { margin-inline-start: 14px; }
+@media (min-width: 1100px) {
+  .home { grid-template-columns: minmax(0, 1fr) 316px; grid-template-rows: minmax(500px, 1fr) auto; align-content: stretch; }
+  .home > .home-aside { margin: 14px 0 0; }
+  .home > .home-bottom { grid-column: 1 / -1; }
+  .home-composition .home-title { font-size: 118px; }
+  .home-composition .home-narrative { padding: var(--lia-space-4) var(--lia-space-3) var(--lia-space-4) 0; }
+  .home-composition .home-action { min-block-size: 56px; margin-block-start: var(--lia-space-6); }
+}
+@media (max-width: 1099px) {
+  .home > .home-aside { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (forced-colors: active) {

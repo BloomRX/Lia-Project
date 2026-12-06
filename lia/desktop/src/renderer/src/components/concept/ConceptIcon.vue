@@ -18,6 +18,7 @@ defineProps<{ name: string }>()
     <g v-else-if="name === 'globe'"><circle cx="12" cy="12" r="9.5" /><path d="M2.5 12h19M12 2.5c3 3 3 16 0 19M12 2.5c-3 3-3 16 0 19" /></g>
     <path v-else-if="name === 'gamepad'" fill="currentColor" stroke="none" fill-rule="evenodd" d="M7.5 6h9c3.6 0 5.5 4 5.5 9 0 2.2-1 3.5-2.5 3.5S17 17 15.5 15h-7C7 17 6 18.5 4.500 18.500S2 17.200 2 15c0-5 1.900-9 5.500-9ZM7 8.500v2H5v2h2v2h2v-2h2v-2H9v-2Zm9 1a1.300 1.300 0 1 0 0 2.600 1.300 1.300 0 0 0 0-2.600Zm2.500 2.500a1.300 1.300 0 1 0 0 2.600 1.300 1.300 0 0 0 0-2.600Z" />
     <path v-else-if="name === 'chat'" d="M21 11.5c0 4.1-4 7.5-9 7.5-1 0-2-.1-2.9-.4L4 21l1.3-4.2C3.9 15.4 3 13.5 3 11.5 3 7.4 7 4 12 4s9 3.4 9 7.5Z" />
+    <path v-else-if="name === 'heart'" fill="currentColor" stroke="none" d="M12 21 3.600 12.600a5.200 5.200 0 0 1 7.400-7.400l1 1 1-1a5.200 5.200 0 0 1 7.400 7.400Z" />
     <path v-else-if="name === 'chevron'" d="m9 5 7 7-7 7" />
     <path v-else-if="name === 'back'" d="m15 5-7 7 7 7" />
     <g v-else-if="name === 'check'"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none" /><path class="concept-icon__ink" d="m7 12.500 3.300 3.200L17 9" stroke-width="2.600" /></g>

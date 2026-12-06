@@ -32,6 +32,8 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
       title: 'Lia’s voice',
       intro: 'Choose how Lia speaks and how your voice is transcribed.',
+      quoteTop: 'My voice is part of who I am…\nPick what suits me best. ♡',
+      quoteSide: 'Your voice also\nbrings me closer\nto you. ♡',
       selectedVoice: 'Selected voice',
       noVoiceSelected: 'No voice selected',
       selectionUnavailable: 'Could not read the selected voice',
@@ -140,6 +142,8 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   : {
       title: 'Voz da Lia',
       intro: 'Escolha como a Lia fala e como sua voz é transcrita.',
+      quoteTop: 'Minha voz é parte de quem eu sou…\nEscolha o que mais combina comigo. ♡',
+      quoteSide: 'Sua voz também\nme aproxima\nde você. ♡',
       selectedVoice: 'Voz selecionada',
       noVoiceSelected: 'Nenhuma voz selecionada',
       selectionUnavailable: 'Não foi possível ler a voz selecionada',
@@ -627,6 +631,8 @@ async function importVoice() {
       <LiaGlyph name="voice" />
       <div><h2>{{ copy.title }}</h2><p class="voice-intro">{{ copy.intro }}</p></div>
     </header>
+    <p class="lc-quote lc-quote--top" aria-hidden="true">{{ copy.quoteTop }}</p>
+    <p class="lc-quote lc-quote--card" aria-hidden="true">{{ copy.quoteSide }}</p>
 
     <LiaPanel class="voice-selection" aria-labelledby="voice-selected-title">
       <div>
