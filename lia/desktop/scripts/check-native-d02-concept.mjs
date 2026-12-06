@@ -42,7 +42,7 @@ try {
     args: [...(scale === 1 ? [] : ['--force-device-scale-factor=' + scale]), join(desktop, 'out', 'main', 'index.js')],
     env: { ...env, APPDATA: appData, LOCALAPPDATA: local, LIA_USER_DATA: home, LIA_ISOLATED_PREVIEW: '1' },
   })
-  report.electron = await app.evaluate(({ app }) => process.versions.electron)
+  report.electron = await app.evaluate(() => process.versions.electron)
   const page = await app.firstWindow()
   page.setDefaultTimeout(15_000)
   const errors = []
@@ -108,6 +108,11 @@ try {
   // Teclado: da visão geral se chega à configuração e de volta; os atalhos de voz abrem a tela de voz.
   await resize(1320, 860)
   await page.getByRole('button', { name: 'Configurar', exact: true }).focus()
+  // Ida e volta pelo teclado para o anel :focus-visible aparecer de fato.
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Tab')
+  report.checks.focusRing = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)
+  assert.notEqual(report.checks.focusRing, 'none')
   await capture('d02-foco-teclado')
   await page.keyboard.press('Enter')
   await page.getByRole('button', { name: /^IA local/ }).waitFor()

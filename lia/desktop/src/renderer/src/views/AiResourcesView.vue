@@ -25,7 +25,6 @@ const text = computed(() => english.value
       quoteSide: 'Always\nnearby ♡',
       quoteCard: 'With these abilities I can understand your world better and stay even closer to you. ♡',
       activeIntelligence: 'Lia’s intelligence',
-      configure: 'Manage connection',
       manualSource: 'Manual connection',
       chosen: 'Model selected',
       readyForChat: 'Ready to chat',
@@ -101,7 +100,6 @@ const text = computed(() => english.value
       quoteSide: 'Sempre\npor perto ♡',
       quoteCard: 'Com essas capacidades, posso entender melhor o seu mundo e estar ainda mais presente ao seu lado. ♡',
       activeIntelligence: 'Inteligência da Lia',
-      configure: 'Gerenciar conexão',
       manualSource: 'Conexão manual',
       chosen: 'Modelo selecionado',
       readyForChat: 'Pronta para conversar',
@@ -642,6 +640,10 @@ onBeforeUnmount(() => {
     <button v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" type="button" class="d02-back" @click="configuring = false">
       <D02Icon name="back" />{{ text.back }}
     </button>
+    <!-- O modelo em uso continua visível enquanto outra conexão é examinada. -->
+    <p v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" class="d02-current">
+      {{ text.inUse }}: <strong class="lia-ai-model">{{ savedIntelligence.modelId }}</strong>
+    </p>
     <div v-if="!loading && showConfiguration" class="ai-workspace">
       <LiaPanel v-if="shownProviders.length" class="provider-panel">
         <fieldset class="providers" :disabled="!!busy">

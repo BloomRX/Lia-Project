@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **D02 (IA & Recursos), piloto a partir do concept original — CANDIDATA, sem aceite.** Na branch `claude/d02-concept-direto`, partindo de `bf73ef77`: visão geral nova com Cérebro, Percepção, Voz e Ferramentas; ferramentas aparecem como "Ainda não disponível", sem controle. Com modelo salvo, a configuração abre por **Configurar**. Passaram no Electron Windows (100%, 125% e 150%, serviço sintético), 360 testes de unidade (2 ignorados) e 55 no navegador. Não integrada à `main`; aguarda avaliação visual do proprietário. [Comparativos, limites e divergências](../design/D02-PILOTO.md)
+
 12
 - **Voz local diz quando falta um componente no computador.** Sem um interpretador compatível, o cartão da voz dizia só "Tente novamente", que não adiantava. Agora diz que falta um componente, que a Lia ainda não o instala e que a conversa por texto não depende da voz, em pt-BR e en-US, no botão e no preparo automático. O cartão continua sem jargão; o que falta (Python 3.10–3.13) aparece só em Diagnósticos. Passaram typecheck, lint, 356 testes de unidade do Launcher (2 ignorados) e 44 no navegador com respostas simuladas. Não conferido no Electron nem em um computador sem Python. Pendente de decisão: a Lia baixar esse componente sozinha no primeiro uso.
 

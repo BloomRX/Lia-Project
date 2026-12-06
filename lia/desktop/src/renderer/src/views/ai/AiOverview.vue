@@ -23,7 +23,7 @@ const t = computed(() => props.english
       selected: 'Selected', chat: 'Conversation', tools: 'Tools', text: 'Text conversation', saved: 'Connection saved', key: 'Key protected on this computer', noKey: 'Runs without a key', ready: 'Ready to chat', notReady: 'Check the connection', unknown: 'Not checked yet',
       perception: 'Perception', perceptionHint: 'How Lia perceives your surroundings.', see: 'See', seeTag: 'In the chat', seeText: 'Attach an image in the conversation. It depends on the chosen model.',
       hear: 'Hear', hearOn: 'Configured', hearOff: 'Not configured', hearUnknown: 'No reading', hearText: 'Turns what you say into text.', openVoice: 'Set up hearing',
-      voice: 'Voice', voiceHint: 'How Lia speaks to you.', speak: 'Speak', voiceReady: 'Ready', voiceCheck: 'See status', setupVoice: 'Set up voice',
+      voice: 'Voice', voiceHint: 'How Lia speaks to you.', speak: 'Speak', voiceReady: 'Ready', setupVoice: 'Set up voice',
       toolsTitle: 'Tools', toolsHint: 'What Lia can do on your computer.', unavailable: 'Not available yet',
       files: 'Files', filesText: 'Read and organise files.', computer: 'Computer', computerText: 'Use mouse and keyboard.', browser: 'Browser', browserText: 'Open and search pages.', games: 'Games', gamesText: 'Use game controls.',
     }
@@ -32,7 +32,7 @@ const t = computed(() => props.english
       selected: 'Selecionado', chat: 'Conversa', tools: 'Ferramentas', text: 'Conversa de texto', saved: 'Conexão salva', key: 'Chave protegida neste computador', noKey: 'Funciona sem chave', ready: 'Pronta para conversar', notReady: 'Confira a conexão', unknown: 'Ainda não conferida',
       perception: 'Percepção', perceptionHint: 'Como a Lia percebe o seu ambiente.', see: 'Ver', seeTag: 'Na conversa', seeText: 'Anexe uma imagem na conversa. Depende do modelo escolhido.',
       hear: 'Ouvir', hearOn: 'Configurado', hearOff: 'Não configurado', hearUnknown: 'Sem leitura', hearText: 'Transforma o que você fala em texto.', openVoice: 'Configurar escuta',
-      voice: 'Voz', voiceHint: 'Como a Lia fala com você.', speak: 'Falar', voiceReady: 'Pronto', voiceCheck: 'Ver estado', setupVoice: 'Configurar voz',
+      voice: 'Voz', voiceHint: 'Como a Lia fala com você.', speak: 'Falar', voiceReady: 'Pronto', setupVoice: 'Configurar voz',
       toolsTitle: 'Ferramentas', toolsHint: 'O que a Lia pode fazer no seu computador.', unavailable: 'Ainda não disponível',
       files: 'Arquivos', filesText: 'Ler e organizar arquivos.', computer: 'Computador', computerText: 'Usar mouse e teclado.', browser: 'Navegador', browserText: 'Abrir e pesquisar páginas.', games: 'Jogos', gamesText: 'Usar controles de jogo.',
     })
@@ -70,7 +70,7 @@ const tools = computed(() => [
         <span class="ov-orb" aria-hidden="true"><D02Icon name="spark" /></span>
         <div class="brain-main">
           <p class="brain-line">
-            <strong class="brain-model">{{ brain.model || t.none }}</strong>
+            <strong class="brain-model" :class="{ 'lia-ai-model': brain.model }">{{ brain.model || t.none }}</strong>
             <span v-if="brain.model" class="ov-pill ov-pill--ok"><D02Icon name="check" />{{ t.selected }}</span>
           </p>
           <p class="brain-source">{{ brain.model ? brain.source : t.noneHint }}</p>
@@ -135,7 +135,7 @@ const tools = computed(() => [
           <div class="speak-text">
             <p class="sense-line">
               <strong>{{ t.speak }}</strong>
-              <span class="ov-pill ov-pill--soft">{{ voice?.ready ? t.voiceReady : t.voiceCheck }}</span>
+              <span v-if="voice?.ready" class="ov-pill ov-pill--ok">{{ t.voiceReady }}</span>
             </p>
             <p v-if="voice">{{ voice.label }}</p>
             <button type="button" class="ov-button ov-button--small" @click="$emit('openVoice')">{{ t.setupVoice }}<D02Icon name="chevron" /></button>
@@ -154,7 +154,7 @@ const tools = computed(() => [
         </header>
         <ul class="tool-grid">
           <li v-for="tool in tools" :key="tool.icon" class="ov-card tool">
-            <span class="tool-top"><D02Icon :name="tool.icon" /><span class="tool-switch" aria-hidden="true" /></span>
+            <D02Icon :name="tool.icon" class="tool-icon" />
             <strong>{{ tool.name }}</strong>
             <p>{{ tool.text }}</p>
             <small>{{ t.unavailable }}</small>
@@ -196,25 +196,26 @@ const tools = computed(() => [
 .brain-main { display: grid; gap: 7px; min-width: 0; }
 .brain-line, .sense-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .brain-model { font-size: clamp(18px, 2.8cqi, 22px); font-weight: 700; overflow-wrap: anywhere; letter-spacing: -.02em; }
-.brain-source { color: var(--d02-muted); font-size: 12.5px; }
+.brain-source { color: var(--d02-muted); font-size: 13px; }
 .ov-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 99px; font-size: 11.5px; color: var(--d02-muted); background: #ffffff0a; border: 1px solid #ffffff1a; }
 .ov-pill .d02-icon { inline-size: 13px; block-size: 13px; }
 .ov-pill--ok { color: var(--d02-ok); background: var(--d02-ok-bg); border-color: #2fe6a040; }
 .ov-pill--soft { color: var(--d02-pink-soft); background: #ff2fa01f; border-color: #ff2fa033; }
 .ov-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.ov-chips li { display: flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 12px; border: 1px solid var(--d02-edge-strong); border-radius: 8px; background: #ff2fa00d; }
+.ov-chips li { display: flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 12px; color: var(--d02-muted); border-radius: 8px; background: #ff2fa012; }
 .ov-chips .d02-icon { inline-size: 15px; block-size: 15px; color: var(--d02-pink); }
-.ov .brain-facts { display: grid; gap: 6px; padding-inline-start: 18px; border-inline-start: 1px solid var(--d02-edge); font-size: 12px; max-inline-size: 190px; }
+.ov .brain-facts { display: grid; gap: 6px; padding-inline-start: 18px; border-inline-start: 1px solid var(--d02-edge); font-size: 13px; max-inline-size: 200px; }
 .brain-facts li { display: flex; align-items: center; gap: 8px; line-height: 1.25; }
 .brain-facts .d02-icon { inline-size: 15px; block-size: 15px; color: var(--d02-ok); }
 .brain-facts .off, .brain-facts .off .d02-icon { color: var(--d02-muted); }
 
 .ov-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.sense { position: relative; display: flex; gap: 14px; padding: 14px; min-height: 112px; overflow: hidden; }
+.sense { display: grid; grid-template-columns: auto minmax(0, 1fr) clamp(56px, 22%, 96px); align-items: center; gap: 12px; padding: 14px; min-height: 112px; }
 .sense-icon { inline-size: 36px; block-size: 36px; color: var(--d02-pink); filter: drop-shadow(0 0 8px #ff2fa0aa); }
-.sense-text { position: relative; z-index: 1; display: grid; gap: 6px; align-content: start; min-width: 0; max-inline-size: 64%; font-size: 12px; line-height: 1.4; color: var(--d02-muted); }
+.sense-text { display: grid; gap: 6px; align-content: start; min-width: 0; font-size: 13px; line-height: 1.4; color: var(--d02-muted); }
 .sense-text strong, .speak-text strong { color: var(--d02-text); font-size: 14px; }
-.sense-art { position: absolute; inset-inline-end: 8px; inset-block-start: 50%; translate: 0 -50%; inline-size: 26%; max-inline-size: 112px; fill: none; stroke: var(--d02-pink); stroke-width: 2.4; stroke-linecap: round; filter: drop-shadow(0 0 7px #ff2fa0cc); opacity: .85; }
+.sense-art { inline-size: 100%; fill: none; stroke: var(--d02-pink); stroke-width: 2.4; stroke-linecap: round; filter: drop-shadow(0 0 7px #ff2fa0cc); opacity: .85; }
+.sense-art--image { opacity: .55; }
 .sense-art--image rect { fill: #ff2fa026; }
 .sense-art--image circle, .sense-art--image .solid { fill: var(--d02-pink); stroke: none; }
 
@@ -222,16 +223,13 @@ const tools = computed(() => [
 .ov-bottom > section { display: flex; flex-direction: column; }
 .speak-card { position: relative; flex: 1; display: flex; gap: 14px; align-items: center; padding: 12px; overflow: hidden; }
 .speak-text { position: relative; z-index: 1; display: grid; justify-items: start; gap: 4px; min-width: 0; font-size: 12px; color: var(--d02-muted); }
-.speak-art { position: absolute; inset: 0 0 auto auto; inline-size: 45%; block-size: 100%; fill: none; stroke: var(--d02-pink); stroke-width: .7; opacity: .4; }
+.speak-art { position: absolute; inset: 0 0 auto auto; inline-size: 45%; block-size: 100%; fill: none; stroke: var(--d02-pink); stroke-width: .7; opacity: .3; }
 .ov .tool-grid { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.tool { display: flex; flex-direction: column; gap: 5px; padding: 10px 8px; min-width: 0; }
-.tool-top { display: flex; justify-content: space-between; align-items: center; }
-.tool-top .d02-icon { color: var(--d02-pink); inline-size: 25px; block-size: 25px; filter: drop-shadow(0 0 6px #ff2fa099); }
-.tool-switch { position: relative; inline-size: 30px; block-size: 17px; border-radius: 99px; background: #ffffff14; border: 1px solid #ffffff1f; }
-.tool-switch::after { content: ''; position: absolute; inset: 2px auto 2px 2px; inline-size: 11px; border-radius: 50%; background: #8d7a9c; }
-.tool strong { font-size: 12px; }
-.tool p { font-size: 11px; line-height: 1.35; color: var(--d02-muted); }
-.tool small { margin-block-start: auto; font-size: 10.5px; line-height: 1.3; color: var(--d02-pink-soft); }
+.tool { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 6px; padding: 10px 6px; min-width: 0; }
+.tool-icon { color: var(--d02-muted); inline-size: 28px; block-size: 28px; }
+.tool strong { font-size: 12.5px; }
+.tool p { font-size: 12px; line-height: 1.35; color: var(--d02-muted); }
+.tool small { font-size: 11px; line-height: 1.3; color: var(--d02-muted); padding: 3px 8px; border: 1px dashed #ffffff2e; border-radius: 8px; }
 
 @container (max-width: 660px) {
   .ov-bottom { grid-template-columns: minmax(0, 1fr); }

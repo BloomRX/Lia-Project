@@ -70,6 +70,8 @@ describe('saved Launcher language in the real DOM', () => {
     await vi.waitFor(() => expect(retry()?.textContent).toContain('Recarregar serviços'))
     expect(screen.container.textContent).not.toContain('PRIVATE_SENTINEL')
     retry()!.click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.lia-ai-model')?.textContent).toBe('saved-model'))
+    button(screen.container, 'Configurar').click()
     await vi.waitFor(() => expect(screen.container.textContent).toContain('Modelo salvo: saved-model'))
     const other = () => [...screen.container.querySelectorAll<HTMLButtonElement>('.provider-card')].find(item => item.textContent?.includes('Serviço de ensaio dois'))
     other()!.click()
@@ -111,6 +113,8 @@ describe('saved Launcher language in the real DOM', () => {
     const screen = await render(App)
     button(screen.container, 'IA & Recursos').click()
     await vi.waitFor(() => expect(screen.container.querySelector('.lia-ai-model')?.textContent).toBe('guardado'))
+    button(screen.container, 'Configurar').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.provider-card')).not.toBeNull())
     const inspect = [...screen.container.querySelectorAll<HTMLButtonElement>('.provider-card')]
       .find(item => item.textContent?.includes(names[1]!))!
     inspect.click()
@@ -137,8 +141,9 @@ describe('saved Launcher language in the real DOM', () => {
     button(screen.container, 'IA & Recursos').click()
     const address = () => screen.container.querySelector<HTMLInputElement>('#ai-address')!
     const confirmation = () => screen.container.querySelector<HTMLInputElement>('.ai-form .key-option input')!
+    await vi.waitFor(() => expect(screen.container.querySelector('.lia-ai-model')).not.toBeNull())
+    button(screen.container, 'Configurar').click()
     await vi.waitFor(() => expect(address()?.value).toBe(provider.baseUrl))
-    button(screen.container, 'Gerenciar conexão').click()
     function editAddress(url: string) {
       address().value = url
       address().dispatchEvent(new Event('input', { bubbles: true }))
