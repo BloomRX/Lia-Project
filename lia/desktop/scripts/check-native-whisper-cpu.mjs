@@ -67,7 +67,7 @@ try {
   app = await _electron.launch({ ...launch, args: [fileURLToPath(new URL('../out/main/index.js', import.meta.url))] })
   const launcher = await app.firstWindow()
   await launcher.getByRole('button', { name: 'Voz', exact: true }).click()
-  await launcher.getByText('Reconhecimento de fala compatível com OpenAI', { exact: true }).click()
+  await launcher.getByText('Reconhecimento de fala em serviço conectado', { exact: true }).click()
   await launcher.getByLabel('Onde transcrever').selectOption({ label: 'Servidor neste computador' })
   await launcher.getByLabel('Endereço da API de transcrição').fill(address)
   await launcher.getByLabel('Modelo de transcrição').fill('ggml-tiny')

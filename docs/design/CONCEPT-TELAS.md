@@ -51,7 +51,7 @@ Depois disso, sem nova nota: **Fala** e **Escuta** viraram atalhos com seta; o c
 ## Divergências e pendências
 
 - Voz: a página rola em WIDE e COMPACT. O concept tem prévia de voz em destaque, ainda não composta assim. Controles que não existem (RVC, tom, estabilidade) não foram simulados.
-- Voz: o bloco **Síntese compatível com OpenAI** cita fornecedor (anterior a esta rodada, em tensão com o `AGENTS.md` §17).
+- Os títulos de síntese e reconhecimento da Voz deixaram de citar fornecedor (`AGENTS.md` §17); os quatro roteiros nativos que os clicam (`check-native-speech*`, `-stt-consent`, `-whisper-cpu`) foram atualizados no texto, mas **não executados** (exigem certificado TLS sintético). Ainda citam fornecedor: o cartão "OpenAI-compatible" e os nomes do catálogo de provedores em IA & Recursos, e o texto de preparação do servidor local. Mudar o catálogo é decisão de produto.
 - Início: no COMPACT há rolagem.
 - Diagnósticos e Configuração: sobra à direita em WIDE; rolagem curta no COMPACT; barra LOG destoa do tema.
 - Menu sem destinos que não existem (Conversar, Aparência, Extensões). Personalidade, Aparência, Presença e Ferramentas (concepts 04 a 07) esperam as funcionalidades.
