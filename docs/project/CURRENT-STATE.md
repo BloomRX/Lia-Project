@@ -2,7 +2,7 @@
 
 ## 0. Estado agora
 
-- **Telas a partir dos concepts originais — CANDIDATAS, sem aceite.** Direção artística da D02 aprovada como base; aceite da implementação pendente. Na branch `claude/d02-concept-direto`: sistema visual compartilhado aplicado a IA & Recursos, Início, Voz, Diagnósticos e Configuração. Vitest 360 (2 ignorados), navegador 55 e roteiros no Electron Windows passaram. A revisão independente reprovou a Voz (6,5); os dois defeitos de rolagem foram corrigidos sem nova nota, e a composição da Voz segue pendente. Ver `docs/design/CONCEPT-TELAS.md`.
+- **Telas a partir dos concepts originais — CANDIDATAS, sem aceite.** Direção artística da D02 aprovada como base; aceite da implementação pendente. Na branch `claude/d02-concept-direto`: sistema visual compartilhado aplicado a IA & Recursos, Início, Voz, Diagnósticos e Configuração. Vitest 360 (2 ignorados), navegador 55 e roteiros no Electron Windows passaram. A revisão independente reprovou a Voz (6,5); após as correções, o mesmo revisor deu 7,8 e a considerou aceitável como candidata, com ressalvas de composição. Ver `docs/design/CONCEPT-TELAS.md`.
 
 - **D02 (IA & Recursos), piloto a partir do concept original — CANDIDATA, sem aceite.** Na branch `claude/d02-concept-direto`, partindo de `bf73ef77`: visão geral nova com Cérebro, Percepção, Voz e Ferramentas; ferramentas aparecem como "Ainda não disponível", sem controle. Com modelo salvo, a configuração abre por **Configurar**. Passaram no Electron Windows (100%, 125% e 150%, serviço sintético), 360 testes de unidade (2 ignorados) e 55 no navegador. Não integrada à `main`; aguarda avaliação visual do proprietário. [Comparativos, limites e divergências](../design/D02-PILOTO.md)
 

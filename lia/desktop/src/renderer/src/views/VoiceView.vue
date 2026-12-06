@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConceptIcon from '../components/concept/ConceptIcon.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import LiaButton from '../components/lia/LiaButton.vue'
@@ -160,7 +161,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       stageSynthesis: 'Voz para a conversa',
       stageSynthesisChoice: 'Voz local ou serviço conectado',
       ownVoice: 'Biblioteca de vozes',
-      ownVoiceChoice: 'biblioteca de perfis importados',
+      ownVoiceChoice: 'Biblioteca de perfis importados',
       voiceSystem: 'Sistema de voz',
       customLocation: 'local personalizado',
       defaultLocation: 'local padrão da Lia',
@@ -661,11 +662,13 @@ async function importVoice() {
           <legend>{{ copy.voiceChoices }}</legend>
           <label class="choice" :class="{ active: kind === 'ready' }">
             <input v-model="kind" name="voice-kind" type="radio" value="ready">
+            <ConceptIcon name="wave" />
             <strong>{{ copy.stageSynthesis }}</strong>
             <span class="dim">{{ copy.stageSynthesisChoice }}</span>
           </label>
           <label class="choice" :class="{ active: kind === 'custom' }">
             <input v-model="kind" name="voice-kind" type="radio" value="custom">
+            <ConceptIcon name="mic" />
             <strong>{{ copy.ownVoice }}</strong>
             <span class="dim">{{ copy.ownVoiceChoice }}</span>
           </label>

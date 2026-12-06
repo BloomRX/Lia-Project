@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConceptIcon from './concept/ConceptIcon.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import LiaButton from './lia/LiaButton.vue'
@@ -158,7 +159,7 @@ async function toggleVoiceEnabled() {
 
 <template>
   <LiaPanel class="voice-engine">
-    <h3>{{ vm.title }}</h3>
+    <h3><ConceptIcon name="brain" />{{ vm.title }}</h3>
 
     <!-- Phase 7.9H readiness, rendered as the canonical LiaStatusChip:
          product words only, no jargon, no invented percentages,
@@ -193,6 +194,7 @@ async function toggleVoiceEnabled() {
 
     <ul class="engines">
       <li v-for="row in vm.rows" :key="row.id" class="engine-row">
+        <span class="engine-art" aria-hidden="true"><ConceptIcon name="wave" /></span>
         <span class="engine-name">{{ row.userFacingName }}</span>
         <LiaStatusChip :variant="voiceEngineRowChipVariant(row.stateKey)">
           {{ voiceEngineStateLabel(row, vm.locale) }}

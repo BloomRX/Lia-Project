@@ -44,11 +44,12 @@
 
 Subagente só de leitura, sobre a rodada anterior aos últimos ajustes: Início 8; primeiro uso 7; IA & Recursos 8; **Voz 6,5 (não aceitável)**; Diagnósticos 7,5; Configuração 7,5.
 
-Depois da revisão, sem nova nota: o retrato fica parado e a frase do topo rola com o cabeçalho (os dois bloqueios da Voz, conferidos por captura); destaques do Início em 2×2 e descrições mantidas no COMPACT; cartões da Configuração com a mesma altura.
+Correções seguintes e nova avaliação da Voz pelo mesmo revisor: **7,8, aceitável como candidata**; os dois bloqueios (frase sobre os controles e retrato cortado na rolagem) sumiram. Entraram ícones no motor e nas escolhas, selo grande do motor e os três blocos avançados agrupados. Depois dessa nota, só maiúscula num subtítulo e textos auxiliares em 13 px. Também sem nova nota: destaques do Início em 2×2 e descrições mantidas no COMPACT; cartões da Configuração com a mesma altura.
 
 ## Divergências e pendências
 
-- Voz: hierarquia fraca e página longa (rola em WIDE e COMPACT); falta a composição do concept para motor, estilo e prévia. Controles que não existem (RVC, tom, estabilidade) não foram simulados.
+- Voz: **Fala** e **Escuta** parecem ações, não atalhos; o cartão do motor é alto e empurra o formulário no COMPACT; a página rola em WIDE e COMPACT. O concept tem prévia de voz em destaque, ainda não composta assim. Controles que não existem (RVC, tom, estabilidade) não foram simulados.
+- Voz: o bloco **Síntese compatível com OpenAI** cita fornecedor (anterior a esta rodada, em tensão com o `AGENTS.md` §17).
 - Início: no COMPACT há rolagem; no primeiro uso a escolha inicial compete com **Configurar IA**.
 - Diagnósticos e Configuração: sobra à direita em WIDE; rolagem curta no COMPACT; barra LOG destoa do tema.
 - Menu sem destinos que não existem (Conversar, Aparência, Extensões). Personalidade, Aparência, Presença e Ferramentas (concepts 04 a 07) esperam as funcionalidades.
