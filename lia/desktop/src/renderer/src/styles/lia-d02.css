@@ -48,7 +48,6 @@
   .shell.shell--d02 .d02-status { gap: 6px; }
   .d02-chip, .shell.shell--d02 .contextbar > * { padding: 0 9px; min-height: 30px; font-size: 11px; gap: 6px; }
   .shell.shell--d02 .stage--ai { padding: 14px; }
-  .shell.shell--d02 .stage--ai .editorial-art { display: none; }
 }
 @media (max-width: 760px) {
   .shell.shell--d02 { grid-template-columns: 64px minmax(0, 1fr); }
@@ -72,13 +71,16 @@
 /* Indisponível continua legível: sem opacidade sobre o texto secundário. */
 .shell.shell--d02 .ai-workspace .provider-card.unavailable { opacity: 1; border-style: dashed; color: var(--d02-muted); }
 @media (max-width: 1080px) {
+  /* Retrato pequeno no cabeçalho: a personagem continua presente sem cobrir controles. */
+  .shell.shell--d02 .stage--ai .editorial-art { inset: 6px 16px auto auto; width: 150px; height: 62px; opacity: 1; overflow: hidden; border: 1px solid var(--d02-edge-strong); border-radius: 12px; mask-image: none; }
+  .shell.shell--d02 .stage--ai .editorial-art img { inset: -40px auto auto -107px; width: 420px; max-width: none; height: 236px; object-position: center; mask-image: none; }
   .shell.shell--d02 .brand-name { font-size: 19px; }
   .shell.shell--d02 .d02-heading { margin-block-end: 8px; gap: 12px; }
   .shell.shell--d02 .d02-heading > svg { inline-size: 36px; block-size: 36px; }
   .shell.shell--d02 .d02-heading h2 { font-size: 23px; }
   .shell.shell--d02 .d02-heading p { font-size: 12px; margin-top: 1px; }
-  .shell.shell--d02 .ov { gap: 8px; }
-  .shell.shell--d02 .ov .ov-panel { padding: 9px 12px; }
+  .shell.shell--d02 .ov { gap: 6px; }
+  .shell.shell--d02 .ov .ov-panel { padding: 7px 12px; }
   .shell.shell--d02 .ov .brain-card { margin-block-start: 6px; padding: 8px 12px; gap: 12px; }
   .shell.shell--d02 .ov .ov-orb { inline-size: 62px; block-size: 62px; }
   .shell.shell--d02 .ov .ov-orb .d02-icon { inline-size: 32px; block-size: 32px; }
@@ -89,6 +91,7 @@
   .shell.shell--d02 .ov .sense { min-height: 0; padding: 9px 10px; gap: 8px; }
   .shell.shell--d02 .ov .sense-text { gap: 3px; font-size: 12px; }
   .shell.shell--d02 .ov .tool p { display: none; }
-  .shell.shell--d02 .ov .tool { padding: 7px; gap: 3px; }
+  .shell.shell--d02 .ov .tool { padding: 5px; gap: 2px; }
+  .shell.shell--d02 .ov .tool small { font-size: 11px; padding-block: 2px; }
 }
 .shell.shell--d02 .contextbar .lia-status-chip__label::first-letter { text-transform: uppercase; }

@@ -197,7 +197,7 @@ const tools = computed(() => [
 .brain-line, .sense-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .brain-model { font-size: clamp(18px, 2.8cqi, 22px); font-weight: 700; overflow-wrap: anywhere; letter-spacing: -.02em; }
 .brain-source { color: var(--d02-muted); font-size: 13px; }
-.ov-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 99px; font-size: 11.5px; color: var(--d02-muted); background: #ffffff0a; border: 1px solid #ffffff1a; }
+.ov-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 99px; font-size: 12px; color: var(--d02-muted); background: #ffffff0a; border: 1px solid #ffffff1a; }
 .ov-pill .d02-icon { inline-size: 13px; block-size: 13px; }
 .ov-pill--ok { color: var(--d02-ok); background: var(--d02-ok-bg); border-color: #2fe6a040; }
 .ov-pill--soft { color: var(--d02-pink-soft); background: #ff2fa01f; border-color: #ff2fa033; }
@@ -228,8 +228,8 @@ const tools = computed(() => [
 .tool { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 6px; padding: 10px 6px; min-width: 0; }
 .tool-icon { color: var(--d02-muted); inline-size: 28px; block-size: 28px; }
 .tool strong { font-size: 12.5px; }
-.tool p { font-size: 12px; line-height: 1.35; color: var(--d02-muted); }
-.tool small { font-size: 11px; line-height: 1.3; color: var(--d02-muted); padding: 3px 8px; border: 1px dashed #ffffff2e; border-radius: 8px; }
+.tool p { min-height: 4.05em; font-size: 12px; line-height: 1.35; color: var(--d02-muted); }
+.tool small { font-size: 12px; line-height: 1.3; color: var(--d02-muted); padding: 3px 6px; border: 1px solid #ffffff1f; border-radius: 8px; }
 
 @container (max-width: 660px) {
   .ov-bottom { grid-template-columns: minmax(0, 1fr); }
