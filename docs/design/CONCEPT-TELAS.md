@@ -46,11 +46,13 @@ Subagente só de leitura, sobre a rodada anterior aos últimos ajustes: Início 
 
 Correções seguintes e nova avaliação da Voz pelo mesmo revisor: **7,8, aceitável como candidata**; os dois bloqueios (frase sobre os controles e retrato cortado na rolagem) sumiram. Entraram ícones no motor e nas escolhas, selo grande do motor e os três blocos avançados agrupados. Depois dessa nota, só maiúscula num subtítulo e textos auxiliares em 13 px. Também sem nova nota: destaques do Início em 2×2 e descrições mantidas no COMPACT; cartões da Configuração com a mesma altura.
 
+Depois disso, sem nova nota: **Fala** e **Escuta** viraram atalhos com seta; o cartão do motor ficou mais baixo no COMPACT (rolagem da Voz de 423 para 370 px); no primeiro uso, **Configurar IA** fica secundário enquanto a escolha inicial está pendente. Roteiro das telas em 100%: PASS.
+
 ## Divergências e pendências
 
-- Voz: **Fala** e **Escuta** parecem ações, não atalhos; o cartão do motor é alto e empurra o formulário no COMPACT; a página rola em WIDE e COMPACT. O concept tem prévia de voz em destaque, ainda não composta assim. Controles que não existem (RVC, tom, estabilidade) não foram simulados.
+- Voz: a página rola em WIDE e COMPACT. O concept tem prévia de voz em destaque, ainda não composta assim. Controles que não existem (RVC, tom, estabilidade) não foram simulados.
 - Voz: o bloco **Síntese compatível com OpenAI** cita fornecedor (anterior a esta rodada, em tensão com o `AGENTS.md` §17).
-- Início: no COMPACT há rolagem; no primeiro uso a escolha inicial compete com **Configurar IA**.
+- Início: no COMPACT há rolagem.
 - Diagnósticos e Configuração: sobra à direita em WIDE; rolagem curta no COMPACT; barra LOG destoa do tema.
 - Menu sem destinos que não existem (Conversar, Aparência, Extensões). Personalidade, Aparência, Presença e Ferramentas (concepts 04 a 07) esperam as funcionalidades.
 - Observação de comportamento anterior a esta rodada: em perfil novo, a instalação da voz local começa antes da escolha e a tela mostra **Instalando…** mesmo depois de escolher somente texto.

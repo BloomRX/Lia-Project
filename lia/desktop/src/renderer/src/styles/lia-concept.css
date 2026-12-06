@@ -199,3 +199,19 @@
 
 .shell--concept .stage--voice .field-note { font-size: 13px; }
 .shell--concept .stage--voice .lc-quote--card { font-size: 13.5px; }
+
+/* Primeiro uso: enquanto a escolha está pendente, ela é a ação principal da tela. */
+.shell--concept .home:has(.home-first-run) .home-composition .lia-button--primary { background: var(--lc-tint); color: var(--lc-text); border: 1px solid var(--lc-edge-strong); box-shadow: none; }
+.shell--concept .home-first-run { border: 1px solid var(--lc-pink); box-shadow: var(--lc-glow); }
+
+/* Voz: Fala e Escuta são atalhos de seção, não ações. */
+.shell.shell--concept .stage--voice .voice-sections a { border-color: transparent; background: none; color: var(--lc-pink-soft); }
+.shell.shell--concept .stage--voice .voice-sections a::after { content: ' \2193' / ''; }
+@media (max-width: 1080px) {
+  .shell.shell--concept .stage--voice .voice-engine { padding-block: 8px; }
+  .shell--concept .stage--voice .voice-engine h3 { margin-block-end: 6px; font-size: 15px; }
+  .shell--concept .stage--voice .voice-engine .readiness { margin-block-end: 6px; }
+  .shell--concept .stage--voice .engine-row { padding: 6px 10px; }
+  .shell--concept .stage--voice .engine-art { inline-size: 34px; block-size: 34px; }
+  .shell--concept .stage--voice .engine-art .concept-icon { inline-size: 20px; block-size: 20px; }
+}
