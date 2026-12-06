@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
-import D02Icon from '../components/d02/D02Icon.vue'
+import ConceptIcon from '../components/concept/ConceptIcon.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
@@ -616,13 +616,13 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="ai-resources" :aria-busy="loading || !!busy">
-    <header class="d02-heading">
-      <D02Icon name="brain" />
+    <header class="lc-heading">
+      <ConceptIcon name="brain" />
       <div><h2>{{ text.title }}</h2><p>{{ text.intro }}</p></div>
     </header>
-    <p class="d02-quote d02-quote--top" aria-hidden="true">“{{ text.quoteTop }}”<span>— Lia ♡</span></p>
-    <p class="d02-quote d02-quote--side" aria-hidden="true">{{ text.quoteSide }}</p>
-    <p class="d02-quote d02-quote--card" aria-hidden="true"><D02Icon name="spark" />“{{ text.quoteCard }}”</p>
+    <p class="lc-quote lc-quote--top" aria-hidden="true">“{{ text.quoteTop }}”<span>— Lia ♡</span></p>
+    <p class="lc-quote lc-quote--side" aria-hidden="true">{{ text.quoteSide }}</p>
+    <p class="lc-quote lc-quote--card" aria-hidden="true"><ConceptIcon name="spark" />“{{ text.quoteCard }}”</p>
     <p v-if="loading" role="status">
       {{ text.loading }}
     </p>
@@ -637,11 +637,11 @@ onBeforeUnmount(() => {
       @configure="configureConnection"
       @open-voice="emit('openVoice')"
     />
-    <button v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" type="button" class="d02-back" @click="configuring = false">
-      <D02Icon name="back" />{{ text.back }}
+    <button v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" type="button" class="lc-button lc-button--small lc-back" @click="configuring = false">
+      <ConceptIcon name="back" />{{ text.back }}
     </button>
     <!-- O modelo em uso continua visível enquanto outra conexão é examinada. -->
-    <p v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" class="d02-current">
+    <p v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" class="lc-current">
       {{ text.inUse }}: <strong class="lia-ai-model">{{ savedIntelligence.modelId }}</strong>
     </p>
     <div v-if="!loading && showConfiguration" class="ai-workspace">
@@ -788,24 +788,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.ai-resources { max-width: 840px; color: var(--d02-text, var(--lia-text-primary)); }
+.ai-resources { max-width: 840px; color: var(--lc-text, var(--lia-text-primary)); }
 .hint, .advanced { color: var(--lia-text-secondary); }
-.d02-heading { display: flex; align-items: center; gap: 18px; margin-block-end: 14px; max-width: 590px; }
-.d02-heading > svg { inline-size: 48px; block-size: 48px; color: var(--d02-pink); filter: drop-shadow(0 0 12px #ff2fa0aa); }
-.d02-heading h2 { margin: 0; font-size: 29px; line-height: 1.1; letter-spacing: -.02em; }
-.d02-heading p { margin: 4px 0 0; font-size: 13.5px; color: var(--d02-muted); line-height: 1.4; }
-.d02-back { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; margin-block-end: 12px; padding: 0 14px 0 8px; font: inherit; font-size: 13px; color: inherit; background: #ff2fa012; border: 1px solid var(--d02-edge-strong); border-radius: 9px; cursor: pointer; }
-.d02-back .d02-icon { inline-size: 16px; block-size: 16px; }
-.d02-back:focus-visible { outline: 2px solid var(--d02-pink-soft); outline-offset: 3px; }
-.d02-quote { position: absolute; z-index: 1; margin: 0; pointer-events: none; font-family: var(--d02-hand); color: var(--d02-pink-soft); white-space: pre-line; text-shadow: 0 1px 6px #0e0914, 0 0 12px #ff2fa066; }
-.d02-quote span { display: block; text-align: end; }
-.d02-quote--top { top: 16px; right: 205px; max-width: 250px; font-size: 11px; line-height: 1.55; rotate: -2deg; }
-.d02-quote--side { top: 40px; right: 22px; font-size: 17px; line-height: 1.35; text-align: center; rotate: -9deg; }
-.d02-quote--card { right: 14px; bottom: 18px; width: 224px; padding: 14px 16px; font-size: 11.5px; line-height: 1.65; white-space: normal; border: 1px solid var(--d02-edge-strong); border-radius: 10px; background: #170a19c4; box-shadow: var(--d02-glow); rotate: -2deg; }
-.d02-quote--card .d02-icon { display: inline-block; inline-size: 14px; block-size: 14px; margin-inline-end: 6px; vertical-align: middle; }
-@media (max-width: 1250px) { .d02-quote--top { display: none; } }
-@media (max-width: 1080px) { .d02-quote { display: none; } }
-@media (forced-colors: active) { .d02-quote { display: none; } }
 .ai-workspace { container-type: inline-size; display: grid; gap: var(--lia-space-4); align-items: start; }
 .provider-panel, .connection-panel { min-width: 0; }
 @container (min-width: 760px) {

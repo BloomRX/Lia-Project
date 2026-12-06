@@ -1,10 +1,10 @@
 <script setup lang="ts">
-/** Iconografia própria da D02: traço cheio e magenta, desenhada para o concept original. */
+/** Iconografia própria da Lia, desenhada a partir dos concepts originais: traço cheio e magenta. */
 defineProps<{ name: string }>()
 </script>
 
 <template>
-  <svg class="d02-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <svg class="concept-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <g v-if="name === 'brain'" fill="currentColor" stroke="none">
       <path d="M11 3.5C11 2.4 10 1.6 8.8 1.7 7.6 1.9 6.7 2.8 6.7 4c-1.7 0-2.9 1.4-2.7 3-1.4.6-2.2 1.8-2 3.3.1.8.4 1.4 1 1.9-.8.7-1.1 1.7-.9 2.8.3 1.5 1.4 2.4 2.8 2.6-.1 1.8 1.2 3.2 3 3.2.4 1 1.3 1.6 2.1 1.6.7 0 1-.6 1-1.4v-4.9c-.9.1-1.6.6-2 1.3-.5 1-2 .2-1.4-.8.7-1.3 2-2.1 3.4-2.1V9.6c-.6.7-1.4 1.2-2.4 1.2-1.1 0-1.1-1.6 0-1.6 1.4 0 2.4-1 2.4-2.4z" />
       <path d="M13 3.500c0-1.100 1-1.900 2.200-1.800C16.400 1.900 17.300 2.800 17.300 4c1.700 0 2.900 1.400 2.700 3 1.400.6 2.2 1.8 2 3.300-.1.800-.4 1.400-1 1.900.8.7 1.100 1.700.9 2.800-.3 1.500-1.400 2.400-2.800 2.600.1 1.800-1.200 3.200-3 3.200-.4 1-1.300 1.600-2.100 1.600-.7 0-1-.6-1-1.400v-4.900c.9.1 1.6.6 2 1.3.5 1 2 .2 1.4-.8-.7-1.3-2-2.1-3.400-2.1V9.600c.6.7 1.400 1.2 2.4 1.2 1.100 0 1.100-1.600 0-1.600-1.400 0-2.400-1-2.4-2.4z" />
@@ -20,7 +20,7 @@ defineProps<{ name: string }>()
     <path v-else-if="name === 'chat'" d="M21 11.5c0 4.1-4 7.5-9 7.5-1 0-2-.1-2.9-.4L4 21l1.3-4.2C3.9 15.4 3 13.5 3 11.5 3 7.4 7 4 12 4s9 3.4 9 7.5Z" />
     <path v-else-if="name === 'chevron'" d="m9 5 7 7-7 7" />
     <path v-else-if="name === 'back'" d="m15 5-7 7 7 7" />
-    <g v-else-if="name === 'check'"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none" /><path class="d02-icon__ink" d="m7 12.500 3.300 3.200L17 9" stroke-width="2.600" /></g>
+    <g v-else-if="name === 'check'"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none" /><path class="concept-icon__ink" d="m7 12.500 3.300 3.200L17 9" stroke-width="2.600" /></g>
     <g v-else-if="name === 'dash'"><circle cx="12" cy="12" r="9" /><path d="M8 12h8" /></g>
     <path v-else-if="name === 'home'" fill="currentColor" stroke="none" d="M12 2.500 1.500 11.200 4 12v9.500h6V15h4v6.500h6V12l2.500-.8Z" />
     <path v-else-if="name === 'diagnostics'" d="M5 3h13a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 8h7M8 12h7M8 16h4M2.500 7h3M2.500 12h3M2.500 17h3" />
@@ -30,6 +30,6 @@ defineProps<{ name: string }>()
 </template>
 
 <style scoped>
-.d02-icon { inline-size: 24px; block-size: 24px; flex: 0 0 auto; }
-.d02-icon__ink { stroke: var(--d02-ink-on-ok); }
+.concept-icon { inline-size: 24px; block-size: 24px; flex: 0 0 auto; }
+.concept-icon__ink { stroke: var(--lc-ink-on-ok); }
 </style>
