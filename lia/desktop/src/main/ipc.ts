@@ -1,6 +1,7 @@
 import type { LiaHost } from './lia-host'
 import type { LiaBootTimer } from './timing'
 
+import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import process from 'node:process'
@@ -63,6 +64,15 @@ export interface LiaIpcExtras {
 
 /** The voice-file allowlist, refreshed by every successful pick. */
 let lastPickedVoicePaths: string[] = []
+
+async function hasLocalHubCli(): Promise<boolean> {
+  const cli = process.env.LIA_AGENTHUB_CLI
+  // Match the Stage's local Hub context reader before checking the filesystem.
+  if (!cli || !isAbsolute(cli) || /[\r\n\0]/.test(cli)
+    || (process.platform === 'win32' && (!/^[a-z]:[\\/]/i.test(cli) || !/\.exe$/i.test(cli))))
+    return false
+  return stat(cli).then(file => file.isFile(), () => false)
+}
 
 export function registerLiaIpc(host: LiaHost, timer: LiaBootTimer, extras: LiaIpcExtras = {}): void {
   ipcMain.handle('lia:home-status', async () => await host.homeStatus())
@@ -157,12 +167,19 @@ export function registerLiaIpc(host: LiaHost, timer: LiaBootTimer, extras: LiaIp
   // in the launcher process. A listed capability grants nothing; the answer
   // carries names and types only, plus whether the Stage would find a local
   // Hub CLI (a yes/no, never the path).
-  let readingHubCatalog: ReturnType<typeof readPublishedHubCatalog> | undefined
-  ipcMain.handle('lia:hub:catalog', async () => {
-    readingHubCatalog ??= readPublishedHubCatalog(homedir(), process.env.LIA_AGENTHUB_HOME?.trim() || undefined)
-      .finally(() => { readingHubCatalog = undefined })
-    const cli = process.env.LIA_AGENTHUB_CLI?.trim()
-    return { ...await readingHubCatalog, cliConfigured: Boolean(cli && isAbsolute(cli)) }
+  const readHubCatalog = async () => {
+    const [catalog, cliConfigured] = await Promise.all([
+      readPublishedHubCatalog(homedir(), process.env.LIA_AGENTHUB_HOME?.trim() || undefined),
+      hasLocalHubCli(),
+    ])
+    return catalog.status === 'ready'
+      ? { status: catalog.status, capabilities: catalog.capabilities.map(({ name, type }) => ({ name, type })), cliConfigured }
+      : { status: catalog.status, cliConfigured }
+  }
+  let readingHubCatalog: ReturnType<typeof readHubCatalog> | undefined
+  ipcMain.handle('lia:hub:catalog', () => {
+    readingHubCatalog ??= readHubCatalog().finally(() => { readingHubCatalog = undefined })
+    return readingHubCatalog
   })
 
   // ---- Phase 7.1 channels -------------------------------------------------

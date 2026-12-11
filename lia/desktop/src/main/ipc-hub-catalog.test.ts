@@ -15,23 +15,16 @@ const { registerLiaIpc } = await import('./ipc')
 /** `lia:hub:catalog` lê o índice publicado pelo Hub para Diagnósticos. */
 describe('lia:hub:catalog', () => {
   let home: string
-  const saved = { home: process.env.LIA_AGENTHUB_HOME, cli: process.env.LIA_AGENTHUB_CLI }
-
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), 'lia-hub-catalog-'))
-    process.env.LIA_AGENTHUB_HOME = home
-    delete process.env.LIA_AGENTHUB_CLI
+    vi.stubEnv('LIA_AGENTHUB_HOME', home)
+    vi.stubEnv('LIA_AGENTHUB_CLI', undefined)
     handlers.clear()
     registerLiaIpc({} as never, { marks: () => [] } as never)
   })
 
   afterEach(async () => {
-    for (const [key, value] of [['LIA_AGENTHUB_HOME', saved.home], ['LIA_AGENTHUB_CLI', saved.cli]] as const) {
-      if (value === undefined)
-        delete process.env[key]
-      else
-        process.env[key] = value
-    }
+    vi.unstubAllEnvs()
     await rm(home, { force: true, recursive: true })
   })
 
@@ -47,18 +40,34 @@ describe('lia:hub:catalog', () => {
       schemaVersion: 1,
       scope: 'active',
       capabilities: [
-        { id: 'skill-a', name: 'Revisão de UI', type: 'agent-skill', lifecycle: 'active' },
+        { id: 'skill-a', name: 'Revisão de UI', type: 'agent-skill', lifecycle: 'active', path: join(home, 'package.lia-capability') },
         { id: 'old', name: 'Antiga', type: 'agent-skill', lifecycle: 'retired' },
       ],
     }))
-    process.env.LIA_AGENTHUB_CLI = join(home, 'hub.exe')
+    const cli = join(home, 'hub.exe')
+    await writeFile(cli, '')
+    vi.stubEnv('LIA_AGENTHUB_CLI', cli)
     const result = await read()
-    expect(result).toEqual({ status: 'ready', capabilities: [{ id: 'skill-a', name: 'Revisão de UI', type: 'agent-skill' }], cliConfigured: true })
-    expect(JSON.stringify(result)).not.toContain('hub.exe')
+    expect(result).toEqual({ status: 'ready', capabilities: [{ name: 'Revisão de UI', type: 'agent-skill' }], cliConfigured: true })
   })
 
   it('does not count a relative CLI path as configured', async () => {
-    process.env.LIA_AGENTHUB_CLI = 'hub.exe'
+    vi.stubEnv('LIA_AGENTHUB_CLI', 'hub.exe')
+    expect((await read()).cliConfigured).toBe(false)
+  })
+
+  it('does not count a missing file or a directory as the CLI', async () => {
+    const cli = join(home, 'hub.exe')
+    vi.stubEnv('LIA_AGENTHUB_CLI', cli)
+    expect((await read()).cliConfigured).toBe(false)
+    await mkdir(cli)
+    expect((await read()).cliConfigured).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'win32')('does not count a non-exe file as the CLI on Windows', async () => {
+    const cli = join(home, 'hub.txt')
+    await writeFile(cli, '')
+    vi.stubEnv('LIA_AGENTHUB_CLI', cli)
     expect((await read()).cliConfigured).toBe(false)
   })
 })

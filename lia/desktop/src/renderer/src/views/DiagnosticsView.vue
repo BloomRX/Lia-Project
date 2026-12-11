@@ -23,8 +23,13 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       hubMissing: 'Lia Agent Hub has not published a catalog for this profile.',
       hubEmpty: 'The catalog has no active capability.',
       hubCount: (count: number) => count === 1 ? '1 active capability published' : `${count} active capabilities published`,
-      hubCli: 'Local Hub CLI for the Stage', hubList: 'See capabilities', hubRefresh: 'Read again',
+      hubCli: 'Local Hub CLI for the Stage', hubList: 'See capabilities', hubRefresh: 'Read catalog again',
       hubNote: 'Being listed grants no permission: the Stage still asks before using the Hub.',
+      hubType: {
+        'agent-skill': 'Agent skill', 'mcp-server': 'MCP server', 'cli-tool': 'Command-line tool',
+        'api-service': 'API service', 'plugin': 'Plugin', 'framework': 'Framework',
+        'provider-model': 'Provider model', 'workflow': 'Workflow', 'template': 'Template', 'reference': 'Reference',
+      },
     }
   : {
       title: 'Diagnósticos', summary: 'Resumo', unknown: 'desconhecido', yes: 'sim', no: 'não',
@@ -38,8 +43,13 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       hubMissing: 'O Lia Agent Hub ainda não publicou um catálogo neste perfil.',
       hubEmpty: 'O catálogo não tem capacidade ativa.',
       hubCount: (count: number) => count === 1 ? '1 capacidade ativa publicada' : `${count} capacidades ativas publicadas`,
-      hubCli: 'CLI local do Hub para o Stage', hubList: 'Ver capacidades', hubRefresh: 'Ler de novo',
+      hubCli: 'CLI local do Hub para o Stage', hubList: 'Ver capacidades', hubRefresh: 'Ler catálogo de novo',
       hubNote: 'Estar na lista não dá permissão: o Stage continua perguntando antes de usar o Hub.',
+      hubType: {
+        'agent-skill': 'Habilidade de agente', 'mcp-server': 'Servidor MCP', 'cli-tool': 'Ferramenta de linha de comando',
+        'api-service': 'Serviço de API', 'plugin': 'Extensão', 'framework': 'Framework',
+        'provider-model': 'Modelo de provedor', 'workflow': 'Fluxo de trabalho', 'template': 'Modelo reutilizável', 'reference': 'Referência',
+      },
     })
 
 type LoadState = 'failed' | 'loading' | 'ready'
@@ -48,7 +58,8 @@ const timings = ref<{ ms: number, name: string }[]>([])
 const timingsState = ref<LoadState>('loading')
 const bridge = ref<any>(undefined)
 const bridgeState = ref<LoadState>('loading')
-interface HubCatalog { status: 'missing' | 'ready' | 'unavailable', capabilities?: { id: string, name: string, type: string }[], cliConfigured?: boolean }
+type HubCapabilityType = keyof typeof copy.value.hubType
+interface HubCatalog { status: 'missing' | 'ready' | 'unavailable', capabilities?: { name: string, type: HubCapabilityType }[], cliConfigured: boolean }
 const hub = ref<HubCatalog>()
 const hubState = ref<LoadState>('loading')
 
@@ -68,16 +79,29 @@ const loadTimings = () => load(timingsState, async () => { timings.value = await
 const loadBridge = () => load(bridgeState, async () => { bridge.value = await props.api?.bridge?.() })
 // An unreadable index is a failure of this reading, not an empty catalog.
 const loadHub = () => load(hubState, async () => {
-  const result: HubCatalog | undefined = await props.api?.hubCatalog?.()
-  if (!result || result.status === 'unavailable')
+  hub.value = undefined
+  hub.value = await props.api?.hubCatalog?.()
+  if (!hub.value || hub.value.status === 'unavailable')
     throw new Error('hub-catalog')
-  hub.value = result
 })
 const hubTypes = computed(() => {
   const counts = new Map<string, number>()
-  for (const { type } of hub.value?.capabilities ?? [])
-    counts.set(type, (counts.get(type) ?? 0) + 1)
-  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type, count]) => `${type} ${count}`).join(' · ')
+  for (const { type } of hub.value?.capabilities ?? []) {
+    const label = copy.value.hubType[type]
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], pickVoiceEngineLocale(props.language)))
+    .map(([label, count]) => `${label} (${count})`).join(' · ')
+})
+const hubMessage = computed(() => {
+  if (hubState.value === 'loading')
+    return copy.value.loading
+  if (hubState.value === 'failed')
+    return ''
+  if (hub.value?.status === 'missing')
+    return copy.value.hubMissing
+  const count = hub.value?.capabilities?.length ?? 0
+  return count ? copy.value.hubCount(count) : copy.value.hubEmpty
 })
 
 // The voice card speaks in product words; the component is named here.
@@ -177,55 +201,43 @@ function row(label: string, value: unknown): { label: string, value: string } {
 
     <div v-if="api?.hubCatalog" class="card hub">
       <h3>{{ copy.hub }}</h3>
-      <p v-if="hubState === 'loading'" class="dim" role="status">
-        {{ copy.loading }}
+      <p v-show="hubState !== 'failed'" class="dim" role="status">
+        {{ hubMessage }}
       </p>
-      <div v-else-if="hubState === 'failed'">
-        <p role="alert">
-          {{ copy.hubFailed }}
+      <p v-if="hubState === 'failed'" role="alert">
+        {{ copy.hubFailed }}
+      </p>
+      <template v-if="hubState === 'ready' && hub?.capabilities?.length">
+        <p class="dim">
+          {{ hubTypes }}
         </p>
-        <button type="button" @click="loadHub">
-          {{ copy.retry }}
-        </button>
-      </div>
-      <template v-else>
-        <p v-if="hub?.status === 'missing'" class="dim">
-          {{ copy.hubMissing }}
-        </p>
-        <p v-else-if="!hub?.capabilities?.length" class="dim">
-          {{ copy.hubEmpty }}
-        </p>
-        <template v-else>
-          <p>{{ copy.hubCount(hub.capabilities.length) }}</p>
-          <p class="dim">
-            {{ hubTypes }}
-          </p>
-          <details>
-            <summary>{{ copy.hubList }}</summary>
-            <ul>
-              <li v-for="capability in hub.capabilities" :key="capability.id">
-                {{ capability.name }} <span class="dim">· {{ capability.type }}</span>
-              </li>
-            </ul>
-          </details>
-        </template>
+        <details>
+          <summary>{{ copy.hubList }}</summary>
+          <ul>
+            <li v-for="(capability, index) in hub.capabilities" :key="index">
+              {{ capability.name }} <span class="dim">· {{ copy.hubType[capability.type] }}</span>
+            </li>
+          </ul>
+        </details>
+      </template>
+      <template v-if="hubState !== 'loading' && hub">
         <table>
           <tbody>
             <tr>
               <td class="dim">
                 {{ copy.hubCli }}
               </td>
-              <td>{{ hub?.cliConfigured ? copy.yes : copy.no }}</td>
+              <td>{{ hub.cliConfigured ? copy.yes : copy.no }}</td>
             </tr>
           </tbody>
         </table>
         <p class="dim">
           {{ copy.hubNote }}
         </p>
-        <button type="button" @click="loadHub">
-          {{ copy.hubRefresh }}
-        </button>
       </template>
+      <button v-if="hubState !== 'loading'" type="button" @click="loadHub">
+        {{ copy.hubRefresh }}
+      </button>
     </div>
 
     <div class="card">
