@@ -165,7 +165,7 @@ try {
     { nav: 'Início', id: 'home', selector: '.home-title', art: '.home-hero-image' },
     { nav: 'IA & Recursos', id: 'ia', selector: '.ai-resources h2', art: '.editorial-art img' },
     { nav: 'Voz', id: 'voz', selector: '.voice-header h2', art: '.editorial-art img' },
-    { nav: 'Diagnósticos', id: 'diagnosticos', selector: '.diag-header h2' },
+    { nav: 'Diagnósticos', id: 'diagnosticos', selector: '#diagnostics-title' },
   ]
   for (const [width, height, size] of sizes) {
     await resize(width, height)
