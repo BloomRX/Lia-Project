@@ -1,5 +1,25 @@
 # Validação integrada da Lia no Windows
 
+## Prévia integrada das superfícies candidatas
+
+Na branch `codex/desktop-preview-integrada`, execute uma vez
+`lia\Start-LiaIntegratedPreview.bat -PrepareOnly`. Para experimentar do
+Launcher ao Stage, abra `lia\Start-LiaIntegratedPreview.bat`. Escolha um
+modo de primeiro uso, configure uma IA, abra a conversa e ative **Guardar
+histórico** no Stage se quiser retomá-la depois. A prévia guarda seus dados
+em `%LOCALAPPDATA%\Lia-Desktop-Preview-Integrada`, com perfis Chromium
+separados para Launcher e Stage. Pode ser reaberta sem reinstalar.
+
+O comando `node lia/desktop/scripts/check-native-integrated-preview.mjs`
+cria um perfil descartável próprio e exercita primeiro uso, configuração e
+descoberta de modelo sem credencial, abertura do Stage via Launcher,
+histórico opt-in, encerramento, reinício e retomada. Confere a resposta na
+UI do Stage e o contexto recuperado na requisição seguinte. Usa Electron
+43.4.1 Windows e um serviço de texto sintético restrito ao loopback. O
+`report.json` e a captura da Home ficam na pasta informada pelo comando.
+Microfone, saída audível, serviço de IA externo e aceite visual humano
+ficam pendentes.
+
 Na raiz, com os pré-requisitos de Node.js e Corepack disponíveis, prepare o
 desktop e execute as verificações próprias em sequência.
 
@@ -261,6 +281,44 @@ e o WAV no gate de instalação limpa.
 cenário solicitado. O relatório do Stage registra o estado do player ao
 abrir o microfone e o hash do ASAR conferido em cada abertura. O ensaio
 usa a entrada virtual e saída silenciada também no executável instalado.
+
+### Retomada com microfone físico
+
+Use um perfil descartável do Stage, os servidores locais da seção anterior e
+um VRM de teste. Para o aceite físico, abra o Stage sem as flags de microfone
+virtual e sem silenciar a saída. O consentimento de gravação continua sendo
+acionado pelo botão ou pelo atalho do Stage.
+
+1. No Stage, selecione o seu headset ou microfone USB pelo nome. Ative **Guardar histórico**, importe o Robô Pêndulo e escolha **Lembrar este avatar**. Em um projeto de ensaio, guarde uma nota de projeto com um código fictício, como `NEBLINA-47`.
+2. Feche e reabra o Stage com o mesmo perfil. Confira conversa, avatar e microfone. Ative **Usar minhas notas**, se necessário, e selecione explicitamente a nota do projeto para o próximo envio local.
+3. Pressione **Gravar mensagem** e diga “Qual é o identificador do projeto?”. Pare, revise a transcrição e envie. Confira o código na resposta e selecione **Ouvir resposta**. Registre se ouviu a Lia e se o indicador de microfone do Windows apagou ao parar. Use somente conteúdo fictício e registre os resultados sem guardar a gravação.
+
+Se o microfone selecionado estiver desconectado, reconecte-o ou selecione outro
+no Stage. A preferência pertence ao perfil e só muda por escolha explícita.
+
+O teste automatizado de preferência, com o Stage compilado, usa inventário
+injetado no Electron e recusa a aquisição para evitar uma gravação real:
+
+```powershell
+node lia/desktop/scripts/check-native-microphone-restart.mjs
+```
+
+Para executar a mesma verificação na build privada já preparada, passe
+`--packaged-stage="<caminho absoluto para LiaStage.exe>"`. O ensaio
+confere executável, perfil e SHA-256 do ASAR em cada abertura.
+Na build privada de `009679d4`, as três aberturas confirmaram a restauração
+da escolha e a recusa de trocar automaticamente para o padrão. O inventário
+e a recusa de captura foram injetados. O aceite físico segue pendente.
+
+Em 05/12/2026, o teste falhou na revisão anterior ao reencontrar o microfone
+padrão após reiniciar. No candidato, confirmou escolha restaurada sem captura,
+inventário restrito, ausência de troca automática de dispositivo e retorno ao
+padrão por escolha explícita. O ensaio integrado de retomada por voz passou em
+Electron 43.4.1 no Windows com Qwen3.5-9B, Whisper CPU e Kokoro local. Restaurou
+conversa, Robô Pêndulo e nota autorizada, confirmou envio revisado, reprodução
+silenciada, cancelamento e isolamento por projeto. O WAV de entrada foi sintético
+e a transcrição exigiu uma correção antes de enviar. O aceite físico está
+pendente. Os relatórios ficam em `J:/Lia/_evidence/desktop-retomada-cotidiana-2026-12-05/`.
 
 ### Tempo até o início da fala local
 

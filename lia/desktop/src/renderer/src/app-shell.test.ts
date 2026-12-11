@@ -19,7 +19,7 @@ function readSource(relative: string): string {
 const APP_VUE = () => readSource('./App.vue')
 
 describe('app shell structure (8.0A-2)', () => {
-  it('a: exactly ONE Lia branding surface (sidebar top) - never repeated', () => {
+  it('a: exactly ONE Lia branding surface (title bar) - never repeated', () => {
     const source = APP_VUE()
     // Count TEMPLATE occurrences only (style blocks legitimately repeat the
     // class selectors): one brand container, one name, one mark.
@@ -27,30 +27,28 @@ describe('app shell structure (8.0A-2)', () => {
     expect(template.match(/sidebar-brand/g)?.length).toBe(1)
     expect(template.match(/brand-name/g)?.length).toBe(1)
     expect(template.match(/brand-mark/g)?.length).toBe(1)
-    // The brand lives in the SIDEBAR, not the top/context bar.
-    const sidebarAt = template.indexOf('class="sidebar"')
-    expect(template.indexOf('sidebar-brand')).toBeGreaterThan(sidebarAt)
-    const contextBar = template.slice(template.indexOf('class="contextbar"'), template.indexOf('class="stage"'))
-    expect(contextBar).not.toContain('brand')
-    // No subtitle/second-line branding invention.
-    expect(source).not.toContain('Desktop Companion')
-    expect(source).not.toContain('Companion')
+    expect(template).toContain('<img :src="brandIcon" class="brand-mark" alt="">')
+    expect(source).toContain('assets/icons/IconAppToolBar.png')
+    const titlebar = template.slice(template.indexOf('class="lia-titlebar"'), template.indexOf('class="sidebar"'))
+    expect(titlebar).toContain('class="sidebar-brand"')
+    expect(titlebar).not.toContain('class="sidebar-nav"')
   })
 
   it('b: every current navigation destination is preserved and wired to the same view components', () => {
     const source = APP_VUE()
     // All four destinations exist as page ids...
-    for (const id of ['home', 'voice', 'diagnostics', 'config'])
+    for (const id of ['home', 'ai', 'voice', 'diagnostics', 'config'])
       expect(source, id).toContain(`'${id}'`)
     // ...each still mapped to its original view component.
     expect(source).toContain('case \'config\': return ConfigView')
     expect(source).toContain('case \'diagnostics\': return DiagnosticsView')
     expect(source).toContain('case \'voice\': return VoiceView')
     expect(source).toContain('default: return HomeView')
-    // The middle nav keeps the icon + label treatment.
-    expect(source).toContain('{ icon: \'●\', id: \'home\', label: text.value.home }')
-    expect(source).toContain('{ icon: \'🎙\', id: \'voice\', label: text.value.voice }')
-    expect(source).toContain('{ icon: \'◧\', id: \'diagnostics\', label: text.value.diagnostics }')
+    // The middle nav keeps the shared icon and label treatment.
+    expect(source).toContain('<LiaGlyph :name="item.id" class="nav-icon" />')
+    expect(source).toContain('{ id: \'home\', label: text.value.home }')
+    expect(source).toContain('{ id: \'voice\', label: text.value.voice }')
+    expect(source).toContain('{ id: \'diagnostics\', label: text.value.diagnostics }')
   })
 
   it('c: the settings action lives in the sidebar footer area (never the top status area)', () => {
@@ -83,6 +81,7 @@ describe('app shell structure (8.0A-2)', () => {
     // Rendered through the LiaStatusChip primitive with the shared mapping.
     expect(source).toContain('<LiaStatusChip :variant="voiceVariant">')
     expect(source).toContain('{{ text.voicePrefix }}: {{ voiceChip.label }}')
+    expect(source).toContain('<div v-if="page === \'ai\' || page === \'config\'" class="contextbar">')
   })
 
   it('f: the shell consumes the 8.0A-1 tokens and primitives (no hand-rolled palette)', () => {
@@ -97,8 +96,6 @@ describe('app shell structure (8.0A-2)', () => {
       '--lia-border-accent',
       '--lia-text-primary',
       '--lia-text-secondary',
-      '--lia-accent',
-      '--lia-radius-md',
       '--lia-space-2',
       '--lia-focus-ring',
       '--lia-transition-fast',
@@ -127,7 +124,10 @@ describe('app shell structure (8.0A-2)', () => {
     expect(source).toContain(':status="status"')
     expect(source).toContain(':api="api"')
     expect(source).toContain('@refresh="refresh"')
-    expect(source).toContain('v-bind="page === \'home\' ? { language, readiness, setup } : {}"')
+    expect(source).toContain('v-bind="page === \'home\' ? { language, readiness, setup, statusFailed, statusPending } : page === \'ai\' ? { statusPending } : {}"')
+    expect(source).toContain('@open-diagnostics="openContent(\'diagnostics\')"')
+    expect(source).toContain('@open-voice="openContent(\'voice\')"')
+    expect(source).toContain('content.value?.focus()')
     expect(source).toContain('switch (page.value)')
     // Views stay imported exactly as before - nothing migrated or replaced.
     for (const view of ['ConfigView', 'DiagnosticsView', 'HomeView', 'VoiceView'])

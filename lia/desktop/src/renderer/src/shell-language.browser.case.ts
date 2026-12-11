@@ -30,8 +30,8 @@ function fixture(language = 'pt-BR') {
       listener = callback
       return () => {}
     }),
-    updateConfig: vi.fn(async (payload: { update: { preferences: { language: string } } }) => {
-      savedLanguage = payload.update.preferences.language
+    updateConfig: vi.fn(async (payload: { update: { preferences?: { language: string } } }) => {
+      savedLanguage = payload.update.preferences?.language ?? savedLanguage
       listener({ event: 'lia-app.config-updated' })
       return { status: 'ok' }
     }),
@@ -52,6 +52,151 @@ afterEach(() => {
 })
 
 describe('saved Launcher language in the real DOM', () => {
+  it('can retry a failed catalog read and leaves the saved connection intact on a failed provider switch', async () => {
+    const { api } = fixture()
+    const providers = [
+      { definitionId: 'one', label: 'Serviço de ensaio um', baseUrl: 'https://one.example.invalid/v1', availability: 'ready', description: '' },
+      { definitionId: 'two', label: 'Serviço de ensaio dois', baseUrl: 'https://two.example.invalid/v1', availability: 'ready', description: '' },
+    ]
+    const current = { definitionId: 'one', modelId: 'saved-model', baseUrl: providers[0]!.baseUrl, connectionId: 'connection-one', selected: true, revision: 1 }
+    const failedRead = Promise.withResolvers<never>()
+    Object.assign(api, {
+      aiProviders: vi.fn().mockRejectedValueOnce(new Error('PRIVATE_SENTINEL')).mockResolvedValue(providers),
+      aiConnectionGet: vi.fn().mockResolvedValueOnce(current).mockReturnValueOnce(failedRead.promise),
+    })
+    const screen = await render(App)
+    button(screen.container, 'IA & Recursos').click()
+    const retry = () => screen.container.querySelector<HTMLButtonElement>('.ai-workspace .lia-button')
+    await vi.waitFor(() => expect(retry()?.textContent).toContain('Recarregar serviços'))
+    expect(screen.container.textContent).not.toContain('PRIVATE_SENTINEL')
+    retry()!.click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.lia-ai-model')?.textContent).toBe('saved-model'))
+    button(screen.container, 'Configurar').click()
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Modelo salvo: saved-model'))
+    const other = () => [...screen.container.querySelectorAll<HTMLButtonElement>('.provider-card')].find(item => item.textContent?.includes('Serviço de ensaio dois'))
+    other()!.click()
+    await vi.waitFor(() => expect(other()?.disabled).toBe(true))
+    expect(screen.container.querySelector('form.ai-form')).toBeNull()
+    failedRead.reject(new Error('UNSAFE_PROVIDER_DETAILS'))
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Modelo salvo: saved-model'))
+    expect(screen.container.querySelector<HTMLInputElement>('#ai-address')?.value).toBe(providers[0]!.baseUrl)
+    expect(screen.container.textContent).not.toContain('UNSAFE_PROVIDER_DETAILS')
+  })
+
+  it('uses the app artwork and exposes one voice status on the immersive Home', async () => {
+    fixture()
+    const screen = await render(App)
+    const mark = screen.container.querySelector<HTMLImageElement>('img.brand-mark')
+    expect(mark?.getAttribute('src')).toContain('IconAppToolBar')
+    expect(mark?.alt).toBe('')
+    expect(screen.container.querySelector('.contextbar')).toBeNull()
+    expect([...screen.container.querySelectorAll('.lia-status-chip')].filter(chip => chip.textContent?.includes('voz:'))).toHaveLength(1)
+    button(screen.container, 'Configuração').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')?.textContent).toContain('voz:'))
+  })
+
+  it('keeps the saved model visible while inspecting another connection', async () => {
+    const { api } = fixture()
+    const names = ['Primeiro serviço de ensaio', 'Segundo serviço de ensaio']
+    const rows = names.map((label, index) => ({
+      availability: 'ready',
+      baseUrl: 'https://example.invalid/v1',
+      definitionId: String(index),
+      description: 'Serviço de teste',
+      label,
+    }))
+    const saved = { ...rows[0], connectionId: 'one', modelId: 'guardado', selected: true, revision: 1 }
+    Object.assign(api, {
+      aiProviders: vi.fn().mockResolvedValue(rows),
+      aiConnectionGet: vi.fn(async id => id === '1' ? { ...rows[1], selected: false, revision: 1 } : saved),
+    })
+    const screen = await render(App)
+    button(screen.container, 'IA & Recursos').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.lia-ai-model')?.textContent).toBe('guardado'))
+    button(screen.container, 'Configurar').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.provider-card')).not.toBeNull())
+    const inspect = [...screen.container.querySelectorAll<HTMLButtonElement>('.provider-card')]
+      .find(item => item.textContent?.includes(names[1]!))!
+    inspect.click()
+    await vi.waitFor(() => expect(inspect.getAttribute('aria-pressed')).toBe('true'))
+    expect(screen.container.querySelector('.lia-ai-model')?.textContent).toBe('guardado')
+    expect(inspect.textContent).not.toContain('Em uso pela Lia')
+    expect(api.updateConfig).not.toHaveBeenCalled()
+  })
+
+  it('expires address approval and keeps discovery tied to the saved connection', async () => {
+    const { api } = fixture()
+    const provider = {
+      availability: 'ready',
+      baseUrl: 'https://one.example.invalid/v1',
+      definitionId: 'service',
+      label: 'Serviço de ensaio',
+      description: '',
+    }
+    Object.assign(api, {
+      aiProviders: vi.fn().mockResolvedValue([provider]),
+      aiConnectionGet: vi.fn().mockResolvedValue({ ...provider, connectionId: 'saved', selected: true, modelId: 'm', revision: 4 }),
+    })
+    const screen = await render(App)
+    button(screen.container, 'IA & Recursos').click()
+    const address = () => screen.container.querySelector<HTMLInputElement>('#ai-address')!
+    const confirmation = () => screen.container.querySelector<HTMLInputElement>('.ai-form .key-option input')!
+    await vi.waitFor(() => expect(screen.container.querySelector('.lia-ai-model')).not.toBeNull())
+    button(screen.container, 'Configurar').click()
+    await vi.waitFor(() => expect(address()?.value).toBe(provider.baseUrl))
+    function editAddress(url: string) {
+      address().value = url
+      address().dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    editAddress('https://two.example.invalid/v1')
+    await vi.waitFor(() => expect(confirmation()?.checked).toBe(false))
+    confirmation().click()
+    await vi.waitFor(() => expect(button(screen.container, 'Salvar conexão').disabled).toBe(false))
+    expect(button(screen.container, 'Buscar modelos disponíveis').disabled).toBe(true)
+    editAddress('https://three.example.invalid/v1')
+    await vi.waitFor(() => expect(button(screen.container, 'Salvar conexão').disabled).toBe(true))
+    expect(confirmation()?.checked).toBe(false)
+  })
+
+  it('reads current readiness when returning from AI settings', async () => {
+    const { api } = fixture()
+    api.homeStatus.mockResolvedValueOnce({ ai: { ready: false } }).mockResolvedValue({ ai: { ready: true } })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(button(screen.container, 'Configurar IA')).toBeDefined())
+    button(screen.container, 'IA & Recursos').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')).not.toBeNull())
+    button(screen.container, 'Início').click()
+    await vi.waitFor(() => expect(button(screen.container, 'Conversar com Lia').disabled).toBe(false))
+    expect(api.homeStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('distinguishes a failed readiness read from setup and recovers through one explicit retry', async () => {
+    const { api } = fixture()
+    const retry = Promise.withResolvers<{ ai: { ready: boolean } }>()
+    api.homeStatus.mockRejectedValueOnce(new Error('PRIVATE_SENTINEL')).mockReturnValueOnce(retry.promise)
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Não foi possível verificar a prontidão.'))
+    expect(screen.container.textContent).not.toContain('PRIVATE_SENTINEL')
+    expect(screen.container.textContent).not.toContain('IA a configurar')
+    expect(button(screen.container, 'Conversar com Lia').disabled).toBe(true)
+    button(screen.container, 'Tentar de novo').click()
+    await vi.waitFor(() => expect(button(screen.container, 'Tentar de novo').disabled).toBe(true))
+    expect(api.homeStatus).toHaveBeenCalledTimes(2)
+    retry.resolve({ ai: { ready: true } })
+    await vi.waitFor(() => expect(button(screen.container, 'Conversar com Lia').disabled).toBe(false))
+    expect(screen.container.textContent).not.toContain('Não foi possível verificar a prontidão.')
+  })
+
+  it('shows a localized recovery path for a read failure reported by the Main', async () => {
+    const { api } = fixture('en-US')
+    api.homeStatus.mockResolvedValue({ ai: { ready: false }, config: { status: 'read-error' } })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Could not check readiness.'))
+    expect(button(screen.container, 'Talk to Lia').disabled).toBe(true)
+    button(screen.container, 'Open Diagnostics').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.logbar')).not.toBeNull())
+  })
+
   it('keeps the newer readiness when an older Launcher status response arrives late', async () => {
     const { api, event } = fixture()
     const older = Promise.withResolvers<{ ai: { ready: boolean } }>()
@@ -238,8 +383,8 @@ describe('English Launcher pages', () => {
 
 describe('first-run choice language', () => {
   it.each([
-    ['en-US', ['How would you like to start?', 'Full', 'Text only', 'Conversation without voice. You can turn it on later.']],
-    ['pt-BR', ['Como você quer começar?', 'Completa', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
+    ['en-US', ['How would you like to start?', 'Text and voice', 'Text only', 'Conversation without voice. You can turn it on later.']],
+    ['pt-BR', ['Como você quer começar?', 'Texto e voz', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
   ])('follows %s while setup is not done', async (language, expected) => {
     const { api } = fixture(language)
     api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language }, setup: { completed: false } } })
@@ -351,7 +496,7 @@ describe('product language choices', () => {
     expect(screen.container.textContent).toContain('A Lia não tem tradução para este idioma')
     button(screen.container, 'Salvar configuração').click()
     await vi.waitFor(() => expect(api.updateConfig).toHaveBeenCalledTimes(1))
-    expect(api.updateConfig.mock.calls[0]![0].update.preferences.language).toBe('es')
+    expect(api.updateConfig.mock.calls[0]![0].update.preferences).toBeUndefined()
     await vi.waitFor(() => expect(button(screen.container, 'Salvar configuração').disabled).toBe(false))
     await chooseLanguage(screen.container, 'pt-BR')
     await vi.waitFor(() => expect(choices(screen.container)).toEqual(['', 'pt-BR', 'en-US']))
@@ -377,11 +522,11 @@ describe('active card choices', () => {
     return api.updateConfig.mock.calls[0]![0].update.persona
   }
 
-  it.each([['', undefined], ['lia', { activeCardId: 'lia' }], ['lia-default', { activeCardId: 'lia-default' }]])('keeps the default card saved as "%s"', async (id, persona) => {
+  it.each(['', 'lia', 'lia-default'])('keeps the default card saved as "%s" without rewriting it', async (id) => {
     const { api, screen } = await settings(id)
     expect([...card(screen.container).options].map(item => item.value)).toEqual([id])
     expect(card(screen.container).selectedOptions[0]!.textContent!.trim()).toBe('Lia (padrão)')
-    expect(await savedCard(api, screen.container)).toEqual(persona)
+    expect(await savedCard(api, screen.container)).toBeUndefined()
   })
 
   it('keeps an imported card and allows going back to the default', async () => {
@@ -391,13 +536,14 @@ describe('active card choices', () => {
     card(screen.container).value = 'lia-default'
     card(screen.container).dispatchEvent(new Event('change', { bubbles: true }))
     expect(await savedCard(api, screen.container)).toEqual({ activeCardId: 'lia-default' })
+    expect(api.updateConfig.mock.calls[0]![0].update.preferences).toBeUndefined()
   })
 
   it('explains a value that would stop every conversation without changing it on its own', async () => {
     const { api, screen } = await settings('aurora')
     expect(card(screen.container).value).toBe('aurora')
     expect(screen.container.textContent).toContain('Este valor não é um cartão, e a conversa não funciona com ele.')
-    expect(await savedCard(api, screen.container)).toEqual({ activeCardId: 'aurora' })
+    expect(await savedCard(api, screen.container)).toBeUndefined()
   })
 })
 
@@ -427,6 +573,27 @@ describe('saving Settings and the voice selection', () => {
       language.value = 'en-US'
       language.dispatchEvent(new Event('change', { bubbles: true }))
     })).toBeUndefined()
+  })
+
+  it('saves the language without writing the legacy AI selection or credentials', async () => {
+    const { api } = fixture()
+    api.productConfig.mockResolvedValue({
+      status: 'ok',
+      filePath: 'profile.json',
+      snapshot: {
+        preferences: { language: 'pt-BR' },
+        setup: { completed: true },
+        provider: { chat: { preferred: { providerId: 'legacy-local', modelId: 'modelo-existente' } } },
+      },
+    } as Awaited<ReturnType<typeof api.productConfig>>)
+    const screen = await render(ConfigView, { props: { api, status: {}, language: 'pt-BR' } })
+    await vi.waitFor(() => expect(screen.container.querySelector('select[name=language]')).not.toBeNull())
+    expect(screen.container.querySelector<HTMLDetailsElement>('.compatibility')?.open).toBe(false)
+    await chooseLanguage(screen.container, 'en-US')
+    await vi.waitFor(() => expect(api.updateConfig).toHaveBeenCalledWith({
+      secrets: [],
+      update: { preferences: { language: 'en-US' } },
+    }))
   })
 
   it('keeps the model when only the voice of the same service changes', async () => {

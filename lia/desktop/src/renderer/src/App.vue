@@ -15,8 +15,11 @@
  * rendered with LiaStatusChip from the SAME provisioning source of truth
  * the Voice page uses (§8 contextual priority, no technical-chip rows).
  */
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
+import portrait from '../../../../assets/character/LiaHeroImage.png'
+import brandIcon from '../../../../assets/icons/IconAppToolBar.png'
+import LiaGlyph from './components/lia/LiaGlyph.vue'
 import LiaStatusChip from './components/lia/LiaStatusChip.vue'
 import AiResourcesView from './views/AiResourcesView.vue'
 import ConfigView from './views/ConfigView.vue'
@@ -30,7 +33,10 @@ import { pickVoiceEngineLocale } from './voice-engine-strings'
 type Page = 'config' | 'diagnostics' | 'home' | 'voice' | 'ai'
 
 const page = ref<Page>('home')
+const content = ref<HTMLElement>()
 const status = ref<any>(undefined)
+const statusFailed = ref(false)
+const statusPending = ref(false)
 // Phase 7.9H-B2: the voice chip reads the SAME provisioning readiness
 // state the Voice page shows (7.9H source of truth - one state model).
 const readiness = ref<any>(undefined)
@@ -43,8 +49,8 @@ const logLines = reactive<string[]>([])
 
 const api = computed(() => (window as any).liaApi)
 const text = computed(() => pickVoiceEngineLocale(language.value) === 'en-US'
-  ? { home: 'Home', ai: 'AI & Resources', voice: 'Voice', diagnostics: 'Diagnostics', settings: 'Settings', voicePrefix: 'voice', log: 'Log', emptyLog: 'quiet here', statusFailed: 'Could not refresh the status.' }
-  : { home: 'Início', ai: 'IA & Recursos', voice: 'Voz', diagnostics: 'Diagnósticos', settings: 'Configuração', voicePrefix: 'voz', log: 'Log', emptyLog: 'silêncio por aqui', statusFailed: 'Não foi possível atualizar o estado.' })
+  ? { home: 'Home', ai: 'AI & Resources', voice: 'Voice', diagnostics: 'Diagnostics', settings: 'Settings', voicePrefix: 'voice', log: 'Log', emptyLog: 'quiet here', statusFailed: 'Could not refresh the status.', skip: 'Skip to content', navigation: 'Launcher navigation' }
+  : { home: 'Início', ai: 'IA & Recursos', voice: 'Voz', diagnostics: 'Diagnósticos', settings: 'Configuração', voicePrefix: 'voz', log: 'Log', emptyLog: 'silêncio por aqui', statusFailed: 'Não foi possível atualizar o estado.', skip: 'Ir para o conteúdo', navigation: 'Navegação do Launcher' })
 let unsubscribe: (() => void) | undefined
 let configRequest = 0
 let statusRequest = 0
@@ -67,14 +73,23 @@ async function refresh() {
   if (!api.value)
     return
   const request = ++statusRequest
+  statusPending.value = true
   try {
     const nextStatus = await api.value.homeStatus()
-    if (request === statusRequest)
+    if (request === statusRequest) {
       status.value = nextStatus
+      statusFailed.value = nextStatus?.config?.status === 'read-error'
+    }
   }
   catch {
-    if (request === statusRequest)
+    if (request === statusRequest) {
+      statusFailed.value = true
       push(text.value.statusFailed)
+    }
+  }
+  finally {
+    if (request === statusRequest)
+      statusPending.value = false
   }
 }
 
@@ -101,16 +116,40 @@ const voiceChip = computed(() => voiceStatusChipVm(readiness.value, language.val
 /** Chip tone -> the LiaStatusChip semantic variant (the shared mapping). */
 const voiceVariant = computed(() => voiceStatusChipVariant(voiceChip.value.tone))
 
+// Os estados do topo dos concepts, cada um com a própria fonte real.
+const stagePhase = ref<string>()
+async function refreshStage() {
+  try {
+    stagePhase.value = (await api.value?.stageState?.())?.phase
+  }
+  catch {
+    stagePhase.value = undefined
+  }
+}
+const shellChips = computed(() => {
+  const en = pickVoiceEngineLocale(language.value) === 'en-US'
+  const ai = statusPending.value ? undefined : status.value?.ai?.ready
+  return [
+    { id: 'ai', on: ai === true, label: ai === true ? (en ? 'Lia ready' : 'Lia pronta') : ai === false ? (en ? 'AI not ready' : 'IA não pronta') : (en ? 'Checking AI' : 'Conferindo IA') },
+    { id: 'stage', on: stagePhase.value === 'running', label: stagePhase.value === 'running' ? (en ? 'Stage open' : 'Stage aberto') : stagePhase.value === 'stopped' ? (en ? 'Stage stopped' : 'Stage parado') : (en ? 'Stage: no reading' : 'Stage: sem leitura') },
+  ]
+})
+
 /**
  * The persistent middle navigation. Global settings intentionally live in
  * the sidebar FOOTER gear (§7) - every destination stays reachable.
  */
-const nav = computed<{ icon: string, id: Page, label: string }[]>(() => [
-  { icon: '●', id: 'home', label: text.value.home },
-  { icon: '✦', id: 'ai', label: text.value.ai },
-  { icon: '🎙', id: 'voice', label: text.value.voice },
-  { icon: '◧', id: 'diagnostics', label: text.value.diagnostics },
+const nav = computed<{ id: Page, label: string }[]>(() => [
+  { id: 'home', label: text.value.home },
+  { id: 'ai', label: text.value.ai },
+  { id: 'voice', label: text.value.voice },
+  { id: 'diagnostics', label: text.value.diagnostics },
 ])
+
+function openContent(destination: Page) {
+  page.value = destination
+  void nextTick(() => content.value?.focus())
+}
 
 const current = computed(() => {
   switch (page.value) {
@@ -140,27 +179,48 @@ onMounted(() => {
 })
 
 onUnmounted(() => unsubscribe?.())
+
+watch(page, (destination) => {
+  if (content.value)
+    content.value.scrollTop = 0
+  if (destination === 'home')
+    void refresh()
+  if (destination !== 'home')
+    void refreshStage()
+})
 </script>
 
 <template>
-  <div class="shell">
+  <div class="shell shell--concept">
+    <a class="skip-link" href="#lia-content" @click.prevent="content?.focus()">{{ text.skip }}</a>
+    <header class="lia-titlebar">
+      <div class="sidebar-brand">
+        <img :src="brandIcon" class="brand-mark" alt="">
+        <span><strong class="brand-name">Lia</strong><small>{{ language?.startsWith('en') ? 'Your desktop companion' : 'Sua companhia de desktop' }}</small></span>
+      </div>
+      <div class="lc-status">
+        <span v-if="page !== 'home'" class="lc-chip" :class="{ on: shellChips[0].on }"><i aria-hidden="true" />{{ shellChips[0].label }}</span>
+        <div v-if="page === 'ai' || page === 'config'" class="contextbar">
+          <LiaStatusChip :variant="voiceVariant">{{ text.voicePrefix }}: {{ voiceChip.label }}</LiaStatusChip>
+        </div>
+        <span v-if="page !== 'home'" class="lc-chip" :class="{ on: shellChips[1].on }"><i aria-hidden="true" />{{ shellChips[1].label }}</span>
+      </div>
+    </header>
     <!-- Persistent sidebar: brand ONCE (top), nav (middle), settings (footer). -->
     <aside class="sidebar">
-      <div class="sidebar-brand">
-        <span class="brand-mark" aria-hidden="true">L</span>
-        <span class="brand-name">Lia</span>
-      </div>
 
-      <nav class="sidebar-nav">
+      <nav class="sidebar-nav" :aria-label="text.navigation">
         <button
           v-for="item in nav"
           :key="item.id"
           class="nav-item"
           :class="{ active: page === item.id }"
+          :aria-current="page === item.id ? 'page' : undefined"
           :aria-label="item.label"
+          :title="item.label"
           @click="page = item.id"
         >
-          <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
+          <LiaGlyph :name="item.id" class="nav-icon" />
           <span class="nav-label">{{ item.label }}</span>
         </button>
       </nav>
@@ -172,24 +232,21 @@ onUnmounted(() => unsubscribe?.())
           class="nav-item settings"
           :class="{ active: page === 'config' }"
           :aria-label="text.settings"
+          :title="text.settings"
+          :aria-current="page === 'config' ? 'page' : undefined"
           @click="page = 'config'"
         >
-          <span class="nav-icon" aria-hidden="true">⚙</span>
+          <LiaGlyph name="settings" class="nav-icon" />
           <span class="nav-label">{{ text.settings }}</span>
         </button>
       </div>
     </aside>
 
     <div class="main">
-      <!-- Minimal context bar: ONE useful global status (voice readiness,
-           from the provisioning source of truth). No technical-chip rows. -->
-      <header class="contextbar">
-        <LiaStatusChip :variant="voiceVariant">
-          {{ text.voicePrefix }}: {{ voiceChip.label }}
-        </LiaStatusChip>
-      </header>
-
-      <main class="stage">
+      <main id="lia-content" ref="content" tabindex="-1" class="stage" :class="'stage--' + page">
+        <div v-if="page === 'ai' || page === 'voice'" class="editorial-art" aria-hidden="true">
+          <img :src="portrait" alt="">
+        </div>
         <!-- Home additionally consumes the shell's readiness facts (same
              source of truth - never a second state model); other views are
              untouched and receive nothing extra. -->
@@ -198,24 +255,27 @@ onUnmounted(() => unsubscribe?.())
           :status="status"
           :api="api"
           :language="language"
-          v-bind="page === 'home' ? { language, readiness, setup } : {}"
+          v-bind="page === 'home' ? { language, readiness, setup, statusFailed, statusPending } : page === 'ai' ? { statusPending } : {}"
+          :voice-state="page === 'ai' ? { label: voiceChip.label, ready: voiceChip.tone === 'ok' } : undefined"
           @refresh="refresh"
-          @open-ai="page = 'ai'"
+          @open-ai="openContent('ai')"
+          @open-diagnostics="openContent('diagnostics')"
+          @open-voice="openContent('voice')"
         />
       </main>
 
       <footer v-if="page === 'diagnostics'" class="logbar">
-        <div class="log-title">
-          {{ text.log }}
-        </div>
-        <div class="log-lines">
-          <div v-for="(line, i) in logLines.slice(-6)" :key="i">
-            {{ line }}
+        <details class="log-details">
+          <summary class="log-title">{{ text.log }}</summary>
+          <div class="log-lines">
+            <div v-for="(line, i) in logLines.slice(-6)" :key="i">
+              {{ line }}
+            </div>
+            <div v-if="!logLines.length" class="log-empty">
+              {{ text.emptyLog }}
+            </div>
           </div>
-          <div v-if="!logLines.length" class="log-empty">
-            {{ text.emptyLog }}
-          </div>
-        </div>
+        </details>
       </footer>
     </div>
   </div>
@@ -227,8 +287,10 @@ onUnmounted(() => unsubscribe?.())
 .shell {
   background: var(--lia-bg-app);
   color: var(--lia-text-primary);
-  display: flex;
+  display: grid;
+  grid-template: 'title title' 76px 'nav view' minmax(0, 1fr) / 192px minmax(0, 1fr);
   height: 100vh;
+  overflow: hidden;
 }
 
 /* ---- Sidebar ---------------------------------------------------------- */
@@ -239,7 +301,8 @@ onUnmounted(() => unsubscribe?.())
   flex-direction: column;
   flex-shrink: 0;
   padding: var(--lia-space-4) var(--lia-space-3);
-  width: 180px;
+  grid-area: nav;
+  width: auto;
 }
 
 /* The ONE brand surface (§6): compact mark + name, top-left, never repeated. */
@@ -247,18 +310,13 @@ onUnmounted(() => unsubscribe?.())
   align-items: center;
   display: flex;
   gap: var(--lia-space-3);
-  padding: var(--lia-space-1) var(--lia-space-2) var(--lia-space-4);
+  padding: 0;
 }
 .brand-mark {
-  align-items: center;
-  background: linear-gradient(135deg, var(--lia-accent), var(--lia-accent-soft));
-  border-radius: var(--lia-radius-md);
-  color: var(--lia-accent-contrast);
-  display: inline-flex;
-  font-size: var(--lia-text-xl);
-  font-weight: var(--lia-font-bold);
+  display: block;
+  flex: 0 0 36px;
   height: 36px;
-  justify-content: center;
+  object-fit: contain;
   width: 36px;
 }
 .brand-name {
@@ -309,6 +367,8 @@ onUnmounted(() => unsubscribe?.())
 
 /* ---- Main column ------------------------------------------------------- */
 .main {
+  grid-area: view;
+  min-height: 0;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -327,11 +387,91 @@ onUnmounted(() => unsubscribe?.())
 
 /* Content stage: consistent token spacing, independent scroll. */
 .stage {
+  position: relative;
+  isolation: isolate;
   flex: 1;
   min-width: 0;
   overflow-y: auto;
   padding: var(--lia-space-6);
 }
+
+.stage--home { padding: 0; }
+.lia-titlebar {
+  grid-area: title;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 max(24px, calc(100vw - env(titlebar-area-width, 100vw) + 18px)) 0 24px;
+  background: var(--lia-editorial-titlebar);
+  border-bottom: 1px solid var(--lia-border-subtle);
+  -webkit-app-region: drag;
+}
+.lia-titlebar small { display: block; color: var(--lia-text-secondary); }
+.lia-titlebar .contextbar { -webkit-app-region: no-drag; padding: 0; background: transparent; border: 0; }
+.brand-mark { width: 44px; height: 44px; flex-basis: 44px; }
+.sidebar { background: var(--lia-editorial-sidebar); }
+.sidebar-nav { gap: 8px; }
+.nav-item { border: 1px solid transparent; min-height: 46px; }
+.nav-icon { color: var(--lia-accent-soft); width: 22px; }
+.nav-item.active { background: var(--lia-editorial-active); box-shadow: inset 0 0 16px var(--lia-editorial-glow-subtle); }
+.nav-item.active .nav-icon { color: var(--lia-accent); }
+.editorial-art {
+  position: absolute;
+  inset: 0 0 auto auto;
+  width: 49%;
+  height: 100%;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, var(--lia-editorial-mask) 35%);
+}
+.editorial-art img { width: 100%; height: 100%; object-fit: cover; object-position: 44% center; }
+.stage--ai .editorial-art {
+  height: clamp(290px, 58vh, 530px);
+  width: 45%;
+  mask-image: linear-gradient(115deg, transparent 0 18%, var(--lia-editorial-mask) 55%, transparent 97%);
+}
+.stage--ai .editorial-art img { object-position: 38% 38%; }
+.stage--voice .editorial-art {
+  mask-image: linear-gradient(105deg, transparent 12%, var(--lia-editorial-mask) 58%);
+}
+.stage--voice .editorial-art img { object-position: 48% center; }
+.stage--diagnostics { padding-block-end: var(--lia-space-4); }
+.skip-link {
+  position: absolute;
+  z-index: 2;
+  left: 12px;
+  top: 12px;
+  padding: 10px 14px;
+  transform: translateY(-180%);
+  background: var(--lia-bg-surface);
+  border-radius: var(--lia-radius-sm);
+}
+.skip-link:focus { transform: none; }
+.main > .stage:focus-visible { outline-offset: -4px; }
+:is(.stage--ai, .stage--voice) { padding-right: clamp(280px, 33vw, 470px); }
+@media (max-width: 1080px) {
+  .shell { grid-template-columns: 161px minmax(0, 1fr); }
+  :is(.stage--ai, .stage--voice) { padding-right: clamp(150px, 24vw, 234px); }
+  .editorial-art { width: 54%; mask-image: linear-gradient(90deg, transparent 8%, var(--lia-editorial-mask) 61%); }
+  .editorial-art img { object-position: 32% center; }
+  .stage--ai .editorial-art { width: 53%; }
+  .stage--voice .editorial-art img { object-position: 32% center; }
+  .nav-item { gap: 8px; padding-inline: 10px; }
+}
+@media (max-width: 760px) {
+  .shell { grid-template-columns: 64px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr); }
+  .nav-label { display: none; }
+  .sidebar { padding: 12px 8px; }
+  .nav-item { justify-content: center; padding-inline: 0; }
+  :is(.stage--ai, .stage--voice) { padding-right: var(--lia-space-6); }
+  .editorial-art { width: 68%; height: 310px; opacity: .34; mask-image: linear-gradient(125deg, transparent, var(--lia-editorial-mask) 64%, transparent); }
+}
+@media (max-width: 530px) {
+  .lia-titlebar small { display: none; }
+}
+
 
 /* Functional footer: the bounded never-secret event log strip. */
 .logbar {
@@ -346,12 +486,15 @@ onUnmounted(() => unsubscribe?.())
   color: var(--lia-text-secondary);
   font-size: var(--lia-text-xs);
   text-transform: uppercase;
+  cursor: pointer;
 }
+.log-details { width: 100%; min-width: 0; }
 .log-lines {
   color: var(--lia-text-secondary);
   font-family: 'Consolas', monospace;
   font-size: var(--lia-text-xs);
   overflow-y: auto;
+  max-block-size: 86px;
 }
 .log-empty {
   font-style: italic;

@@ -34,7 +34,7 @@ export interface VoiceEngineCardVm {
   unavailable: boolean
 }
 
-const READY: LiaVoiceEngineStringKey = 'lia.voice.engines.state.ready'
+const INSTALLED: LiaVoiceEngineStringKey = 'lia.voice.engines.state.installed'
 const NOT_INSTALLED: LiaVoiceEngineStringKey = 'lia.voice.engines.state.notInstalled'
 const INSTALLING: LiaVoiceEngineStringKey = 'lia.voice.engines.state.installing'
 const UNAVAILABLE: LiaVoiceEngineStringKey = 'lia.voice.engines.state.unavailable'
@@ -59,7 +59,7 @@ export function voiceEngineCardVm(state: LiaVoiceEngineSurfaceState, languagePre
       id: engine.id,
       selectable: engine.selectable,
       selected: engine.selected,
-      stateKey: state.phase === 'installing' ? INSTALLING : engine.installed ? READY : NOT_INSTALLED,
+      stateKey: state.phase === 'installing' && !engine.installed ? INSTALLING : engine.installed ? INSTALLED : NOT_INSTALLED,
       userFacingName: resolved === engine.nameKey ? engine.name : resolved,
     }
   })
@@ -121,7 +121,7 @@ export function voiceEngineRowChipVariant(stateKey: LiaVoiceEngineStringKey): 'd
   switch (stateKey) {
     case INSTALLING: return 'warning'
     case NOT_INSTALLED: return 'neutral'
-    case READY: return 'ready'
+    case INSTALLED: return 'neutral'
     case UNAVAILABLE: return 'error'
     default: return 'neutral'
   }

@@ -1,0 +1,55 @@
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/PlusJakartaSans-Variable.ttf") format("truetype");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+:root {
+  --lia-foundation-font: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+  --lia-border: var(--lia-foundation-outline-variant);
+  --lia-editorial-titlebar: linear-gradient(110deg, #241126, #17101e 46%, #120e18);
+  --lia-editorial-sidebar: linear-gradient(155deg, #1b1020, #160f1d 54%, #171221);
+  --lia-editorial-active: linear-gradient(100deg, #421b38, #221728);
+  --lia-editorial-glow-subtle: #ff4a8e14;
+  --lia-editorial-mask: #000;
+  --lia-editorial-glow: #ff4a8e65;
+  --lia-editorial-shadow: #100a19b0;
+  --lia-editorial-title-ink: linear-gradient(155deg, #ffe2ef 10%, #ec9ac9 92%);
+  --lia-editorial-depth: 0 10px 26px #0c061c32;
+  --lia-editorial-action-sheen: linear-gradient(113deg, #ffffff30, transparent 48%, #87075d32);
+  --lia-editorial-panel: linear-gradient(135deg, #302036 0%, #1d1729 64%, #191424 100%);
+}
+
+* { scrollbar-color: #694c6a #16101d; scrollbar-width: thin; }
+button, input, select, textarea, summary { accent-color: var(--lia-accent); }
+input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea {
+  color-scheme: dark;
+  color: var(--lia-text-primary);
+}
+select option { color: var(--lia-text-primary); background: var(--lia-foundation-input); }
+
+.editorial-heading { display: flex; align-items: flex-start; gap: 14px; margin-block-end: 24px; min-width: 0; }
+.editorial-heading h2 { margin: 0; font-size: clamp(26px, 3vw, 38px); line-height: 1.12; letter-spacing: -.034em; }
+.editorial-heading p { margin: 6px 0 0; line-height: 1.42; }
+.editorial-heading > svg, .lia-ai-overview > svg {
+  box-sizing: content-box;
+  width: 25px;
+  height: 25px;
+  color: var(--lia-accent);
+  background: radial-gradient(circle at 30% 15%, #62304e, #2a1931 79%);
+  border: 1px solid #74405f;
+  border-radius: 13px;
+  padding: 10px;
+  filter: drop-shadow(0 5px 15px #11091880);
+}
+
+
+@media (max-width: 980px) {
+  .editorial-heading > svg { padding: 7px; width: 21px; height: 21px; }
+}
+@media (forced-colors: active) {
+  .lia-panel { box-shadow: none; }
+  .home-title { color: CanvasText !important; background: none !important; }
+}
