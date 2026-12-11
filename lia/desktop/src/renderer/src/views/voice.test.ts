@@ -177,7 +177,7 @@ describe('8.0A-4 Voice page: design-system migration', () => {
     expect(missing.rows[0].canSelect).toBe(false)
 
     // The ONE row-state -> chip variant mapping (shared, no drift).
-    expect(voiceEngineRowChipVariant('lia.voice.engines.state.ready')).toBe('ready')
+    expect(voiceEngineRowChipVariant('lia.voice.engines.state.installed')).toBe('neutral')
     expect(voiceEngineRowChipVariant('lia.voice.engines.state.installing')).toBe('warning')
     expect(voiceEngineRowChipVariant('lia.voice.engines.state.notInstalled')).toBe('neutral')
     expect(voiceEngineRowChipVariant('lia.voice.engines.state.unavailable')).toBe('error')
@@ -235,8 +235,9 @@ describe('8.0A-4 Voice page: design-system migration', () => {
     const view = VOICE_VIEW()
 
     // Header, in product words.
-    expect(view).toContain('<h2>{{ copy.title }}</h2>')
-    expect(view).toContain("title: 'Voz'")
+    expect(view).toContain('<PageHeading class="voice-header" icon="voice" :title="copy.title" :subtitle="copy.intro" title-id="voice-title" show-portrait />')
+    expect(readSource('../components/concept/PageHeading.vue')).toContain('<h2 :id="titleId">{{ title }}</h2>')
+    expect(view).toContain("title: 'Voz da Lia'")
     // The engine card appears ALWAYS, exactly once, before the kind choice.
     expect(view).toContain('<VoiceEngineCard v-if="props.api" :api="props.api" @changed="emit(\'refresh\')" />')
     expect(view.indexOf('<VoiceEngineCard')).toBeLessThan(view.indexOf('class="choices"'))
@@ -247,5 +248,27 @@ describe('8.0A-4 Voice page: design-system migration', () => {
 
     // The shell still feeds the same props to the page.
     expect(view).toContain('defineProps<{ api: any, status: any, language?: string }>()')
+  })
+
+  it('keeps distinct installed and readiness labels when spoken replies are off', () => {
+    const vm = voiceEngineCardVm({
+      engines: [{ id: 'kokoro', installed: true, name: 'Kokoro', nameKey: 'lia.voice.engines.kokoro.name', selectable: true, selected: true }],
+      phase: 'idle',
+    })
+    expect(LIA_VOICE_ENGINE_STRINGS['pt-BR'][vm.rows[0].stateKey]).toBe('Instalado')
+    expect(voiceStatusChipVm({ state: 'disabled' }).label).toBe('Desativada')
+    expect(VOICE_CARD()).toContain('role="switch"')
+    expect(VOICE_CARD()).toContain(':aria-checked="provVm.enabled"')
+    expect(templateOf(VOICE_CARD())).not.toContain('provVm.progressLabel')
+  })
+
+  it('names the radio group, voice import and focusable section links', () => {
+    const view = VOICE_VIEW()
+    expect(view).toContain('<legend>{{ copy.voiceChoices }}</legend>')
+    expect(view.match(/name="voice-kind" type="radio"/g)).toHaveLength(2)
+    expect(view).toContain('for="voice-import-name"')
+    expect(view).toContain('id="voice-import-name"')
+    expect(view).toContain('href="#voice-recognition-title"')
+    expect(view).toContain('href="#voice-synthesis-title"')
   })
 })

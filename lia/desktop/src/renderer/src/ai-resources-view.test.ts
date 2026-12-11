@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { createLiaSecretVault } from '@lia/core/secrets/vault'
+import { describe, expect, it, vi } from 'vitest'
+
+import { createAiConnectionService } from '../../main/ai-connection-service'
 
 /**
  * PROMPT-39 static guarantees for the AI Settings page. The launcher test
@@ -17,6 +20,32 @@ function source(): string {
 }
 
 describe('AI Settings renderer (PROMPT-39)', () => {
+  it('leaves a new profile without a selected provider or stored connection after loading the catalog', async () => {
+    const repository = {
+      read: async () => ({ revision: 0, records: [] }),
+      mutate: vi.fn(),
+    }
+    const saveSelection = vi.fn()
+    const service = createAiConnectionService({
+      repository,
+      vault: createLiaSecretVault({ filePath: 'unused', cipher: { available: () => false, encrypt: vi.fn(), decrypt: vi.fn() } }),
+      readSelection: async () => undefined,
+      saveSelection,
+    })
+    const catalog = service.catalog()
+    expect(catalog.some(provider => provider.availability === 'ready' && provider.localOnly)).toBe(true)
+    expect(catalog.some(provider => provider.availability === 'ready' && !provider.localOnly)).toBe(true)
+    for (const id of [undefined, ...catalog.filter(provider => provider.availability === 'ready').map(provider => provider.definitionId)])
+      expect(await service.read(id)).toMatchObject({ selected: false, connectionId: '', hasKey: false })
+    expect(await service.getStartReadiness()).toEqual({ ok: false, code: 'selection-missing' })
+    expect(repository.mutate).not.toHaveBeenCalled()
+    expect(saveSelection).not.toHaveBeenCalled()
+    const view = source()
+    const load = view.slice(view.indexOf('async function load()'), view.indexOf('function edited()'))
+    expect(load).not.toMatch(/applyState|selectProvider|aiConnectionSave/)
+    expect(load).toContain('props.aiEntry?.source')
+  })
+
   it('a: lists providers from the Main catalog instead of hardcoding a service', () => {
     const view = source()
     expect(view).toContain('props.api.aiProviders()')
@@ -33,7 +62,7 @@ describe('AI Settings renderer (PROMPT-39)', () => {
     expect(view).toContain(':disabled="provider.availability !== \'ready\' || !!busy"')
     expect(view).toContain('provider.unavailableReason')
     // The form only renders for a manageable provider.
-    expect(view).toContain('v-if="activeProvider && manageable"')
+    expect(view).toContain('v-else-if="activeProvider && manageable"')
   })
 
   it('c: every Main call carries the provider definition id - never an implicit provider', () => {
@@ -88,5 +117,18 @@ describe('AI Settings renderer (PROMPT-39)', () => {
     expect(view).toContain('selected.value = state.selected === true')
     expect(view).toContain('text.inUse')
     expect(view).toContain('text.current')
+  })
+
+  it('gives capability and connection facts their own visible, accessible names in both languages', () => {
+    const overview = readFileSync(new URL('./views/ai/AiOverview.vue', import.meta.url), 'utf-8')
+    for (const [id, label, pt, en] of [
+      ['ov-capabilities-title', 'capabilities', 'O que o modelo faz', 'What the model does'],
+      ['ov-connection-title', 'connection', 'Conexão', 'Connection'],
+    ]) {
+      expect(overview).toContain(`role="group" aria-labelledby="${id}"`)
+      expect(overview).toContain(`id="${id}" class="brain-group-title">{{ t.${label} }}`)
+      expect(overview).toContain(`${label}: '${pt}'`)
+      expect(overview).toContain(`${label}: '${en}'`)
+    }
   })
 })

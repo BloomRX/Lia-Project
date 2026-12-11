@@ -31,7 +31,7 @@ withDefaults(defineProps<{
 }
 
 .lia-status-chip__dot {
-  border-radius: 50%;
+  border-radius: var(--lia-radius-pill);
   height: 8px;
   width: 8px;
 }
@@ -65,9 +65,6 @@ withDefaults(defineProps<{
   background: var(--lia-status-error);
 }
 
-.lia-status-chip--disabled {
-  opacity: 0.6;
-}
 .lia-status-chip--disabled .lia-status-chip__dot {
   background: var(--lia-status-disabled);
 }

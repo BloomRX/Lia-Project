@@ -77,7 +77,7 @@ try {
   const launcher = await app.firstWindow()
   launcher.setDefaultTimeout(10_000)
   await launcher.getByRole('button', { name: 'Voz', exact: true }).click()
-  await launcher.getByText('Reconhecimento de fala compatível com OpenAI', { exact: true }).click()
+  await launcher.getByText('Reconhecimento de fala em serviço conectado', { exact: true }).click()
   if (local) {
     await launcher.getByLabel('Onde transcrever').selectOption({ label: 'Servidor neste computador' })
     await launcher.getByLabel('Chave de transcrição').waitFor({ state: 'hidden' })

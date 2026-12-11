@@ -89,7 +89,7 @@ try {
   const launcher = await app.firstWindow()
   launcher.setDefaultTimeout(10_000)
   await launcher.getByRole('button', { name: 'Voz', exact: true }).click()
-  await launcher.getByText('Síntese compatível com OpenAI', { exact: true }).click()
+  await launcher.getByText('Síntese em serviço conectado', { exact: true }).click()
   await launcher.getByLabel('Endereço da API', { exact: true }).fill(destination.href)
   await launcher.getByLabel('Modelo', { exact: true }).fill(modelId)
   await launcher.getByRole('textbox', { name: 'Voz', exact: true }).fill(voiceId)

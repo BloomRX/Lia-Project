@@ -1,0 +1,73 @@
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/PlusJakartaSans-Variable.ttf") format("truetype");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+:root {
+  --lia-foundation-font: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+  --lia-border: var(--lia-foundation-outline-variant);
+  --lia-editorial-active: linear-gradient(100deg, color-mix(in srgb, var(--lia-accent) 23%, var(--lia-foundation-input)), var(--lia-bg-surface));
+  --lia-editorial-glow-subtle: color-mix(in srgb, var(--lia-accent) 8%, transparent);
+  --lia-editorial-mask: var(--lia-bg-app);
+  --lia-editorial-glow: color-mix(in srgb, var(--lia-accent) 40%, transparent);
+  --lia-editorial-shadow: color-mix(in srgb, var(--lia-foundation-input) 70%, transparent);
+  --lia-editorial-title-ink: linear-gradient(155deg, var(--lia-text-primary) 10%, var(--lia-accent-soft) 92%);
+  --lia-editorial-depth: 0 8px 24px color-mix(in srgb, var(--lia-foundation-input) 20%, transparent);
+  --lia-editorial-action-sheen: linear-gradient(113deg, color-mix(in srgb, var(--lia-accent-soft) 22%, transparent), transparent 48%, color-mix(in srgb, var(--lia-accent-contrast) 15%, transparent));
+  --lia-editorial-panel: linear-gradient(135deg, color-mix(in srgb, var(--lia-accent) 9%, var(--lia-bg-surface)), var(--lia-bg-app) 85%);
+}
+
+* { scrollbar-color: color-mix(in srgb, var(--lia-foundation-outline) 72%, var(--lia-bg-app)) var(--lia-bg-app); scrollbar-width: thin; }
+button, input, select, textarea, summary { accent-color: var(--lia-accent); }
+input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea {
+  color-scheme: dark;
+  color: var(--lia-text-primary);
+}
+select option { color: var(--lia-text-primary); background: var(--lia-foundation-input); }
+
+.editorial-heading,
+.editorial-heading__copy { display: flex; align-items: center; gap: var(--lia-space-4); min-width: 0; }
+.editorial-heading { min-block-size: 56px; }
+.editorial-heading__copy { flex: 1; }
+.editorial-heading h2 { margin: 0; font-size: var(--lia-text-2xl); line-height: 2rem; letter-spacing: -.025em; }
+.editorial-heading p { margin: var(--lia-space-1) 0 0; color: var(--lia-text-secondary); font-size: var(--lia-text-md); line-height: 1.25rem; }
+.editorial-heading .editorial-heading__icon {
+  inline-size: 48px;
+  block-size: 48px;
+  color: var(--lia-accent);
+  filter: drop-shadow(0 0 8px var(--lia-editorial-glow));
+}
+.editorial-heading__portrait { display: none; }
+
+@media (max-width: 1080px) {
+  .editorial-heading, .editorial-heading__copy { gap: var(--lia-space-3); }
+  .editorial-heading { min-block-size: 68px; }
+  .editorial-heading h2 { font-size: var(--lia-text-xl); line-height: 1.75rem; }
+  .editorial-heading p { font-size: var(--lia-text-xs); line-height: 1rem; }
+  .editorial-heading .editorial-heading__icon { inline-size: 36px; block-size: 36px; }
+  .editorial-heading__portrait {
+    display: block;
+    position: relative;
+    flex: 0 0 auto;
+    inline-size: 68px;
+    block-size: 68px;
+    overflow: hidden;
+    border: 1px solid var(--lia-accent);
+    border-radius: var(--lia-radius-pill);
+    box-shadow: 0 0 16px var(--lia-editorial-glow-subtle);
+  }
+  /* A arte tem o rosto a 44% da largura e a 32% da altura. Inclui queixo e franja. */
+  .editorial-heading__portrait img { position: absolute; inline-size: 350%; max-inline-size: none; inset: -13% auto auto -104%; }
+}
+@media (max-width: 520px) {
+  .editorial-heading:has(> .lia-button) { flex-wrap: wrap; }
+  .editorial-heading:has(> .lia-button) .editorial-heading__copy { flex-basis: 100%; }
+}
+@media (forced-colors: active) {
+  .lia-panel { box-shadow: none; }
+  .editorial-heading__portrait { border-color: CanvasText; }
+  .home-title { color: CanvasText !important; background: none !important; }
+}

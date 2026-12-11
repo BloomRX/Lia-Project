@@ -75,33 +75,84 @@ export function homeConversationStopMessagesVm(language?: string) {
     : { label: 'Encerrar conversa', stopping: 'Encerrando…', success: 'Conversa encerrada.', error: 'Não foi possível encerrar a conversa. Tente novamente.' }
 }
 
-// ---------------------------------------------------------------------------
-// Phase 8.0A-5: the minimal first-run choice. The marker is the canonical
-// product-config `setup.completed` flag (7.9H-B3): absent or false means the
-// initial choice has not happened yet; only an explicit `true` marks it
-// done. The panel is NON-BLOCKING - it never gates any other Home surface.
-// ---------------------------------------------------------------------------
-
-/** The choice panel shows until the canonical marker is explicitly true. */
 export function firstRunPanelVisible(setup: { completed?: boolean } | undefined): boolean {
   return setup?.completed !== true
 }
 
 export type FirstRunChoice = 'complete' | 'textOnly'
+export type AiSource = 'local' | 'internet'
+export type FirstRunProgress =
+  | { step: 1, source?: AiSource, providerId?: string, hasSavedConnection?: true }
+  | { step: 2 | 3 }
 
-/**
- * THE first-run write contract: ONE canonical config update per choice,
- * through the SAME seam every other product preference rides. "Completa"
- * leaves voice on (the automatic preparation flow proceeds on its own);
- * "Somente texto" switches voice off. Both mark the setup as done.
- */
-export function firstRunChoicePayload(choice: FirstRunChoice): {
-  update: { setup: { completed: true }, voice: { enabled: boolean } }
-} {
-  return {
-    update: {
-      setup: { completed: true },
-      voice: { enabled: choice === 'complete' },
-    },
+// Chromium already isolates Launcher state in its profile. Store only the
+// UI checkpoint. Voice and AI settings still belong to the product document.
+const progressKey = 'lia.launcher.first-run'
+
+export function readFirstRunProgress(storage: Pick<Storage, 'getItem'>): FirstRunProgress | undefined {
+  try {
+    const entry = JSON.parse(storage.getItem(progressKey) ?? 'null')
+    if (entry?.step === 2 || entry?.step === 3)
+      return { step: entry.step }
+    if (entry?.step === 1) {
+      const source = entry.source === 'local' || entry.source === 'internet' ? entry.source as AiSource : undefined
+      const providerId = source && typeof entry.providerId === 'string' && /^[\w-]{1,128}$/.test(entry.providerId)
+        ? entry.providerId as string
+        : undefined
+      return { step: 1, source, providerId, ...(entry.hasSavedConnection === true ? { hasSavedConnection: true } : {}) }
+    }
   }
+  catch { /* A broken or unavailable checkpoint can be started again. */ }
+}
+
+export function writeFirstRunProgress(storage: Pick<Storage, 'setItem' | 'removeItem'>, progress?: FirstRunProgress): void {
+  if (progress)
+    storage.setItem(progressKey, JSON.stringify(progress))
+  else
+    storage.removeItem(progressKey)
+}
+
+export function firstRunStep(progress: FirstRunProgress | undefined, hasModel: boolean): 1 | 2 | 3 {
+  const step = progress?.step ?? 1
+  return step === 1 && hasModel ? 2 : step
+}
+
+export function firstRunChoicePayload(choice: FirstRunChoice) {
+  return { update: { voice: { enabled: choice === 'complete' } } }
+}
+
+export function firstRunFromSavedConnections(connections: { definitionId: string, localOnly?: boolean }[]): FirstRunProgress | undefined {
+  if (connections.length === 0)
+    return undefined
+  // With several saved connections, let the user choose a source again.
+  if (connections.length > 1)
+    return { step: 1, hasSavedConnection: true }
+  const connection = connections[0]!
+  return { step: 1, source: connection.localOnly ? 'local' : 'internet', providerId: connection.definitionId }
+}
+
+export function offersLocalAi(catalog: unknown): boolean {
+  return Array.isArray(catalog) && catalog.some(provider => provider?.availability === 'ready' && provider.localOnly === true)
+}
+
+export function firstRunAiCopy(english: boolean) {
+  return english
+    ? {
+        title: 'How will Lia think?',
+        local: 'On this computer',
+        localNote: 'Use local AI without a key. You’ll need a model running on your computer.',
+        recommended: 'Recommended',
+        internet: 'An online service',
+        internetNote: 'Choose a service to help me think. It may require a key or charge for use.',
+        later: 'Set up later',
+      }
+    : {
+        title: 'Como a Lia vai pensar?',
+        local: 'Neste computador',
+        localNote: 'Use IA local sem chave. Você precisa ter um modelo rodando neste computador.',
+        recommended: 'Recomendado',
+        internet: 'Um serviço na internet',
+        internetNote: 'Escolha quem vai me ajudar a pensar. O serviço pode pedir uma chave ou cobrar pelo uso.',
+        later: 'Configurar depois',
+      }
 }

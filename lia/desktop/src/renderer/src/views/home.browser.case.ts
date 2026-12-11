@@ -14,6 +14,16 @@ function button(container: HTMLElement, label: string) {
 }
 
 describe('Home conversation shutdown', () => {
+  it('keeps the start action busy while the Stage is opening', async () => {
+    const conversar = vi.fn()
+    const screen = await render(HomeView, { props: { api: { conversar }, status: status('starting'), setup: { completed: true } } })
+    const action = button(screen.container, 'Abrindo o palco…')
+    expect(action.disabled).toBe(true)
+    expect(action.getAttribute('aria-busy')).toBe('true')
+    action.click()
+    expect(conversar).not.toHaveBeenCalled()
+  })
+
   it('waits for a confirmed stop, prevents duplicate actions and restores start from refreshed status', async () => {
     let resolveStop!: (value: { phase: string }) => void
     const stopStage = vi.fn(() => new Promise<{ phase: string }>((resolve) => {
@@ -80,5 +90,25 @@ describe('Home conversation shutdown', () => {
     expect(button(screen.container, 'Conversar com Lia').disabled).toBe(false)
     button(screen.container, 'Conversar com Lia').click()
     await vi.waitFor(() => expect(conversar).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('Home first-use choices', () => {
+  it.each([
+    ['pt-BR', 'Texto e voz', 'Somente texto', 'A Lia pode preparar a voz local automaticamente.', 'Você pode ativá-la depois.'],
+    ['en-US', 'Text and voice', 'Text only', 'Lia can prepare the local voice automatically.', 'You can turn it on later.'],
+  ])('keeps the choices aligned at compact width and names their consequences in %s', async (language, voiceLabel, textLabel, voiceNote, textNote) => {
+    const screen = await render(HomeView, { props: { api: {}, status: status('stopped'), language, step: 2, firstRunOpen: true } })
+    screen.container.style.inlineSize = '720px'
+    const voice = button(screen.container, voiceLabel)
+    const text = button(screen.container, textLabel)
+    const voiceBounds = voice.getBoundingClientRect()
+    const textBounds = text.getBoundingClientRect()
+
+    expect(voiceBounds.top).toBe(textBounds.top)
+    expect(voiceBounds.height).toBe(textBounds.height)
+    expect(voiceBounds.height).toBeGreaterThanOrEqual(44)
+    expect(document.getElementById(voice.getAttribute('aria-describedby')!)?.textContent).toContain(voiceNote)
+    expect(document.getElementById(text.getAttribute('aria-describedby')!)?.textContent).toContain(textNote)
   })
 })

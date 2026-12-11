@@ -57,6 +57,7 @@ withDefaults(defineProps<{
 
 .lia-button--primary {
   background: var(--lia-accent-action);
+  background-image: var(--lia-editorial-action-sheen, none);
   border: none;
   color: var(--lia-accent-contrast);
   font-weight: var(--lia-font-bold);

@@ -11,8 +11,9 @@
       body { margin: 0; }
       main { display: grid; gap: 1rem; padding: 1.25rem; }
       h1, p { margin: 0; }
-      #messages { display: grid; align-content: start; gap: .75rem; min-height: 9rem; max-height: 45vh; overflow: auto; }
-      .message { background: var(--lia-foundation-surface); border-radius: .65rem; padding: .7rem .85rem; margin-block: 1em; overflow-wrap: anywhere; white-space: pre-wrap; }
+      #messages { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: .75rem; min-height: 9rem; max-height: 45vh; overflow: auto; padding: .25rem; }
+      .message { justify-self: start; inline-size: fit-content; max-inline-size: 92%; box-sizing: border-box; background: var(--lia-foundation-surface); border: 1px solid var(--lia-foundation-outline-variant); border-radius: .65rem; padding: .7rem .85rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .message[data-author="user"] { justify-self: end; background: color-mix(in srgb, var(--lia-foundation-action) 12%, var(--lia-foundation-surface)); }
       .message-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; }
       .message-actions button { padding: .2rem .45rem; font-size: .8rem; }
       .message-context { margin-block-start: .55rem; white-space: normal; font-size: .875rem; }
@@ -65,6 +66,9 @@
       .chat-proposal { border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; overflow-wrap: anywhere; }
       .proposal-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block-start: .45rem; }
       :is(#resume-notes, #pending-projects) { min-inline-size: 0; border: 1px solid var(--lia-foundation-outline); border-radius: .5rem; padding: .55rem .7rem; }
+      .composer-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+      .composer-actions :is(#cancel, #record-cancel):disabled { display: none; }
+      #record-status, #draft-status { color: var(--lia-foundation-muted); }
       #pending-projects-list { display: grid; gap: .3rem; list-style: none; margin: .4rem 0 0; padding: 0; }
       #pending-projects-list button { inline-size: 100%; text-align: start; overflow-wrap: anywhere; }
       #pending-projects-list button[aria-disabled="true"] { opacity: .55; }
@@ -92,6 +96,16 @@
       <form>
         <label for="message" data-translate>Mensagem</label>
         <textarea id="message" rows="3" maxlength="8000" aria-describedby="voice-shortcuts" aria-keyshortcuts="Control+Enter" required></textarea>
+        <div class="composer-actions">
+          <button type="submit" aria-keyshortcuts="Control+Enter" data-translate>Enviar</button>
+          <button id="record" type="button" aria-keyshortcuts="Control+Shift+M" disabled data-translate>Gravar mensagem</button>
+          <button id="cancel" type="button" disabled data-translate>Cancelar</button>
+          <button id="record-cancel" type="button" aria-keyshortcuts="Escape" disabled data-translate>Cancelar gravação</button>
+        </div>
+        <div>
+          <p id="status" role="status"></p>
+          <p id="record-status" role="status"></p>
+        </div>
         <p id="voice-shortcuts" data-translate>Ctrl + Shift + M grava ou para. Esc cancela a gravação ou para o áudio. Ctrl + Enter envia pelo campo Mensagem. Ctrl + V cola uma imagem, e dá para arrastá-la até o campo.</p>
         <div>
           <button id="draft-save" type="button" disabled data-translate>Guardar rascunho</button>
@@ -134,9 +148,7 @@
           <p id="image-status" role="status"></p>
         </div>
         <div>
-          <button type="submit" aria-keyshortcuts="Control+Enter" data-translate>Enviar</button>
           <button id="suggest-clock" type="submit" data-translate>Sugerir plano para data e hora</button>
-          <button id="cancel" type="button" disabled data-translate>Cancelar</button>
         </div>
         <section id="clock-proposal" class="chat-proposal" aria-labelledby="clock-proposal-text" hidden>
           <p id="clock-proposal-text" data-translate>Plano sugerido. Posso consultar a data e a hora deste computador para responder.</p>
@@ -157,10 +169,7 @@
         <label for="microphone" data-translate>Microfone</label>
         <select id="microphone"><option value="" data-translate>Microfone padrão</option></select>
         <p id="microphone-status" role="status"></p>
-        <button id="record" type="button" aria-keyshortcuts="Control+Shift+M" disabled data-translate>Gravar mensagem</button>
-        <button id="record-cancel" type="button" aria-keyshortcuts="Escape" disabled data-translate>Cancelar gravação</button>
         <div><label><input id="record-auto-stop" type="checkbox"> <span data-translate>Parar sozinho quando eu terminar de falar</span></label></div>
-        <p id="record-status" role="status"></p>
       </div>
       <div id="voice" hidden>
         <button id="speak" type="button" data-translate>Ouvir resposta</button>
@@ -170,7 +179,6 @@
       </div>
       <label><input id="voice-autoplay" type="checkbox" disabled> <span data-translate>Ler respostas automaticamente</span></label>
       <p id="voice-autoplay-status" role="status"></p>
-      <p id="status" role="status"></p>
       <p><span data-translate>Expressão simulada</span> · <span id="expression-status"></span></p>
       <details>
         <summary data-translate>Histórico da conversa</summary>

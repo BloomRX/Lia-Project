@@ -1,9 +1,15 @@
 <script setup lang="ts">
+import type { AiSource, FirstRunProgress } from './home-vm'
+
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
+import ConceptIcon from '../components/concept/ConceptIcon.vue'
+import PageHeading from '../components/concept/PageHeading.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
+import AiOverview from './ai/AiOverview.vue'
+import { firstRunAiCopy, offersLocalAi } from './home-vm'
 
 /**
  * AI Settings (PROMPT-39). The renderer is a VIEW: it lists the providers the
@@ -11,16 +17,51 @@ import { pickVoiceEngineLocale } from '../voice-engine-strings'
  * It never validates an endpoint, never stores a key and never decides which
  * provider is available - Main owns all of that.
  */
-const props = defineProps<{ api: any, status?: any, language?: string }>()
+const props = defineProps<{
+  api: any
+  status?: any
+  language?: string
+  statusPending?: boolean
+  voiceState?: { label: string, ready: boolean }
+  aiEntry?: Extract<FirstRunProgress, { step: 1 }>
+  settingUpIntelligence?: boolean
+}>()
+const emit = defineEmits<{
+  refresh: []
+  openVoice: []
+  'choose-ai-source': [source?: AiSource, providerId?: string]
+  'defer-setup': []
+  'continue-to-voice': []
+}>()
 const english = computed(() => pickVoiceEngineLocale(props.language) === 'en-US')
+const aiCopy = computed(() => firstRunAiCopy(english.value))
 const text = computed(() => english.value
   ? {
-      title: 'Artificial intelligence',
-      intro: 'Choose the AI service Lia uses to chat. The connection is saved on this computer and shared with conversation and tools.',
+      title: 'AI & Resources',
+      intro: 'Configure how Lia understands, perceives and speaks with you.',
+      back: 'Back to overview',
+      backToChoices: 'Back to AI options',
+      step: 'Step 1 of 3 · Intelligence',
+      chooseService: 'Choose a service',
+      advancedOptions: 'Advanced options',
+      continueToVoice: 'Continue to voice',
+      noServices: 'No service is available for this option right now.',
+      quoteTop: 'More than a model…\nIt is what lets me be here with you.',
+      quoteSide: 'Always\nnearby ♡',
+      quoteCard: 'The more you set me up, the better company I can be. ♡',
+      activeIntelligence: 'Lia’s intelligence',
+      manualSource: 'Manual connection',
+      chosen: 'Model selected',
+      readyForChat: 'Ready to chat',
+      checkConnection: 'Check the connection',
+      chatCapability: 'Text conversation',
       onePerProvider: 'One connection per service. To change the key or the model, edit it here.',
       loading: 'Loading providers…',
+      retry: 'Reload services',
+      readingConnection: 'Reading connection…',
       providers: 'Available services',
       unavailable: 'Unavailable in this version',
+      unavailableReason: 'Lia’s conversation window does not support this service yet.',
       inUse: 'In use by Lia',
       ready: 'Ready to configure',
       localLabel: 'Local AI',
@@ -70,18 +111,39 @@ const text = computed(() => english.value
       stopping: 'Ending conversation…',
       stopped: 'Conversation ended. You can save your settings now.',
       stopFailed: 'Could not end the conversation. Please try again.',
-      current: 'Current connection',
+      current: 'Service being configured',
+      savedModel: 'Saved model',
+      noSavedModel: 'Address saved. Choose a conversation model.',
       notConfigured: 'No connection saved yet.',
       remove: 'Remove connection',
       removed: 'Connection removed.',
     }
   : {
-      title: 'Inteligência artificial',
-      intro: 'Escolha o serviço de IA que a Lia usa para conversar. A conexão fica guardada neste computador e é compartilhada com a conversa e as ferramentas.',
+      title: 'IA & Recursos',
+      intro: 'Configure como a Lia entende, percebe e fala com você.',
+      back: 'Voltar à visão geral',
+      backToChoices: 'Voltar às opções de IA',
+      step: 'Passo 1 de 3 · Inteligência',
+      chooseService: 'Escolher serviço',
+      advancedOptions: 'Opções avançadas',
+      continueToVoice: 'Continuar para voz',
+      noServices: 'Nenhum serviço está disponível para esta opção no momento.',
+      quoteTop: 'Mais do que um modelo…\nÉ o que me permite estar aqui com você.',
+      quoteSide: 'Sempre\npor perto ♡',
+      quoteCard: 'Quanto mais você me configura, melhor companhia eu consigo ser. ♡',
+      activeIntelligence: 'Inteligência da Lia',
+      manualSource: 'Conexão manual',
+      chosen: 'Modelo selecionado',
+      readyForChat: 'Pronta para conversar',
+      checkConnection: 'Confira a conexão',
+      chatCapability: 'Conversa de texto',
       onePerProvider: 'Uma conexão por serviço. Para trocar a chave ou o modelo, edite aqui.',
       loading: 'Carregando provedores…',
+      retry: 'Recarregar serviços',
+      readingConnection: 'Lendo conexão…',
       providers: 'Serviços disponíveis',
       unavailable: 'Indisponível nesta versão',
+      unavailableReason: 'A janela de conversa da Lia ainda não funciona com este serviço.',
       inUse: 'Em uso pela Lia',
       ready: 'Pronto para configurar',
       localLabel: 'IA local',
@@ -131,7 +193,9 @@ const text = computed(() => english.value
       stopping: 'Encerrando conversa…',
       stopped: 'Conversa encerrada. Você já pode salvar a configuração.',
       stopFailed: 'Não foi possível encerrar a conversa. Tente novamente.',
-      current: 'Conexão atual',
+      current: 'Serviço em configuração',
+      savedModel: 'Modelo salvo',
+      noSavedModel: 'Endereço salvo. Escolha um modelo para conversar.',
       notConfigured: 'Nenhuma conexão salva ainda.',
       remove: 'Remover conexão',
       removed: 'Conexão removida.',
@@ -153,7 +217,19 @@ interface ProviderCard {
 
 const providers = ref<ProviderCard[]>([])
 const activeId = ref('')
+interface SavedIntelligence {
+  definitionId?: string
+  modelId: string
+  providerId?: string
+  connectionSaved?: boolean
+  keyStored?: boolean
+}
+
+const savedIntelligence = ref<SavedIntelligence>()
+const overview = ref<InstanceType<typeof AiOverview>>()
+const connectionDetails = ref<HTMLDetailsElement>()
 const loading = ref(true)
+const loadFailed = ref(false)
 const busy = ref('')
 const failed = ref(false)
 /** A text key or an error code, never the sentence: it follows a language change. */
@@ -161,6 +237,10 @@ const notice = ref<{ key: keyof typeof text.value } | { code: string }>()
 const stageRunning = ref(false)
 const hasKey = ref(false)
 const selected = ref(false)
+const configuring = ref(false)
+const source = ref<AiSource>()
+const sourceTitle = ref<HTMLElement>()
+const providerLegend = ref<HTMLElement>()
 const connectionId = ref('')
 const revision = ref(0)
 const savedBaseUrl = ref('')
@@ -178,7 +258,6 @@ const englishCatalog: Record<string, Partial<ProviderCard>> = {
   'openai-compatible': {
     label: 'OpenAI-compatible',
     description: 'Any service compatible with the OpenAI chat API.',
-    unavailableReason: 'The full path to the Stage has not been implemented and tested in this version.',
   },
 }
 const shownProviders = computed(() => english.value
@@ -188,9 +267,78 @@ const shownProviders = computed(() => english.value
       models: provider.models?.map(model => ({ ...model, label: model.label.replace('(visão)', '(vision)') })),
     }))
   : providers.value)
+const localAiAvailable = computed(() => offersLocalAi(shownProviders.value))
+const listedProviders = computed(() => {
+  const local = shownProviders.value.filter(provider => provider.localOnly)
+  const internet = shownProviders.value.filter(provider => !provider.localOnly)
+  if (source.value === 'local')
+    return local
+  if (source.value === 'internet')
+    return internet
+  return [...local, ...internet]
+})
 const activeProvider = computed(() => shownProviders.value.find(provider => provider.definitionId === activeId.value))
 const manageable = computed(() => activeProvider.value?.availability === 'ready')
 const localOnly = computed(() => activeProvider.value?.localOnly === true)
+const intelligenceDefinition = computed(() => {
+  const saved = savedIntelligence.value
+  return shownProviders.value.find(provider => saved?.definitionId
+    ? provider.definitionId === saved.definitionId
+    : saved?.providerId && provider.stageProviderId === saved.providerId)
+})
+const intelligenceProvider = computed(() => intelligenceDefinition.value
+  ? intelligenceDefinition.value.localOnly ? text.value.localLabel : aiCopy.value.internet
+  : undefined)
+
+const hearing = ref<boolean>()
+async function readHearing() {
+  try {
+    const saved = await props.api.transcriptionConnection?.()
+    if (active && saved)
+      hearing.value = !!(saved.baseUrl && saved.modelId)
+  }
+  catch { /* Sem leitura, o cartão diz que não sabe. */ }
+}
+const showConfiguration = computed(() => configuring.value || loadFailed.value)
+
+async function configureConnection() {
+  configuring.value = true
+  if (intelligenceDefinition.value?.availability === 'ready')
+    await selectProvider(intelligenceDefinition.value)
+  else
+    void nextTick(() => providerLegend.value?.focus())
+}
+
+async function chooseSource(choice: AiSource, previousProviderId?: string) {
+  source.value = choice
+  configuring.value = true
+  emit('choose-ai-source', choice, previousProviderId)
+  const available = listedProviders.value.filter(provider => provider.availability === 'ready')
+  const previous = available.find(provider => provider.definitionId === previousProviderId)
+  const provider = previous ?? (choice === 'local' && available.length === 1 ? available[0] : undefined)
+  if (provider)
+    await selectProvider(provider)
+  else {
+    await nextTick()
+    providerLegend.value?.focus()
+  }
+}
+
+async function backFromConfiguration() {
+  const hadSource = source.value !== undefined
+  configuring.value = false
+  source.value = undefined
+  activeId.value = ''
+  form.apiKey = ''
+  resetFeedback()
+  if (hadSource)
+    emit('choose-ai-source')
+  await nextTick()
+  if (savedIntelligence.value)
+    overview.value?.$el.querySelector('button')?.focus()
+  else
+    sourceTitle.value?.focus()
+}
 function hostOf(value: string) {
   try {
     return new URL(value).hostname
@@ -216,6 +364,7 @@ const modelOptions = computed(() => {
   }
   return rows
 })
+const canDiscover = computed(() => !!savedBaseUrl.value && form.baseUrl.trim() === savedBaseUrl.value && !busy.value)
 const canTest = computed(() => selected.value && !!savedModelId.value && form.modelId.trim() === savedModelId.value
   && form.baseUrl.trim() === savedBaseUrl.value && !busy.value && !loading.value)
 const errors = computed<Record<string, string>>(() => english.value
@@ -228,6 +377,7 @@ const errors = computed<Record<string, string>>(() => english.value
       'http': localOnly.value ? text.value.localHttp : 'The service refused the connection. Check the address, key and model.',
       'network': localOnly.value ? text.value.localOffline : 'Could not reach the AI service. Check your connection and try again.',
       'unconfigured': 'Save the service and select a model first.',
+      'read': 'Could not read the saved connection. Reload the services and try again.',
       'storage': 'Could not save the settings safely. Reopen this page and save the service address and key again.',
       'stage-running': 'End the conversation before changing the service or key.',
       'unconfirmed-host': localOnly.value ? text.value.localConfirm : 'Confirm the new address before saving. Changing the host also requires a new key.',
@@ -244,6 +394,7 @@ const errors = computed<Record<string, string>>(() => english.value
       'http': localOnly.value ? text.value.localHttp : 'O serviço recusou a conexão. Confira o endereço, a chave e o modelo.',
       'network': localOnly.value ? text.value.localOffline : 'Não foi possível alcançar o serviço de IA. Confira a conexão e tente novamente.',
       'unconfigured': 'Salve o serviço e selecione um modelo primeiro.',
+      'read': 'Não foi possível ler a conexão guardada. Recarregue os serviços e tente novamente.',
       'storage': 'Não foi possível guardar a configuração com segurança. Reabra esta página e salve novamente o endereço e a chave do serviço.',
       'stage-running': 'Encerre a conversa antes de alterar o serviço ou a chave.',
       'unconfirmed-host': localOnly.value ? text.value.localConfirm : 'Confirme o novo endereço antes de salvar. Trocar o servidor também exige uma chave nova.',
@@ -268,15 +419,31 @@ function resetFeedback() {
   notice.value = undefined
 }
 
-function applyState(state: any) {
-  if (!state || state.ok === false || typeof state.baseUrl !== 'string')
+function selectedIntelligence(state: any, definitionId: string): SavedIntelligence | undefined {
+  if (state?.selected !== true || typeof state.modelId !== 'string' || !state.modelId)
+    return undefined
+  return {
+    definitionId,
+    modelId: state.modelId,
+    connectionSaved: typeof state.connectionId === 'string' && state.connectionId.length > 0,
+    keyStored: typeof state.hasKey === 'boolean' ? state.hasKey : undefined,
+  }
+}
+
+function applyState(state: any, definitionId = activeId.value) {
+  if (!state || state.ok === false || typeof state.baseUrl !== 'string'
+    || (state.definitionId !== undefined && state.definitionId !== definitionId))
     throw new Error('state')
+  activeId.value = definitionId
   form.baseUrl = state.baseUrl
   form.modelId = state.modelId ?? ''
   form.apiKey = ''
   revision.value = state.revision
   hasKey.value = state.hasKey === true
   selected.value = state.selected === true
+  const saved = selectedIntelligence(state, definitionId)
+  if (saved)
+    savedIntelligence.value = saved
   connectionId.value = typeof state.connectionId === 'string' ? state.connectionId : ''
   savedBaseUrl.value = state.connectionId ? state.baseUrl : ''
   savedModelId.value = state.modelId ?? ''
@@ -288,23 +455,61 @@ function applyState(state: any) {
 async function loadProvider(definitionId: string) {
   resetFeedback()
   try {
-    applyState(await props.api.aiConnectionGet(definitionId))
+    const state = await props.api.aiConnectionGet(definitionId)
+    if (active)
+      applyState(state, definitionId)
   }
   catch {
     if (active)
-      showError('storage')
+      showError('read')
   }
 }
 
 async function selectProvider(provider: ProviderCard) {
+  configuring.value = true
   if (provider.availability !== 'ready' || busy.value || provider.definitionId === activeId.value)
     return
-  activeId.value = provider.definitionId
+  if (source.value)
+    emit('choose-ai-source', source.value, provider.definitionId)
+  busy.value = 'provider'
   form.apiKey = ''
-  await loadProvider(provider.definitionId)
+  try {
+    await loadProvider(provider.definitionId)
+  }
+  finally {
+    if (active) {
+      busy.value = ''
+      await nextTick()
+      const target = connectionDetails.value?.querySelector('summary') ?? providerLegend.value
+      target?.focus()
+    }
+  }
+}
+
+async function readSavedIntelligence(state: any): Promise<SavedIntelligence | undefined> {
+  const saved = typeof state?.definitionId === 'string' ? selectedIntelligence(state, state.definitionId) : undefined
+  if (saved)
+    return saved
+  try {
+    const product = await props.api.productConfig?.()
+    const preferred = product?.snapshot?.provider?.chat?.preferred
+    if (product?.status === 'ok' && typeof preferred?.providerId === 'string'
+      && typeof preferred?.modelId === 'string' && preferred.modelId)
+      return { providerId: preferred.providerId, modelId: preferred.modelId }
+  }
+  catch { /* The catalogue and its controls still work if the summary cannot be read. */ }
+}
+
+async function refreshSavedIntelligence(state?: any) {
+  const saved = await readSavedIntelligence(state ?? await props.api.aiConnectionGet().catch(() => undefined))
+  if (active)
+    savedIntelligence.value = saved
 }
 
 async function load() {
+  loading.value = true
+  loadFailed.value = false
+  resetFeedback()
   try {
     const catalog = await props.api.aiProviders()
     if (!active)
@@ -312,26 +517,31 @@ async function load() {
     if (!Array.isArray(catalog))
       throw new Error('catalog')
     providers.value = catalog
-    const current = await props.api.aiConnectionGet()
-    const preferred = catalog.find((provider: ProviderCard) => provider.definitionId === current?.definitionId && provider.availability === 'ready')
-      ?? catalog.find((provider: ProviderCard) => provider.availability === 'ready')
-    if (!preferred)
-      throw new Error('catalog')
-    activeId.value = preferred.definitionId
-    applyState(current?.definitionId === preferred.definitionId ? current : await props.api.aiConnectionGet(preferred.definitionId))
+    // The default read can include a catalog suggestion. Only a saved model
+    // is used here. Opening this screen never opens a provider or a form.
+    await refreshSavedIntelligence()
   }
   catch {
-    if (active)
-      showError('storage')
+    if (active) {
+      loadFailed.value = true
+      showError('read')
+    }
   }
   finally {
     if (active)
       loading.value = false
   }
+  if (active && !loadFailed.value && !savedIntelligence.value && props.aiEntry?.source)
+    await chooseSource(props.aiEntry.source, props.aiEntry.providerId)
 }
 
 function edited() {
   resetFeedback()
+}
+
+function addressEdited() {
+  confirmHost.value = false
+  edited()
 }
 
 async function save() {
@@ -359,7 +569,12 @@ async function save() {
       return
     }
     applyState(result.state)
+    if (!selected.value && savedIntelligence.value?.definitionId === activeId.value)
+      await refreshSavedIntelligence()
+    if (!active)
+      return
     notice.value = { key: localOnly.value && !result.state.selected ? 'localSaved' : 'saved' }
+    emit('refresh')
   }
   catch {
     if (active)
@@ -387,9 +602,15 @@ async function removeConnection() {
       showError(result?.code)
       return
     }
+    const removedSelected = savedIntelligence.value?.definitionId === activeId.value
     applyState(result.state)
+    if (removedSelected)
+      await refreshSavedIntelligence()
+    if (!active)
+      return
     removed = true
     notice.value = { key: 'removed' }
+    emit('refresh')
   }
   catch {
     if (active)
@@ -407,7 +628,7 @@ async function removeConnection() {
 }
 
 async function discover() {
-  if (!manageable.value || busy.value)
+  if (!manageable.value || !canDiscover.value)
     return
   busy.value = 'models'
   resetFeedback()
@@ -484,7 +705,10 @@ async function stopConversation() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void readHearing()
+})
 onBeforeUnmount(() => {
   active = false
   form.apiKey = ''
@@ -492,20 +716,82 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="ai-resources" :aria-busy="loading || !!busy">
-    <header>
-      <h2>{{ text.title }}</h2>
-      <p>{{ text.intro }}</p>
-    </header>
+  <section class="ai-resources" aria-labelledby="ai-resources-title" :aria-busy="loading || !!busy">
+    <PageHeading icon="ai" :title="text.title" :subtitle="text.intro" title-id="ai-resources-title" show-portrait />
+    <p v-if="savedIntelligence" class="lc-quote lc-quote--top" aria-hidden="true">“{{ text.quoteTop }}”<span>— Lia ♡</span></p>
+    <p class="lc-quote lc-quote--side" aria-hidden="true">{{ text.quoteSide }}</p>
+    <p v-if="savedIntelligence" class="lc-quote lc-quote--card" aria-hidden="true"><ConceptIcon name="spark" />“{{ text.quoteCard }}”</p>
     <p v-if="loading" role="status">
       {{ text.loading }}
     </p>
-    <template v-else>
-      <LiaPanel>
+    <AiOverview
+      v-else-if="!showConfiguration && savedIntelligence"
+      ref="overview"
+      :english="english"
+      :brain="{
+        model: savedIntelligence?.modelId,
+        source: intelligenceProvider || text.manualSource,
+        noKeyRequired: intelligenceDefinition?.localOnly === true || intelligenceDefinition?.requiresApiKey === false,
+        connectionSaved: savedIntelligence?.connectionSaved,
+        keyStored: savedIntelligence?.keyStored,
+        readiness: statusPending ? undefined : status?.ai?.ready,
+      }"
+      :hearing="hearing"
+      :voice="voiceState"
+      :can-configure="shownProviders.length > 0"
+      :busy="!!busy"
+      @configure="configureConnection"
+      @open-voice="emit('openVoice')"
+    />
+    <LiaPanel v-else-if="!showConfiguration" class="lc-panel ai-first-run" aria-labelledby="ai-source-title">
+      <div class="lc-head">
+        <ConceptIcon name="brain" class="lc-head__icon" />
+        <div class="lc-head__text">
+          <p v-if="aiEntry">{{ text.step }}</p>
+          <h3 id="ai-source-title" ref="sourceTitle" tabindex="-1">{{ aiCopy.title }}</h3>
+        </div>
+      </div>
+      <div class="lc-setup-choices">
+        <button v-if="localAiAvailable" type="button" class="lc-card lc-setup-choice lc-setup-choice--recommended" aria-labelledby="ai-local" aria-describedby="ai-local-note ai-recommended" @click="chooseSource('local')">
+          <ConceptIcon name="monitor" />
+          <span class="lc-setup-choice__copy">
+            <strong id="ai-local">{{ aiCopy.local }}</strong>
+            <span id="ai-local-note" class="lc-setup-choice__note">{{ aiCopy.localNote }}</span>
+          </span>
+          <span id="ai-recommended" class="lc-pill">{{ aiCopy.recommended }}</span>
+        </button>
+        <button type="button" class="lc-card lc-setup-choice" aria-labelledby="ai-internet" aria-describedby="ai-internet-note" @click="chooseSource('internet')">
+          <ConceptIcon name="globe" />
+          <span class="lc-setup-choice__copy">
+            <strong id="ai-internet">{{ aiCopy.internet }}</strong>
+            <span id="ai-internet-note" class="lc-setup-choice__note">{{ aiCopy.internetNote }}</span>
+          </span>
+        </button>
+      </div>
+      <button type="button" class="lc-link lc-setup-later" @click="emit('defer-setup')">{{ aiCopy.later }}</button>
+    </LiaPanel>
+    <div v-if="!loading && showConfiguration && !loadFailed" class="lc-setup-actions">
+      <button :disabled="!!busy" type="button" class="lc-button lc-button--small lc-back" @click="backFromConfiguration">
+        <ConceptIcon name="back" />{{ savedIntelligence ? text.back : text.backToChoices }}
+      </button>
+      <button v-if="source || settingUpIntelligence" :disabled="!!busy" type="button" class="lc-link lc-setup-later" @click="emit('defer-setup')">
+        {{ aiCopy.later }}
+      </button>
+      <LiaButton v-if="settingUpIntelligence && savedIntelligence" type="button" variant="primary" :disabled="!!busy" @click="emit('continue-to-voice')">
+        {{ text.continueToVoice }}
+      </LiaButton>
+    </div>
+    <p v-if="!loading && showConfiguration && !loadFailed && aiEntry" class="lc-current">{{ text.step }}</p>
+    <!-- O modelo em uso continua visível enquanto outra conexão é examinada. -->
+    <p v-if="!loading && showConfiguration && !loadFailed && savedIntelligence" class="lc-current">
+      {{ text.inUse }}: <strong class="lia-ai-model">{{ savedIntelligence.modelId }}</strong>
+    </p>
+    <div v-if="!loading && showConfiguration" class="ai-workspace">
+      <LiaPanel v-if="!loadFailed" class="provider-panel">
         <fieldset class="providers" :disabled="!!busy">
-          <legend>{{ text.providers }}</legend>
+          <legend ref="providerLegend" tabindex="-1">{{ source === 'internet' ? text.chooseService : source === 'local' ? text.advancedOptions : text.providers }}</legend>
           <button
-            v-for="provider in shownProviders"
+            v-for="provider in listedProviders"
             :key="provider.definitionId"
             type="button"
             class="provider-card"
@@ -517,135 +803,158 @@ onBeforeUnmount(() => {
             <span class="provider-name">{{ provider.localOnly ? text.localLabel : provider.label }}</span>
             <span class="hint">{{ provider.localOnly ? text.localDescription : provider.description }}</span>
             <span v-if="provider.availability !== 'ready'" class="badge">
-              {{ text.unavailable }}: {{ provider.unavailableReason }}
+              {{ text.unavailable }}<template v-if="provider.unavailableReason"> · {{ text.unavailableReason }}</template>
             </span>
-            <span v-else-if="provider.definitionId === activeId && selected" class="badge badge-ok">{{ text.inUse }}</span>
+            <span v-else-if="provider.definitionId === savedIntelligence?.definitionId" class="badge badge-ok">{{ text.inUse }}</span>
             <span v-else class="badge">{{ text.ready }}</span>
           </button>
         </fieldset>
-        <p class="hint">
+        <p v-if="!listedProviders.some(provider => provider.availability === 'ready')" class="hint">{{ text.noServices }}</p>
+        <p v-else class="hint">
           {{ text.onePerProvider }}
         </p>
       </LiaPanel>
 
-      <LiaPanel v-if="activeProvider && manageable">
-        <p v-if="localOnly" class="hint">
-          {{ text.localPreparation }}
-        </p>
-        <form class="ai-form" @submit.prevent="save">
-          <p class="current">
-            <strong>{{ text.current }}:</strong> {{ localOnly ? text.localLabel : activeProvider.label }}
-            <span class="hint">{{ connectionId ? connectionId : text.notConfigured }}</span>
-          </p>
-
-          <label for="ai-address">{{ text.address }}</label>
-          <input id="ai-address" ref="addressInput" v-model="form.baseUrl" type="url" required autocomplete="url" spellcheck="false" :disabled="!!busy" aria-describedby="ai-address-help" @input="edited">
-          <p id="ai-address-help" class="hint">
-            {{ localOnly ? text.localAddressHelp : text.addressHelp }}
-          </p>
-          <label v-if="hostChanged" class="key-option">
-            <input v-model="confirmHost" type="checkbox" :disabled="!!busy" @change="edited">
-            {{ text.confirmHost }}
-          </label>
-          <p v-if="hostChanged && !localOnly" class="hint warning">
-            {{ text.newKeyForHost }}
-          </p>
-
-          <template v-if="!localOnly">
-            <label for="ai-key">{{ text.key }} <span class="hint">{{ hasKey ? text.keySaved : (activeProvider.requiresApiKey ? text.keyMissing : '') }}</span></label>
-            <input id="ai-key" v-model.trim="form.apiKey" type="password" autocomplete="new-password" spellcheck="false" :disabled="!!busy" @input="edited">
-            <p class="hint">
-              {{ text.keyHelp }}
-            </p>
-          </template>
-
-          <div class="actions">
-            <LiaButton type="submit" variant="primary" :disabled="!!busy || !form.baseUrl || (hostChanged && !confirmHost)">
-              {{ busy === 'save' ? text.saving : text.save }}
-            </LiaButton>
-            <LiaButton type="button" :disabled="!!busy || !savedBaseUrl" @click="discover">
-              {{ busy === 'models' ? text.finding : text.find }}
-            </LiaButton>
-            <LiaButton v-if="connectionId" type="button" :disabled="!!busy || stageRunning" @click="removeConnection">
-              {{ text.remove }}
-            </LiaButton>
-          </div>
-
-          <p v-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">{{ feedback }}</p>
-          <label for="ai-model">{{ text.model }}</label>
-          <label class="key-option">
-            <input v-model="manual" type="checkbox" :disabled="!!busy" @change="edited">
-            {{ text.manualToggle }}
-          </label>
-          <input
-            v-if="manual"
-            id="ai-model"
-            v-model="form.modelId"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            :placeholder="suggestions.find(model => model.recommended)?.id"
-            :disabled="!!busy"
-            aria-describedby="ai-model-help"
-            @input="edited"
-          >
-          <select v-else id="ai-model" v-model="form.modelId" :disabled="!!busy || !modelOptions.length" @change="edited">
-            <option value="" disabled>
-              {{ text.choose }}
-            </option>
-            <option v-if="form.modelId && !modelOptions.some(row => row.id === form.modelId)" :value="form.modelId">
-              {{ form.modelId }} {{ text.selected }}
-            </option>
-            <option v-for="model in modelOptions" :key="model.id" :value="model.id">
-              {{ model.label }}
-            </option>
-          </select>
-          <p id="ai-model-help" class="hint">
-            {{ manual ? text.manualHelp : text.modelHelp }}
-          </p>
-          <p v-if="discovered.length > 1" class="hint">
-            {{ text.discovered }}
-          </p>
-          <p v-else-if="!manual && suggestions.length" class="hint">
-            {{ text.suggestions }}
-          </p>
-
-          <LiaButton type="button" :disabled="!canTest" @click="test">
-            {{ busy === 'test' ? (localOnly ? text.localTesting : text.testing) : text.test }}
-          </LiaButton>
-        </form>
-        <LiaButton v-if="stageRunning" type="button" :disabled="!!busy" @click="stopConversation">
-          {{ busy === 'stop' ? text.stopping : text.stop }}
+      <LiaPanel v-if="loadFailed">
+        <p class="feedback" role="alert">{{ feedback }}</p>
+        <LiaButton @click="load">
+          {{ text.retry }}
         </LiaButton>
-        <p v-if="busy === 'test'" class="hint" role="status">
-          {{ text.testHelp }}
-        </p>
-        <details class="advanced">
-          <summary>{{ text.details }}</summary><p>{{ localOnly ? text.localTestDetails : text.detailHelp }}</p>
+      </LiaPanel>
+      <p v-else-if="busy === 'provider'" role="status">
+        {{ text.readingConnection }}
+      </p>
+      <LiaPanel v-else-if="activeProvider && manageable" class="connection-panel">
+        <details ref="connectionDetails" class="connection-settings" :open="configuring">
+          <summary>{{ language?.startsWith('en') ? 'Connection settings' : 'Configurar conexão' }}</summary>
+          <p v-if="localOnly" class="hint">
+            {{ text.localPreparation }}
+          </p>
+          <form class="ai-form" @submit.prevent="save">
+            <p class="current">
+              <strong>{{ text.current }}:</strong> {{ localOnly ? text.localLabel : activeProvider.label }}
+              <span class="hint">{{ savedModelId ? `${text.savedModel}: ${savedModelId}` : connectionId ? text.noSavedModel : text.notConfigured }}</span>
+            </p>
+
+            <label for="ai-address">{{ text.address }}</label>
+            <input id="ai-address" ref="addressInput" v-model="form.baseUrl" type="url" required autocomplete="url" spellcheck="false" :disabled="!!busy" aria-describedby="ai-address-help" @input="addressEdited">
+            <p id="ai-address-help" class="hint">
+              {{ localOnly ? text.localAddressHelp : text.addressHelp }}
+            </p>
+            <label v-if="hostChanged" class="key-option">
+              <input v-model="confirmHost" type="checkbox" :disabled="!!busy" @change="edited">
+              {{ text.confirmHost }}
+            </label>
+            <p v-if="hostChanged && !localOnly" class="hint warning">
+              {{ text.newKeyForHost }}
+            </p>
+
+            <template v-if="!localOnly">
+              <label for="ai-key">{{ text.key }} <span class="hint">{{ hasKey ? text.keySaved : (activeProvider.requiresApiKey ? text.keyMissing : '') }}</span></label>
+              <input id="ai-key" v-model.trim="form.apiKey" type="password" autocomplete="new-password" spellcheck="false" :disabled="!!busy" @input="edited">
+              <p class="hint">
+                {{ text.keyHelp }}
+              </p>
+            </template>
+
+            <div class="actions">
+              <LiaButton type="submit" variant="primary" :disabled="!!busy || !form.baseUrl || (hostChanged && !confirmHost)">
+                {{ busy === 'save' ? text.saving : text.save }}
+              </LiaButton>
+              <LiaButton type="button" :disabled="!canDiscover" @click="discover">
+                {{ busy === 'models' ? text.finding : text.find }}
+              </LiaButton>
+              <LiaButton v-if="connectionId" type="button" :disabled="!!busy || stageRunning" @click="removeConnection">
+                {{ text.remove }}
+              </LiaButton>
+            </div>
+
+            <p v-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">{{ feedback }}</p>
+            <label for="ai-model">{{ text.model }}</label>
+            <label class="key-option">
+              <input v-model="manual" type="checkbox" :disabled="!!busy" @change="edited">
+              {{ text.manualToggle }}
+            </label>
+            <input
+              v-if="manual"
+              id="ai-model"
+              v-model="form.modelId"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              :placeholder="suggestions.find(model => model.recommended)?.id"
+              :disabled="!!busy"
+              aria-describedby="ai-model-help"
+              @input="edited"
+            >
+            <select v-else id="ai-model" v-model="form.modelId" :disabled="!!busy || !modelOptions.length" @change="edited">
+              <option value="" disabled>
+                {{ text.choose }}
+              </option>
+              <option v-if="form.modelId && !modelOptions.some(row => row.id === form.modelId)" :value="form.modelId">
+                {{ form.modelId }} {{ text.selected }}
+              </option>
+              <option v-for="model in modelOptions" :key="model.id" :value="model.id">
+                {{ model.label }}
+              </option>
+            </select>
+            <p id="ai-model-help" class="hint">
+              {{ manual ? text.manualHelp : text.modelHelp }}
+            </p>
+            <p v-if="discovered.length > 1" class="hint">
+              {{ text.discovered }}
+            </p>
+            <p v-else-if="!manual && suggestions.length" class="hint">
+              {{ text.suggestions }}
+            </p>
+
+            <LiaButton type="button" :disabled="!canTest" @click="test">
+              {{ busy === 'test' ? (localOnly ? text.localTesting : text.testing) : text.test }}
+            </LiaButton>
+          </form>
+          <LiaButton v-if="stageRunning" type="button" :disabled="!!busy" @click="stopConversation">
+            {{ busy === 'stop' ? text.stopping : text.stop }}
+          </LiaButton>
+          <p v-if="busy === 'test'" class="hint" role="status">
+            {{ text.testHelp }}
+          </p>
+          <details class="advanced">
+            <summary>{{ text.details }}</summary><p>{{ localOnly ? text.localTestDetails : text.detailHelp }}</p>
+          </details>
         </details>
       </LiaPanel>
       <p v-else-if="feedback" :role="failed ? 'alert' : 'status'" class="feedback">
         {{ feedback }}
       </p>
-    </template>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.ai-resources { max-width: 800px; color: var(--lia-text-primary); }
-.ai-resources header { margin-bottom: var(--lia-space-6); }
-.ai-resources header p, .hint, .advanced { color: var(--lia-text-secondary); }
-.providers { display: grid; gap: var(--lia-space-3); margin: 0; padding: 0; border: 0; }
+.ai-resources { max-width: 840px; color: var(--lc-text, var(--lia-text-primary)); }
+.hint, .advanced { color: var(--lia-text-secondary); }
+.ai-first-run { display: grid; gap: var(--lia-space-3); max-inline-size: 38rem; }
+.ai-workspace { container-type: inline-size; display: grid; gap: var(--lia-space-4); align-items: start; }
+.provider-panel, .connection-panel { min-width: 0; }
+@container (min-width: 760px) {
+  .ai-workspace { grid-template-columns: minmax(230px, 1fr) minmax(0, 2fr); }
+}
+.providers { display: grid; gap: var(--lia-space-2); margin: 0 0 var(--lia-space-2); padding: 0; border: 0; }
 .providers legend { font-weight: 600; margin-bottom: var(--lia-space-3); padding: 0; }
-.provider-card { display: grid; gap: var(--lia-space-1); text-align: start; color: var(--lia-text-primary); background: var(--lia-bg-surface-raised); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; cursor: pointer; }
-.provider-card.active { border-color: var(--lia-border-accent); }
+@container (430px <= width < 760px) {
+  .providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .provider-card.unavailable { grid-column: 1 / -1; }
+}
+.provider-card { display: grid; gap: var(--lia-space-1); text-align: start; color: var(--lia-text-primary); background: var(--lia-foundation-input); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; cursor: pointer; }
+.provider-card.active { border-color: var(--lia-border-accent); background: var(--lia-editorial-active); }
+.provider-card:is(:hover, :focus-visible):not(:disabled) { border-color: var(--lia-accent-soft); }
 .provider-card.unavailable { cursor: not-allowed; opacity: 0.7; }
 .provider-name { font-weight: 600; }
 .badge { font-size: var(--lia-text-sm); color: var(--lia-text-secondary); }
-.badge-ok { color: var(--lia-accent); }
+.badge-ok { color: var(--lia-accent-soft); font-weight: var(--lia-font-medium); }
 .ai-form { display: grid; gap: var(--lia-space-3); }
 .ai-form input, .ai-form select { width: 100%; box-sizing: border-box; color: var(--lia-text-primary); background: var(--lia-bg-surface-raised); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; }
-.ai-form input:focus-visible, .ai-form select:focus-visible, summary:focus-visible { outline: none; box-shadow: var(--lia-focus-ring); }
+.ai-form input:focus-visible, .ai-form select:focus-visible, summary:focus-visible { box-shadow: var(--lia-focus-ring); }
 .hint { margin: 0; font-size: var(--lia-text-sm); }
 .warning { color: var(--lia-accent); }
 .key-option { display: flex; align-items: center; gap: var(--lia-space-2); }
@@ -653,6 +962,7 @@ onBeforeUnmount(() => {
 .actions { display: flex; flex-wrap: wrap; gap: var(--lia-space-3); margin-block: var(--lia-space-3); }
 .feedback { padding-block: var(--lia-space-3); }
 .advanced { margin-top: var(--lia-space-6); }
-.current { margin: 0; }
+.current { display: grid; gap: var(--lia-space-1); margin: 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
+.connection-settings > summary { padding-block: var(--lia-space-1) var(--lia-space-3); font-weight: var(--lia-font-medium); }
 </style>
