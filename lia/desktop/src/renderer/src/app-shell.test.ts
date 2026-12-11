@@ -59,7 +59,7 @@ describe('app shell structure (8.0A-2)', () => {
     expect(source.slice(footerAt)).toContain('@click="page = \'config\'"')
     expect(source.slice(footerAt)).toContain(':aria-label="text.settings"')
     // And settings never sits inside the context bar.
-    const contextBar = source.slice(source.indexOf('class="contextbar"'), source.indexOf('class="stage"'))
+    const contextBar = source.slice(source.indexOf('class="lc-status"'), source.indexOf('</header>'))
     expect(contextBar).not.toContain('Configuração')
     expect(contextBar).not.toContain('⚙')
   })
@@ -80,8 +80,18 @@ describe('app shell structure (8.0A-2)', () => {
     expect(source).toContain('voiceStatusChipVm(readiness.value, language.value)')
     // Rendered through the LiaStatusChip primitive with the shared mapping.
     expect(source).toContain('<LiaStatusChip :variant="voiceVariant">')
-    expect(source).toContain('{{ text.voicePrefix }}: {{ voiceChip.label }}')
-    expect(source).toContain('<div v-if="page === \'ai\' || page === \'config\'" class="contextbar">')
+    expect(source).toContain('{{ text.voice }}: {{ voiceChip.label }}')
+  })
+
+  it('shows AI, voice and Stage in that order on every page', () => {
+    const source = APP_VUE()
+    const titlebar = source.slice(source.indexOf('class="lc-status"'), source.indexOf('</header>'))
+    expect(titlebar.match(/:variant="([\w.]+)"/g)).toEqual([
+      ':variant="aiChip.variant"', ':variant="voiceVariant"', ':variant="stageChip.variant"',
+    ])
+    expect(titlebar).not.toMatch(/v-(if|else|show)|\bpage\b/)
+    expect(source).toContain('status.value?.ai?.ready')
+    expect(source).toContain('status.value?.stage?.state?.phase')
   })
 
   it('f: the shell consumes the 8.0A-1 tokens and primitives (no hand-rolled palette)', () => {
@@ -124,7 +134,8 @@ describe('app shell structure (8.0A-2)', () => {
     expect(source).toContain(':status="status"')
     expect(source).toContain(':api="api"')
     expect(source).toContain('@refresh="refresh"')
-    expect(source).toContain('v-bind="page === \'home\' ? { language, readiness, setup, statusFailed, statusPending } : page === \'ai\' ? { statusPending } : {}"')
+    expect(source).toContain(':language="language === undefined ? undefined : locale"')
+    expect(source).toContain('v-bind="page === \'home\' ? { readiness, setup, statusFailed, statusPending } : page === \'ai\' ? { statusPending } : {}"')
     expect(source).toContain('@open-diagnostics="openContent(\'diagnostics\')"')
     expect(source).toContain('@open-voice="openContent(\'voice\')"')
     expect(source).toContain('content.value?.focus()')
@@ -143,7 +154,7 @@ describe('app shell structure (8.0A-2)', () => {
     const source = APP_VUE()
     // CSS-only tolerance (not a mobile nav system): labels hide, buttons
     // keep their aria-labels, and overflow stays bounded.
-    expect(source).toContain('@media (max-width: 640px)')
+    expect(source).toContain('@media (max-width: 760px)')
     expect(source).toContain(':aria-label="text.settings"')
     expect(source).toMatch(/aria-label="item\.label"|:aria-label="item\.label"/)
     expect(source).toContain('min-width: 0')

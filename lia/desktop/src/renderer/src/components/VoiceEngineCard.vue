@@ -245,11 +245,11 @@ h3 { margin: 0 0 var(--lia-space-3); }
   border: 1px solid var(--lia-text-secondary);
   border-radius: var(--lia-radius-pill);
   display: inline-flex;
-  inline-size: 1.65rem;
-  block-size: .95rem;
-  padding: 2px;
+  inline-size: 28px;
+  block-size: 16px;
+  padding-inline: var(--lia-space-1);
 }
-.switch-mark::before { background: var(--lia-text-secondary); border-radius: 50%; content: ''; inline-size: .62rem; block-size: .62rem; }
+.switch-mark::before { background: var(--lia-text-secondary); border-radius: var(--lia-radius-pill); content: ''; inline-size: 8px; block-size: 8px; }
 .toggle[aria-checked="true"] .switch-mark { border-color: var(--lia-accent); justify-content: end; }
 .toggle[aria-checked="true"] .switch-mark::before { background: var(--lia-accent); }
 

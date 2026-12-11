@@ -49,12 +49,13 @@ Segunda passada: **7,5/10**. Depois dela, ainda sem nova nota: títulos das ferr
 
 ## Divergências restantes
 
-- Menu sem **Conversar**, **Aparência** e **Extensões**; rodapé é **Configuração**, não "Projeto AIRI".
-- Ícone canônico do app no lugar do "L" rosa; ícone genérico no modelo; recorte da arte um pouco diferente.
-- Ferramentas sem interruptores; sem afirmar Visão, Áudio ou Vídeo do modelo.
-- Segoe UI em vez da fonte do concept; cores `--d02-*` locais, fora da Foundation V1.2.0-FROZEN.
-- Sobra espaço no cartão de Voz e nos cartões de Ferramentas em WIDE.
-- A lista do Cérebro mistura capacidade e estado da conexão.
-- Citações manuscritas ocultas no COMPACT; descrições das ferramentas também.
-- O shell da D02 é diferente do das outras telas.
-- A tela de configuração (primeiro uso) quase não foi redesenhada. Ela já exibia nomes de fornecedor, endereço pré-preenchido e uma frase técnica sobre o Stage, em tensão com o `AGENTS.md` §17. Mudar isso é decisão de produto e não foi feito aqui.
+- O menu oferece **Início**, **IA & Recursos**, **Voz**, **Diagnósticos** e **Configuração**. As ferramentas futuras aparecem apenas como indisponíveis na visão geral.
+- A prévia usa o ícone do aplicativo, um selo genérico para o modelo e um medalhão com recorte do retrato no COMPACT. As frases manuscritas e as descrições das ferramentas ficam ocultas nessa largura.
+- A configuração de primeiro uso ainda exibe nomes de fornecedor, endereço pré-preenchido e uma frase técnica sobre o Stage. A revisão desse conteúdo depende de decisão de produto.
+
+## Rodada 2
+
+- Candidata na worktree `m7/d02-desktop`, a partir de `3b91727e`. A última linha da D02 passa a acompanhar a altura do conteúdo. Voz reúne selo, estado e ação, e as ferramentas têm respiro uniforme.
+- As cinco telas compartilham cabeçalho, recuos e chips de IA, Voz e Stage. No COMPACT, D02 e Voz usam o mesmo medalhão de 68 px no cabeçalho.
+- O Cérebro agrupa a conversa de texto como capacidade e apresenta os fatos da conexão do modelo selecionado em uma lista própria. O Launcher usa a escala da Foundation V1.2.0-FROZEN e o mint para prontidão.
+- Aceite visual pendente. A conferência das capturas WIDE e COMPACT no Electron Windows, incluindo 125%, fica com o coordenador.

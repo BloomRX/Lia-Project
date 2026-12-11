@@ -63,27 +63,26 @@ const rows = computed(() => [
 </template>
 
 <style scoped>
-.home-aside { display: grid; gap: 12px; align-content: start; min-width: 0; }
-.aside-card { padding: 14px 16px; min-width: 0; }
-.aside-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-block-end: 6px; }
-.home-aside h2 { margin: 0; font-size: 15px; }
+.home-aside { display: grid; gap: var(--lia-space-3); align-content: start; min-width: 0; }
+.aside-card { padding: var(--lia-space-4); min-width: 0; }
+.aside-head { display: flex; align-items: center; justify-content: space-between; gap: var(--lia-space-2); margin-block-end: var(--lia-space-1); }
+.home-aside h2 { margin: 0; font-size: var(--lia-text-lg); }
 .aside-rows { margin: 0; }
-.aside-rows div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 8px; font-size: 13px; }
+.aside-rows div { display: flex; align-items: center; justify-content: space-between; gap: var(--lia-space-2); padding-block: var(--lia-space-2); font-size: var(--lia-text-sm); }
 .aside-rows div + div { border-block-start: 1px solid var(--lc-edge); }
-.aside-rows dt { display: flex; align-items: center; gap: 10px; }
+.aside-rows dt { display: flex; align-items: center; gap: var(--lia-space-2); }
 .aside-rows dt .concept-icon { inline-size: 17px; block-size: 17px; color: var(--lc-pink); }
 .aside-rows dd { margin: 0; text-align: end; color: var(--lc-muted); }
 .aside-rows .on dd { color: var(--lc-ok); }
-.aside-card--action { display: flex; align-items: center; gap: 14px; }
-.aside-card--action > div { display: grid; gap: 6px; justify-items: start; min-width: 0; }
-.aside-card--action p { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--lc-muted); }
+.aside-card--action { display: flex; align-items: center; gap: var(--lia-space-3); }
+.aside-card--action > div { display: grid; gap: var(--lia-space-1); justify-items: start; min-width: 0; }
+.aside-card--action p { margin: 0; font-size: var(--lia-text-xs); line-height: 1.4; color: var(--lc-muted); }
 @media (max-width: 1099px) {
-  .aside-card { padding: 10px 12px; }
+  .aside-card { padding: var(--lia-space-3); }
   .aside-head { flex-wrap: wrap; margin: 0; }
-  .aside-rows div { padding-block: 4px; font-size: 12px; }
-  .aside-card--action { gap: 10px; }
+  .aside-rows div { padding-block: var(--lia-space-1); }
+  .aside-card--action { gap: var(--lia-space-2); }
   .aside-card--action .lc-orb { display: none; }
-  .aside-card--action p { font-size: 11.5px; }
   .aside-card--action { align-items: flex-start; }
 }
 </style>

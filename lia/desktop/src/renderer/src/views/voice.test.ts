@@ -235,7 +235,8 @@ describe('8.0A-4 Voice page: design-system migration', () => {
     const view = VOICE_VIEW()
 
     // Header, in product words.
-    expect(view).toContain('<h2>{{ copy.title }}</h2>')
+    expect(view).toContain('<PageHeading class="voice-header" icon="voice" :title="copy.title" :subtitle="copy.intro" title-id="voice-title" show-portrait />')
+    expect(readSource('../components/concept/PageHeading.vue')).toContain('<h2 :id="titleId">{{ title }}</h2>')
     expect(view).toContain("title: 'Voz da Lia'")
     // The engine card appears ALWAYS, exactly once, before the kind choice.
     expect(view).toContain('<VoiceEngineCard v-if="props.api" :api="props.api" @changed="emit(\'refresh\')" />')

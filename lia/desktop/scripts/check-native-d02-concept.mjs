@@ -60,7 +60,7 @@ try {
   async function measure(label) {
     report.checks[label] = await page.evaluate(() => {
       const stageElement = document.querySelector('.stage')
-      const clipped = [...document.querySelectorAll('.ov-panel, .ov-card, .lc-chip, .nav-item')]
+      const clipped = [...document.querySelectorAll('.ov-panel, .ov .lc-card, .lc-status .lia-status-chip, .nav-item')]
         .filter(element => element.scrollWidth > element.clientWidth + 1).map(element => element.className)
       return { horizontalOverflow: stageElement.scrollWidth - stageElement.clientWidth, verticalScroll: stageElement.scrollHeight - stageElement.clientHeight, clipped }
     })

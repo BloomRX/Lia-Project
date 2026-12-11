@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 
 import AccountPanel from '../components/AccountPanel.vue'
+import PageHeading from '../components/concept/PageHeading.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
@@ -258,13 +259,7 @@ async function save() {
 
 <template>
   <section class="config" aria-labelledby="configuration-title">
-    <header class="editorial-heading settings-heading">
-      <LiaGlyph name="settings" />
-      <div>
-        <h2 id="configuration-title">{{ text.title }}</h2>
-        <p>{{ text.intro }}</p>
-      </div>
-    </header>
+    <PageHeading icon="settings" :title="text.title" :subtitle="text.intro" title-id="configuration-title" />
     <p v-if="loading" role="status">
       {{ text.loading }}
     </p>
@@ -404,9 +399,7 @@ async function save() {
 </template>
 
 <style scoped>
-.config { container-type: inline-size; display: flex; flex-direction: column; gap: var(--lia-space-4); max-width: 960px; }
-.settings-heading { margin-block-end: var(--lia-space-2); }
-.settings-heading p { color: var(--lia-text-secondary); }
+.config { container-type: inline-size; display: flex; flex-direction: column; gap: var(--lia-space-3); max-width: 960px; }
 h3 { margin: 0 0 var(--lia-space-3); font-size: var(--lia-text-lg); }
 .cards {
   display: grid;
@@ -431,7 +424,7 @@ h3 { margin: 0 0 var(--lia-space-3); font-size: var(--lia-text-lg); }
 }
 .settings-link svg { color: var(--lia-accent-soft); }
 .settings-link strong, .settings-link small { display: block; line-height: 1.42; }
-.settings-link small { margin-block-start: 4px; color: var(--lia-text-secondary); }
+.settings-link small { margin-block-start: var(--lia-space-1); color: var(--lia-text-secondary); }
 .compatibility {
   border: 1px solid var(--lia-border-subtle); padding: var(--lia-space-3) var(--lia-space-4);
   border-radius: var(--lia-radius-lg); background: var(--lia-bg-surface);

@@ -9,7 +9,7 @@ import ConceptIcon from '../../components/concept/ConceptIcon.vue'
 
 const props = defineProps<{
   english: boolean
-  brain: { model?: string, source?: string, local: boolean, connectionSaved: boolean, keyStored: boolean, readiness: boolean | undefined }
+  brain: { model?: string, source?: string, noKeyRequired: boolean, connectionSaved?: boolean, keyStored?: boolean, readiness?: boolean }
   hearing: boolean | undefined
   voice?: { label: string, ready: boolean }
   canConfigure: boolean
@@ -19,31 +19,38 @@ defineEmits<{ configure: [], openVoice: [] }>()
 
 const t = computed(() => props.english
   ? {
-      brain: 'Lia’s brain', brainHint: 'The main model that thinks and talks with you.', configure: 'Configure', none: 'No model yet', noneHint: 'Connect an AI service so Lia can talk.',
-      selected: 'Selected', text: 'Text conversation', canDo: 'Can do', connection: 'Connection', clock: 'Local time, with confirmation', saved: 'Connection saved', key: 'Key protected on this computer', noKey: 'No key needed', ready: 'Ready to chat', notReady: 'Check the connection', unknown: 'Not checked yet',
+      brain: 'Lia’s brain', brainHint: 'The model Lia uses for conversations.', configure: 'Configure', none: 'No model yet', noneHint: 'Connect an AI service so Lia can talk.',
+      selected: 'Selected', text: 'Text conversation', capabilities: 'What the model does', connection: 'Connection',
+      saved: 'Connection saved', unsaved: 'Connection not saved', unknownConnection: 'No connection reading',
+      key: 'Key protected on this computer', keyMissing: 'No key saved', keyUnknown: 'No key reading', noKey: 'No key needed',
+      ready: 'Ready to chat', notReady: 'Check the connection', unknown: 'No readiness reading',
       perception: 'Perception', perceptionHint: 'How Lia perceives your surroundings.', see: 'See', seeTag: 'In the chat', seeText: 'Attach an image in the conversation. It depends on the chosen model.',
       hear: 'Hear', hearOn: 'Configured', hearOff: 'Not configured', hearUnknown: 'No reading', hearText: 'Turns what you say into text.', openVoice: 'Set up hearing',
-      voice: 'Voice', voiceHint: 'How Lia speaks to you.', speak: 'Speak', voiceReady: 'Ready', setupVoice: 'Set up voice',
+      voice: 'Voice', voiceHint: 'How Lia speaks to you.', speak: 'Speak', setupVoice: 'Set up voice',
       toolsTitle: 'Tools', toolsHint: 'None of these work yet.', unavailable: 'Not available yet',
-      files: 'Files', filesText: 'Read and organise files.', computer: 'Computer', computerText: 'Use mouse and keyboard.', browser: 'Browser', browserText: 'Open and search pages.', games: 'Games', gamesText: 'Use game controls.',
+      files: 'Files', filesText: 'Read and organize files.', computer: 'Computer', computerText: 'Use mouse and keyboard.', browser: 'Browser', browserText: 'Open and search pages.', games: 'Games', gamesText: 'Use game controls.',
     }
   : {
-      brain: 'Cérebro da Lia', brainHint: 'Modelo principal que pensa e conversa com você.', configure: 'Configurar', none: 'Nenhum modelo ainda', noneHint: 'Conecte um serviço de IA para a Lia conversar.',
-      selected: 'Selecionado', text: 'Conversa de texto', canDo: 'Sabe fazer', connection: 'Conexão', clock: 'Hora local, com confirmação', saved: 'Conexão salva', key: 'Chave protegida neste computador', noKey: 'Não precisa de chave', ready: 'Pronta para conversar', notReady: 'Confira a conexão', unknown: 'Ainda não conferida',
+      brain: 'Cérebro da Lia', brainHint: 'Modelo usado nas conversas com a Lia.', configure: 'Configurar', none: 'Nenhum modelo ainda', noneHint: 'Conecte um serviço de IA para a Lia conversar.',
+      selected: 'Selecionado', text: 'Conversa de texto', capabilities: 'O que o modelo faz', connection: 'Conexão',
+      saved: 'Conexão salva', unsaved: 'Conexão não salva', unknownConnection: 'Conexão sem leitura',
+      key: 'Chave protegida neste computador', keyMissing: 'Nenhuma chave salva', keyUnknown: 'Chave sem leitura', noKey: 'Não precisa de chave',
+      ready: 'Pronta para conversar', notReady: 'Confira a conexão', unknown: 'Prontidão sem leitura',
       perception: 'Percepção', perceptionHint: 'Como a Lia percebe o seu ambiente.', see: 'Ver', seeTag: 'Na conversa', seeText: 'Anexe uma imagem na conversa. Depende do modelo escolhido.',
       hear: 'Ouvir', hearOn: 'Configurado', hearOff: 'Não configurado', hearUnknown: 'Sem leitura', hearText: 'Transforma o que você fala em texto.', openVoice: 'Configurar escuta',
-      voice: 'Voz', voiceHint: 'Como a Lia fala com você.', speak: 'Falar', voiceReady: 'Pronto', setupVoice: 'Configurar voz',
+      voice: 'Voz', voiceHint: 'Como a Lia fala com você.', speak: 'Falar', setupVoice: 'Configurar voz',
       toolsTitle: 'Ferramentas', toolsHint: 'Nenhuma funciona ainda.', unavailable: 'Ainda não disponível',
       files: 'Arquivos', filesText: 'Ler e organizar arquivos.', computer: 'Computador', computerText: 'Usar mouse e teclado.', browser: 'Navegador', browserText: 'Abrir e pesquisar páginas.', games: 'Jogos', gamesText: 'Usar controles de jogo.',
     })
 
-const facts = computed(() => !props.brain.model
-  ? []
-  : [
-      { label: t.value.saved, on: props.brain.connectionSaved },
-      { label: props.brain.local ? t.value.noKey : t.value.key, on: props.brain.local || props.brain.keyStored },
-      { label: props.brain.readiness === false ? t.value.notReady : props.brain.readiness ? t.value.ready : t.value.unknown, on: props.brain.readiness === true },
-    ])
+const facts = computed(() => {
+  const { connectionSaved, keyStored, noKeyRequired, readiness } = props.brain
+  return [
+    { id: 'saved', state: connectionSaved, label: connectionSaved === undefined ? t.value.unknownConnection : connectionSaved ? t.value.saved : t.value.unsaved },
+    { id: 'key', state: noKeyRequired || keyStored, label: noKeyRequired ? t.value.noKey : keyStored === undefined ? t.value.keyUnknown : keyStored ? t.value.key : t.value.keyMissing },
+    { id: 'ready', state: readiness, label: readiness === undefined ? t.value.unknown : readiness ? t.value.ready : t.value.notReady },
+  ]
+})
 const tools = computed(() => [
   { icon: 'file', name: t.value.files, text: t.value.filesText },
   { icon: 'monitor', name: t.value.computer, text: t.value.computerText },
@@ -70,20 +77,24 @@ const tools = computed(() => [
         <div class="brain-main">
           <p class="brain-line">
             <strong class="brain-model" :class="{ 'lia-ai-model': brain.model }">{{ brain.model || t.none }}</strong>
-            <span v-if="brain.model" class="lc-pill lc-pill--ok"><ConceptIcon name="check" />{{ t.selected }}</span>
+            <span v-if="brain.model" class="lc-pill">{{ t.selected }}</span>
           </p>
           <p class="brain-source">{{ brain.model ? brain.source : t.noneHint }}</p>
-          <ul v-if="brain.model" class="ov-chips" :aria-label="t.canDo">
-            <li><ConceptIcon name="chat" />{{ t.text }}</li>
-            <li v-if="!brain.local"><ConceptIcon name="wrench" />{{ t.clock }}</li>
+          <div v-if="brain.model" class="brain-capabilities" role="group" aria-labelledby="ov-capabilities-title">
+            <p id="ov-capabilities-title" class="brain-group-title">{{ t.capabilities }}</p>
+            <ul>
+              <li><ConceptIcon name="chat" />{{ t.text }}</li>
+            </ul>
+          </div>
+        </div>
+        <div v-if="brain.model" class="brain-facts" role="group" aria-labelledby="ov-connection-title">
+          <p id="ov-connection-title" class="brain-group-title">{{ t.connection }}</p>
+          <ul>
+            <li v-for="fact in facts" :key="fact.id" :class="{ 'brain-fact--ready': fact.state === true, 'brain-fact--attention': fact.state === false }">
+              <ConceptIcon :name="fact.state === true ? 'check' : 'dash'" />{{ fact.label }}
+            </li>
           </ul>
         </div>
-        <ul v-if="facts.length" class="brain-facts" :aria-label="t.connection">
-          <li class="brain-facts__title" aria-hidden="true">{{ t.connection }}</li>
-          <li v-for="fact in facts" :key="fact.label" :class="{ off: !fact.on }">
-            <ConceptIcon :name="fact.on ? 'check' : 'dash'" />{{ fact.label }}
-          </li>
-        </ul>
       </div>
     </section>
 
@@ -131,15 +142,14 @@ const tools = computed(() => [
           <p>{{ t.voiceHint }}</p>
         </header>
         <div class="lc-card speak-card">
-          <span class="lc-orb lc-orb--small" aria-hidden="true"><ConceptIcon name="wave" /></span>
-          <div class="speak-text">
-            <p class="sense-line">
+          <div class="speak-summary">
+            <span class="lc-orb lc-orb--small" aria-hidden="true"><ConceptIcon name="wave" /></span>
+            <div class="speak-text">
               <strong>{{ t.speak }}</strong>
-              <span v-if="voice?.ready" class="lc-pill lc-pill--ok">{{ t.voiceReady }}</span>
-            </p>
-            <p v-if="voice">{{ voice.label }}</p>
-            <button type="button" class="lc-button lc-button--small" @click="$emit('openVoice')">{{ t.setupVoice }}<ConceptIcon name="chevron" /></button>
+              <p v-if="voice" class="lc-pill" :class="{ 'lc-pill--ok': voice.ready }">{{ voice.label }}</p>
+            </div>
           </div>
+          <button type="button" class="lc-button lc-button--small" @click="$emit('openVoice')">{{ t.setupVoice }}<ConceptIcon name="chevron" /></button>
           <svg class="speak-art" viewBox="0 0 140 90" preserveAspectRatio="none" focusable="false" aria-hidden="true">
             <path v-for="line in 9" :key="line" :d="`M0 ${72 - line * 2} C 40 ${70 - line * 7}, 80 ${20 + line * 8}, 140 ${8 + line * 4}`" />
           </svg>
@@ -168,84 +178,126 @@ const tools = computed(() => [
 </template>
 
 <style scoped>
-.ov { display: grid; gap: 12px; container-type: inline-size; }
+.ov { display: grid; gap: var(--lia-space-3); container-type: inline-size; }
 .ov p, .ov h3, .ov ul { margin: 0; }
 .ov ul { padding: 0; list-style: none; }
 
-.brain-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 18px; margin-block-start: 12px; padding: 14px 16px; }
+.brain-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  gap: var(--lia-space-4);
+  margin-block-start: var(--lia-space-3);
+  padding: var(--lia-space-3) var(--lia-space-4);
+}
 .brain-card--empty { grid-template-columns: auto minmax(0, 1fr); }
-.brain-main { display: grid; gap: 7px; min-width: 0; }
-.brain-line, .sense-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-.brain-model { font-size: clamp(18px, 2.8cqi, 22px); font-weight: 700; overflow-wrap: anywhere; letter-spacing: -.02em; }
-.brain-source { color: var(--lc-muted); font-size: 13px; }
-.ov .ov-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.ov-chips li { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; border-radius: 8px; background: var(--lc-tint); }
-.ov-chips .concept-icon { inline-size: 15px; block-size: 15px; color: var(--lc-pink); }
-.ov .brain-facts { display: grid; gap: 5px; padding-inline-start: 18px; border-inline-start: 1px solid var(--lc-edge); font-size: 12.5px; max-inline-size: 200px; }
-.brain-facts li { display: flex; align-items: center; gap: 8px; line-height: 1.25; }
-.brain-facts__title { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--lc-muted); }
-.brain-facts .concept-icon { inline-size: 15px; block-size: 15px; color: var(--lc-ok); }
-.brain-facts .off, .brain-facts .off .concept-icon { color: var(--lc-muted); }
+.brain-main { display: grid; gap: var(--lia-space-1); min-width: 0; }
+.brain-line, .sense-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lia-space-1) var(--lia-space-2); }
+.brain-model { font-size: var(--lia-text-xl); font-weight: var(--lia-font-bold); overflow-wrap: anywhere; letter-spacing: -.02em; }
+.brain-source { color: var(--lc-muted); font-size: var(--lia-text-sm); overflow-wrap: anywhere; }
+.brain-capabilities, .brain-facts { display: grid; gap: var(--lia-space-1); }
+.brain-group-title { font-size: var(--lia-text-2xs); font-weight: var(--lia-font-medium); letter-spacing: .03em; color: var(--lc-muted); }
+.brain-capabilities ul { display: flex; flex-wrap: wrap; gap: var(--lia-space-2); }
+.brain-capabilities li {
+  display: flex;
+  align-items: center;
+  gap: var(--lia-space-1);
+  padding: var(--lia-space-1) var(--lia-space-2);
+  font-size: var(--lia-text-xs);
+  border-radius: var(--lia-radius-pill);
+  color: var(--lc-text);
+  background: var(--lia-bg-surface-raised);
+}
+.brain-capabilities .concept-icon, .brain-facts .concept-icon { inline-size: 16px; block-size: 16px; }
+.brain-facts {
+  padding-inline-start: var(--lia-space-4);
+  border-inline-start: 1px solid var(--lc-edge);
+  font-size: var(--lia-text-xs);
+  max-inline-size: 208px;
+}
+.brain-facts ul { display: grid; gap: var(--lia-space-1); }
+.brain-facts li { display: flex; align-items: center; gap: var(--lia-space-2); line-height: 1.25; color: var(--lc-muted); }
+.brain-facts .brain-fact--ready { color: var(--lc-text); }
+.brain-fact--ready .concept-icon { color: var(--lc-ok); }
+.brain-facts .brain-fact--attention { color: var(--lia-status-warning); }
 
-.ov-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.sense { display: grid; grid-template-columns: auto minmax(0, 1fr) clamp(56px, 22%, 96px); align-items: center; gap: 12px; padding: 14px; min-height: 112px; }
+.ov-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--lia-space-3); }
+.sense {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) clamp(56px, 22%, 96px);
+  align-items: center;
+  gap: var(--lia-space-3);
+  padding: var(--lia-space-3);
+  min-block-size: 104px;
+}
 .sense-icon { inline-size: 36px; block-size: 36px; color: var(--lc-pink); filter: drop-shadow(0 0 8px var(--lc-edge-strong)); }
-.sense-text { display: grid; gap: 6px; align-content: start; min-width: 0; font-size: 12.5px; line-height: 1.4; color: var(--lc-muted); }
-.sense-text strong, .speak-text strong { color: var(--lc-text); font-size: 14px; }
-.sense-art { inline-size: 100%; fill: none; stroke: var(--lc-pink); stroke-width: 2.4; stroke-linecap: round; filter: drop-shadow(0 0 7px var(--lc-edge-strong)); opacity: .85; }
+.sense-text { display: grid; gap: var(--lia-space-1); min-width: 0; font-size: var(--lia-text-xs); line-height: 1.4; color: var(--lc-muted); }
+.sense-text strong, .speak-text strong { color: var(--lc-text); font-size: var(--lia-text-md); }
+.sense-art { inline-size: 100%; fill: none; stroke: var(--lc-pink); stroke-width: 2.4; stroke-linecap: round; filter: drop-shadow(0 0 8px var(--lc-edge-strong)); opacity: .85; }
 .sense-art--image { opacity: .55; }
 .sense-art--image rect { fill: var(--lc-tint); }
 .sense-art--image circle, .sense-art--image .solid { fill: var(--lc-pink); stroke: none; }
 
-.ov-bottom { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 12px; }
+.ov-bottom { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--lia-space-3); }
 .ov-bottom > section { display: flex; flex-direction: column; }
-.speak-card { position: relative; flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; padding: 12px; text-align: center; overflow: hidden; }
-.speak-text { position: relative; z-index: 1; display: grid; justify-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--lc-muted); }
-.speak-text .sense-line { justify-content: center; }
-.speak-art { position: absolute; inset: auto 0 0; inline-size: 100%; block-size: 42%; fill: none; stroke: var(--lc-pink); stroke-width: .6; opacity: .28; }
-.ov .tool-grid { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 8px; }
-.tool { display: flex; align-items: center; gap: 10px; padding: 10px; min-width: 0; }
-.tool-icon { color: var(--lc-muted); inline-size: 28px; block-size: 28px; }
-.tool-text { display: grid; justify-items: start; gap: 3px; min-width: 0; }
-.tool strong { font-size: 13px; }
-.tool p { font-size: 12px; line-height: 1.35; color: var(--lc-muted); }
-.tool small { font-size: 11.5px; line-height: 1.3; color: var(--lc-muted); padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--lc-text) 12%, transparent); border-radius: 99px; }
+.speak-card {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: var(--lia-space-4);
+  padding: var(--lia-space-4);
+}
+.speak-summary { display: flex; align-items: center; gap: var(--lia-space-4); min-width: 0; }
+.speak-summary .lc-orb { inline-size: 72px; block-size: 72px; }
+.speak-text { display: grid; justify-items: start; gap: var(--lia-space-1); min-width: 0; overflow-wrap: anywhere; }
+.speak-card button { max-inline-size: 100%; white-space: normal; }
+.speak-art { position: absolute; z-index: -1; inset: auto 0 0; inline-size: 100%; block-size: 48%; fill: none; stroke: var(--lc-pink); stroke-width: .6; opacity: .28; }
+.ov .tool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--lia-space-2); }
+.tool { display: flex; align-items: center; gap: var(--lia-space-2); padding: var(--lia-space-3); min-width: 0; }
+.tool-icon { color: var(--lc-muted); inline-size: 24px; block-size: 24px; }
+.tool-text { display: grid; justify-items: start; gap: var(--lia-space-1); min-width: 0; overflow-wrap: anywhere; }
+.tool strong { font-size: var(--lia-text-md); line-height: 1rem; }
+.tool p { font-size: var(--lia-text-xs); line-height: 1rem; color: var(--lc-muted); }
+.tool small { font-size: var(--lia-text-2xs); line-height: .875rem; color: var(--lc-muted); padding-inline: var(--lia-space-2); border: 1px solid color-mix(in srgb, var(--lc-text) 12%, transparent); border-radius: var(--lia-radius-pill); }
 
-@container (max-width: 660px) {
-  .brain-card { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .speak-card .lc-orb { display: none; }
+@media (max-width: 1080px) {
+  .ov { --ov-panel-padding: var(--lia-space-2) var(--lia-space-3); gap: var(--lia-space-2); }
+  .brain-card { margin-block-start: var(--lia-space-2); padding: var(--lia-space-2) var(--lia-space-3); gap: var(--lia-space-3); }
+  .brain-card .lc-orb { inline-size: 56px; block-size: 56px; }
+  .brain-card .lc-orb .concept-icon { inline-size: 32px; block-size: 32px; }
+  .brain-model { font-size: var(--lia-text-heading-sm); }
+  .brain-facts { padding-inline-start: var(--lia-space-3); }
+  .brain-facts ul { gap: 0; }
+  .lc-head .lc-head__icon--big { inline-size: 32px; block-size: 32px; }
+  .lc-head--inline { margin-block-end: var(--lia-space-2); }
+  .sense { min-block-size: 0; padding: var(--lia-space-2); gap: var(--lia-space-2); }
+}
+@container (max-width: 748px) {
+  .ov-bottom .lc-head p, .tool p { display: none; }
+  .speak-card { gap: var(--lia-space-2); padding: var(--lia-space-2) var(--lia-space-3); }
+  .speak-card button { min-block-size: 32px; }
+  .speak-summary { gap: var(--lia-space-2); }
+  .speak-summary .lc-orb { inline-size: 40px; block-size: 40px; }
+  .speak-summary .lc-orb .concept-icon { inline-size: 24px; block-size: 24px; }
+  .tool { padding: var(--lia-space-2); }
+  .tool strong { font-size: var(--lia-text-xs); }
+}
+@container (max-width: 588px) {
+  .sense { grid-template-columns: auto minmax(0, 1fr); }
+  .sense-art { display: none; }
 }
 @container (max-width: 520px) {
   .ov-pair, .ov-bottom { grid-template-columns: minmax(0, 1fr); }
   .brain-card { grid-template-columns: auto minmax(0, 1fr); }
-  .ov .brain-facts { grid-column: 1 / -1; max-inline-size: none; border: 0; padding: 0; }
-}
-@media (max-width: 1080px) {
-  .ov { gap: 6px; }
-  .ov .ov-panel.lc-panel { padding: 7px 12px; }
-  .brain-card { margin-block-start: 6px; padding: 8px 12px; gap: 12px; }
-  .brain-card .lc-orb { inline-size: 56px; block-size: 56px; }
-  .brain-card .lc-orb .concept-icon { inline-size: 32px; block-size: 32px; }
-  .lc-head__icon--big { inline-size: 30px; block-size: 30px; }
-  .lc-head--inline { margin-block-end: 6px; }
-  .ov .brain-facts { gap: 2px; font-size: 11.5px; padding-inline-start: 12px; }
-  .brain-facts__title { display: none; }
-  .brain-main { gap: 3px; }
-  .sense { min-height: 0; padding: 6px 10px; gap: 8px; }
-  .sense-text { gap: 3px; font-size: 12px; }
-  .tool { padding: 5px 8px; }
-  .tool p { display: none; }
-  .tool-icon { inline-size: 22px; block-size: 22px; }
-  .ov-bottom .lc-head p { display: none; }
-  .ov-bottom .lc-head--inline { margin-block-end: 6px; }
-  .speak-card { gap: 4px; padding: 6px; }
-  .speak-card .lc-orb { display: none; }
-  .speak-text { gap: 3px; }
-  .ov .tool-grid { gap: 6px; }
-  .tool strong { font-size: 12.5px; }
-  .tool small { font-size: 11px; padding-block: 0; }
+  .brain-facts { grid-column: 1 / -1; max-inline-size: none; border: 0; padding: 0; }
 }
 @media (forced-colors: active) {
+  .sense { grid-template-columns: auto minmax(0, 1fr); }
   .sense-art, .speak-art { display: none; }
+  .brain-capabilities li { border: 1px solid CanvasText; }
+  .brain-facts .concept-icon { forced-color-adjust: none; color: CanvasText; }
 }
 </style>

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
+import PageHeading from '../components/concept/PageHeading.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
-import LiaGlyph from '../components/lia/LiaGlyph.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import { voiceStatusChipVm } from '../components/voice-engine-card.vm'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
@@ -17,7 +17,7 @@ const props = defineProps<{ api: any, status: any, language?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
   ? {
-      title: 'Diagnostics', voiceSummary: 'Local voice', stageSummary: 'Conversation window', storageSummary: 'Configuration and library', unknown: 'unknown', yes: 'yes', no: 'no',
+      title: 'Diagnostics', intro: 'Check the status of voice, the conversation window and settings.', voiceSummary: 'Local voice', stageSummary: 'Conversation window', storageSummary: 'Configuration and library', unknown: 'unknown', yes: 'yes', no: 'no',
       voiceInstalled: 'Local voice installed', voiceMissing: 'Missing for the local voice', voiceState: 'Process state', voiceReadiness: 'Voice readiness',
       voiceOnDemand: 'On demand in the conversation window', stageAvailable: 'Stage (companion) available',
       stageState: 'Stage state', voices: 'Imported voices', config: 'Configuration document',
@@ -33,7 +33,7 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       configStates: { invalid: 'invalid', missing: 'not created', ok: 'available', 'read-error': 'could not read' },
     }
   : {
-      title: 'Diagnósticos', voiceSummary: 'Voz local', stageSummary: 'Janela da conversa', storageSummary: 'Configuração e biblioteca', unknown: 'desconhecido', yes: 'sim', no: 'não',
+      title: 'Diagnósticos', intro: 'Confira o estado da voz, da janela de conversa e da configuração.', voiceSummary: 'Voz local', stageSummary: 'Janela da conversa', storageSummary: 'Configuração e biblioteca', unknown: 'desconhecido', yes: 'sim', no: 'não',
       voiceInstalled: 'Voz local instalada', voiceMissing: 'Falta para a voz local', voiceState: 'Estado do processo', voiceReadiness: 'Prontidão da voz',
       voiceOnDemand: 'Sob demanda na janela da conversa', stageAvailable: 'Stage (companhia) disponível',
       stageState: 'Estado do stage', voices: 'Vozes importadas', config: 'Documento de configuração',
@@ -145,15 +145,11 @@ const summaryGroups = computed(() => [
 
 <template>
   <section class="diag" aria-labelledby="diagnostics-title">
-    <header class="diag-header editorial-heading">
-      <div class="diag-heading-copy">
-        <LiaGlyph name="diagnostics" />
-        <h2 id="diagnostics-title">{{ copy.title }}</h2>
-      </div>
+    <PageHeading icon="diagnostics" :title="copy.title" :subtitle="copy.intro" title-id="diagnostics-title">
       <LiaButton type="button" :disabled="reading" @click="refreshReadings">
         {{ reading ? copy.refreshPending : copy.refresh }}
       </LiaButton>
-    </header>
+    </PageHeading>
 
     <div class="diag-summary">
       <LiaPanel v-for="group in summaryGroups" :key="group.id" :aria-labelledby="`diagnostics-summary-${group.id}`">
@@ -246,13 +242,10 @@ const summaryGroups = computed(() => [
 </template>
 
 <style scoped>
-.diag { container-type: inline-size; display: flex; flex-direction: column; gap: var(--lia-space-4); max-width: 960px; }
-.diag-heading-copy { display: flex; align-items: center; gap: 14px; }
-.diag-heading-copy > svg { color: var(--lia-accent); width: 31px; height: 31px; }
+.diag { container-type: inline-size; display: grid; gap: var(--lia-space-3); max-width: 960px; }
 .diag-facts { display: grid; gap: var(--lia-space-2); margin: 0; }
 .diag-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--lia-space-1) var(--lia-space-3); border-top: 1px solid var(--lia-border-subtle); padding-top: var(--lia-space-2); }
 .diag-facts dd { margin: 0; font-weight: var(--lia-font-medium); overflow-wrap: anywhere; }
-.diag-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--lia-space-3); }
 .diag-summary, .diag-readings {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
@@ -262,7 +255,6 @@ const summaryGroups = computed(() => [
 @container (580px <= width < 875px) {
   .diag-summary > :last-child { grid-column: 1 / -1; }
 }
-h2 { margin: 0; }
 h3 { margin: 0 0 var(--lia-space-3); font-size: var(--lia-text-lg); }
 table { border-collapse: collapse; width: 100%; }
 th, td { border-bottom: 1px solid var(--lia-border-subtle); font-size: var(--lia-text-sm); padding: var(--lia-space-2) var(--lia-space-1); text-align: start; }

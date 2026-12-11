@@ -16,6 +16,7 @@ import { computed, ref } from 'vue'
 import liaHero from '../../../../../assets/character/LiaHeroImage.png'
 import HomeAside from '../components/concept/HomeAside.vue'
 import HomeHighlights from '../components/concept/HomeHighlights.vue'
+import PageHeading from '../components/concept/PageHeading.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import LiaGlyph from '../components/lia/LiaGlyph.vue'
@@ -227,7 +228,14 @@ async function encerrarConversa() {
 </script>
 
 <template>
-  <section class="home" aria-labelledby="home-title">
+  <section class="home" aria-labelledby="home-page-title">
+    <PageHeading
+      class="home-heading"
+      icon="home"
+      :title="language?.startsWith('en') ? 'Home' : 'Início'"
+      :subtitle="language?.startsWith('en') ? 'Talk to Lia and check the app’s status.' : 'Converse com a Lia e veja o estado do aplicativo.'"
+      title-id="home-page-title"
+    />
     <div class="home-composition">
       <div class="home-hero-visual" aria-hidden="true">
         <img :src="liaHero" alt="" class="home-hero-image">
@@ -236,9 +244,9 @@ async function encerrarConversa() {
         <p class="home-greeting">
           {{ language?.startsWith('en') ? "Hi, I’m" : 'Oi, eu sou a' }}
         </p>
-        <h1 id="home-title" class="home-title">
+        <p class="home-title">
           Lia <LiaGlyph name="heart" class="home-heart" />
-        </h1>
+        </p>
         <p class="home-subtitle">
           {{ language?.startsWith('en') ? 'your desktop companion' : 'sua companhia de desktop' }}
         </p>
@@ -342,6 +350,8 @@ async function encerrarConversa() {
 .home {
   container-type: inline-size;
   display: grid;
+  gap: var(--lia-space-3);
+  align-content: start;
   min-block-size: 100%;
   min-width: 0;
 }
@@ -361,7 +371,7 @@ async function encerrarConversa() {
   position: absolute;
   z-index: -1;
   inset: 0 0 auto;
-  height: clamp(255px, 73cqi, 360px);
+  height: clamp(256px, 73cqi, 360px);
   overflow: hidden;
   mask-image: linear-gradient(to bottom, var(--lia-editorial-mask) 47%, transparent);
 }
@@ -385,7 +395,7 @@ async function encerrarConversa() {
   min-width: 0;
   color: var(--lia-text-primary);
   overflow-wrap: anywhere;
-  padding: clamp(220px, 63cqi, 300px) var(--lia-space-6) var(--lia-space-8);
+  padding: round(nearest, clamp(220px, 63cqi, 300px), var(--lia-space-1)) var(--lia-space-6) var(--lia-space-8);
 }
 
 .home-greeting {
@@ -405,7 +415,7 @@ async function encerrarConversa() {
   background: var(--lia-editorial-title-ink);
   background-clip: text;
   color: transparent;
-  font-size: clamp(72px, 13.5cqi, 144px);
+  font-size: var(--lia-text-display);
   font-weight: var(--lia-font-bold);
   line-height: 0.92;
   letter-spacing: -0.065em;
@@ -423,7 +433,7 @@ async function encerrarConversa() {
 .home-subtitle {
   margin: var(--lia-space-3) 0 0;
   color: var(--lia-text-primary);
-  font-size: clamp(var(--lia-text-lg), 2.5cqi, var(--lia-text-2xl));
+  font-size: var(--lia-text-lg);
   line-height: 1.35;
   text-shadow: 0 1px 5px var(--lia-editorial-shadow);
 }
@@ -449,7 +459,7 @@ async function encerrarConversa() {
 }
 
 .home-narrative :deep(.lia-button:focus-visible) {
-  outline: 2px solid var(--lia-accent-soft);
+  outline: 2px solid var(--lia-foundation-focus);
   outline-offset: 4px;
 }
 
@@ -625,6 +635,8 @@ async function encerrarConversa() {
     inline-size: min(100%, 18rem);
     margin-block-start: var(--lia-space-8);
   }
+
+  .home-subtitle { font-size: var(--lia-text-xl); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -642,15 +654,10 @@ async function encerrarConversa() {
   }
 }
 
-/* Concept 01: herói e coluna de estado lado a lado; destaques e frase embaixo.
-   Consultas de janela: o próprio .home é o contêiner e não pode consultar a si mesmo. */
-.home { gap: 12px; padding: 0 14px 14px 0; align-content: start; }
-.home > .home-aside, .home > .home-bottom { margin-inline-start: 14px; }
+/* O herói e a coluna de estado ficam lado a lado na janela ampla. */
 @media (min-width: 1100px) {
-  .home { grid-template-columns: minmax(0, 1fr) 316px; grid-template-rows: minmax(500px, 1fr) auto; align-content: stretch; }
-  .home > .home-aside { margin: 14px 0 0; }
-  .home > .home-bottom { grid-column: 1 / -1; }
-  .home-composition .home-title { font-size: 118px; }
+  .home { grid-template-columns: minmax(0, 1fr) 316px; grid-template-rows: auto minmax(440px, 1fr) auto; align-content: stretch; }
+  .home-heading, .home-bottom { grid-column: 1 / -1; }
   .home-composition .home-narrative { padding: var(--lia-space-4) var(--lia-space-3) var(--lia-space-4) 0; }
   .home-composition .home-action { min-block-size: 56px; margin-block-start: var(--lia-space-6); }
 }

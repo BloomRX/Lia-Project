@@ -3,7 +3,7 @@ import ConceptIcon from '../components/concept/ConceptIcon.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import LiaButton from '../components/lia/LiaButton.vue'
-import LiaGlyph from '../components/lia/LiaGlyph.vue'
+import PageHeading from '../components/concept/PageHeading.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import VoiceEngineCard from '../components/VoiceEngineCard.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
@@ -626,12 +626,8 @@ async function importVoice() {
 </script>
 
 <template>
-  <section class="voice">
-    <!-- 8.0A-4 page header: product words, no implementation jargon. -->
-    <header class="voice-header editorial-heading">
-      <LiaGlyph name="voice" />
-      <div><h2>{{ copy.title }}</h2><p class="voice-intro">{{ copy.intro }}</p></div>
-    </header>
+  <section class="voice" aria-labelledby="voice-title">
+    <PageHeading class="voice-header" icon="voice" :title="copy.title" :subtitle="copy.intro" title-id="voice-title" show-portrait />
     <p class="lc-quote lc-quote--top" aria-hidden="true">{{ copy.quoteTop }}</p>
     <p class="lc-quote lc-quote--card" aria-hidden="true">{{ copy.quoteSide }}</p>
 
@@ -830,13 +826,7 @@ async function importVoice() {
   container-type: inline-size;
 }
 
-.voice-header h2 { margin: 0; }
-.voice-intro {
-  color: var(--lia-text-secondary);
-  margin: var(--lia-space-2) 0 0;
-}
-
-h3 { margin: 0 0 var(--lia-space-3); }
+h3 { margin: 0 0 var(--lia-space-3); font-size: var(--lia-text-heading-sm); }
 
 .voice-selection {
   display: flex;
@@ -859,7 +849,6 @@ h3 { margin: 0 0 var(--lia-space-3); }
   padding-inline: var(--lia-space-4);
 }
 .voice-sections a:hover { border-color: var(--lia-border-accent); }
-.voice-sections a:focus-visible, .speech-settings summary:focus-visible { outline: 2px solid var(--lia-accent); outline-offset: 2px; }
 
 .voice-workspace, .voice-stack {
   display: grid;
@@ -963,7 +952,6 @@ h3 { margin: 0 0 var(--lia-space-3); }
 }
 .name:focus-visible {
   box-shadow: var(--lia-focus-ring);
-  outline: none;
 }
 
 .advanced-body { margin: var(--lia-space-2) 0 0; }

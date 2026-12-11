@@ -151,7 +151,8 @@ describe('logic stays out of the view (G)', () => {
 describe('home fits the shell (H)', () => {
   it('h: the page renders safely inside the shell structure - bounded width, scroll-friendly, no overflow traps', () => {
     const source = HOME_VUE()
-    expect(source).toMatch(/<template>\s*<section class="home" aria-labelledby="home-title">/)
+    expect(source).toMatch(/<template>\s*<section class="home" aria-labelledby="home-page-title">/)
+    expect(source).toContain('title-id="home-page-title"')
     const styleBlock = source.slice(source.indexOf('<style scoped>'))
     // Bounded + centered inside the stage; never forces a width.
     expect(styleBlock).toContain('container-type: inline-size')
@@ -187,7 +188,7 @@ describe('8.0A-5 minimal first-run choice', () => {
     expect(HOME_VUE()).toContain('setup?: { completed?: boolean }')
     const app = readSource('../App.vue')
     expect(app).toContain('setup.value = config?.snapshot?.setup')
-    expect(app).toContain('{ language, readiness, setup, statusFailed, statusPending }')
+    expect(app).toContain('{ readiness, setup, statusFailed, statusPending }')
   })
 
   it('c: "Texto e voz" writes voice.enabled=true + setup.completed=true', () => {

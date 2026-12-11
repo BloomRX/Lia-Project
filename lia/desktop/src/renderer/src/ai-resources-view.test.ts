@@ -89,4 +89,17 @@ describe('AI Settings renderer (PROMPT-39)', () => {
     expect(view).toContain('text.inUse')
     expect(view).toContain('text.current')
   })
+
+  it('gives capability and connection facts their own visible, accessible names in both languages', () => {
+    const overview = readFileSync(new URL('./views/ai/AiOverview.vue', import.meta.url), 'utf-8')
+    for (const [id, label, pt, en] of [
+      ['ov-capabilities-title', 'capabilities', 'O que o modelo faz', 'What the model does'],
+      ['ov-connection-title', 'connection', 'Conexão', 'Connection'],
+    ]) {
+      expect(overview).toContain(`role="group" aria-labelledby="${id}"`)
+      expect(overview).toContain(`id="${id}" class="brain-group-title">{{ t.${label} }}`)
+      expect(overview).toContain(`${label}: '${pt}'`)
+      expect(overview).toContain(`${label}: '${en}'`)
+    }
+  })
 })

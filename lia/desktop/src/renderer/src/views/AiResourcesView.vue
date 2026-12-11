@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import ConceptIcon from '../components/concept/ConceptIcon.vue'
+import PageHeading from '../components/concept/PageHeading.vue'
 import LiaButton from '../components/lia/LiaButton.vue'
 import LiaPanel from '../components/lia/LiaPanel.vue'
 import { pickVoiceEngineLocale } from '../voice-engine-strings'
@@ -184,7 +185,15 @@ interface ProviderCard {
 
 const providers = ref<ProviderCard[]>([])
 const activeId = ref('')
-const savedIntelligence = ref<{ definitionId?: string, modelId: string, providerId?: string }>()
+interface SavedIntelligence {
+  definitionId?: string
+  modelId: string
+  providerId?: string
+  connectionSaved?: boolean
+  keyStored?: boolean
+}
+
+const savedIntelligence = ref<SavedIntelligence>()
 const connectionDetails = ref<HTMLDetailsElement>()
 const loading = ref(true)
 const loadFailed = ref(false)
@@ -226,10 +235,15 @@ const shownProviders = computed(() => english.value
 const activeProvider = computed(() => shownProviders.value.find(provider => provider.definitionId === activeId.value))
 const manageable = computed(() => activeProvider.value?.availability === 'ready')
 const localOnly = computed(() => activeProvider.value?.localOnly === true)
-const intelligenceProvider = computed(() => {
-  const definition = shownProviders.value.find(provider => provider.definitionId === savedIntelligence.value?.definitionId)
-  return definition?.localOnly ? text.value.localLabel : definition?.label ?? savedIntelligence.value?.providerId
+const intelligenceDefinition = computed(() => {
+  const saved = savedIntelligence.value
+  return shownProviders.value.find(provider => saved?.definitionId
+    ? provider.definitionId === saved.definitionId
+    : saved?.providerId && provider.stageProviderId === saved.providerId)
 })
+const intelligenceProvider = computed(() => intelligenceDefinition.value?.localOnly
+  ? text.value.localLabel
+  : intelligenceDefinition.value?.label ?? savedIntelligence.value?.providerId)
 
 const hearing = ref<boolean>()
 async function readHearing() {
@@ -329,6 +343,17 @@ function resetFeedback() {
   notice.value = undefined
 }
 
+function selectedIntelligence(state: any, definitionId: string): SavedIntelligence | undefined {
+  if (state?.selected !== true || typeof state.modelId !== 'string' || !state.modelId)
+    return undefined
+  return {
+    definitionId,
+    modelId: state.modelId,
+    connectionSaved: typeof state.connectionId === 'string' && state.connectionId.length > 0,
+    keyStored: typeof state.hasKey === 'boolean' ? state.hasKey : undefined,
+  }
+}
+
 function applyState(state: any, definitionId = activeId.value) {
   if (!state || state.ok === false || typeof state.baseUrl !== 'string'
     || (state.definitionId !== undefined && state.definitionId !== definitionId))
@@ -340,8 +365,9 @@ function applyState(state: any, definitionId = activeId.value) {
   revision.value = state.revision
   hasKey.value = state.hasKey === true
   selected.value = state.selected === true
-  if (selected.value && typeof state.modelId === 'string' && state.modelId)
-    savedIntelligence.value = { definitionId, modelId: state.modelId }
+  const saved = selectedIntelligence(state, definitionId)
+  if (saved)
+    savedIntelligence.value = saved
   connectionId.value = typeof state.connectionId === 'string' ? state.connectionId : ''
   savedBaseUrl.value = state.connectionId ? state.baseUrl : ''
   savedModelId.value = state.modelId ?? ''
@@ -378,9 +404,10 @@ async function selectProvider(provider: ProviderCard) {
   }
 }
 
-async function readSavedIntelligence(state: any) {
-  if (state?.selected && typeof state.definitionId === 'string' && typeof state.modelId === 'string' && state.modelId)
-    return { definitionId: state.definitionId, modelId: state.modelId }
+async function readSavedIntelligence(state: any): Promise<SavedIntelligence | undefined> {
+  const saved = typeof state?.definitionId === 'string' ? selectedIntelligence(state, state.definitionId) : undefined
+  if (saved)
+    return saved
   try {
     const product = await props.api.productConfig?.()
     const preferred = product?.snapshot?.provider?.chat?.preferred
@@ -615,11 +642,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="ai-resources" :aria-busy="loading || !!busy">
-    <header class="lc-heading">
-      <ConceptIcon name="brain" />
-      <div><h2>{{ text.title }}</h2><p>{{ text.intro }}</p></div>
-    </header>
+  <section class="ai-resources" aria-labelledby="ai-resources-title" :aria-busy="loading || !!busy">
+    <PageHeading icon="ai" :title="text.title" :subtitle="text.intro" title-id="ai-resources-title" show-portrait />
     <p class="lc-quote lc-quote--top" aria-hidden="true">“{{ text.quoteTop }}”<span>— Lia ♡</span></p>
     <p class="lc-quote lc-quote--side" aria-hidden="true">{{ text.quoteSide }}</p>
     <p class="lc-quote lc-quote--card" aria-hidden="true"><ConceptIcon name="spark" />“{{ text.quoteCard }}”</p>
@@ -629,7 +653,14 @@ onBeforeUnmount(() => {
     <AiOverview
       v-else-if="!showConfiguration"
       :english="english"
-      :brain="{ model: savedIntelligence?.modelId, source: intelligenceProvider || text.manualSource, local: localOnly, connectionSaved: !!connectionId, keyStored: hasKey, readiness: statusPending ? undefined : status?.ai?.ready }"
+      :brain="{
+        model: savedIntelligence?.modelId,
+        source: intelligenceProvider || text.manualSource,
+        noKeyRequired: intelligenceDefinition?.localOnly === true || intelligenceDefinition?.requiresApiKey === false,
+        connectionSaved: savedIntelligence?.connectionSaved,
+        keyStored: savedIntelligence?.keyStored,
+        readiness: statusPending ? undefined : status?.ai?.ready,
+      }"
       :hearing="hearing"
       :voice="voiceState"
       :can-configure="shownProviders.length > 0"
@@ -810,7 +841,7 @@ onBeforeUnmount(() => {
 .badge-ok { color: var(--lia-accent-soft); font-weight: var(--lia-font-medium); }
 .ai-form { display: grid; gap: var(--lia-space-3); }
 .ai-form input, .ai-form select { width: 100%; box-sizing: border-box; color: var(--lia-text-primary); background: var(--lia-bg-surface-raised); border: 1px solid var(--lia-border-subtle); border-radius: var(--lia-radius-md); padding: var(--lia-space-3); font: inherit; }
-.ai-form input:focus-visible, .ai-form select:focus-visible, summary:focus-visible { outline: none; box-shadow: var(--lia-focus-ring); }
+.ai-form input:focus-visible, .ai-form select:focus-visible, summary:focus-visible { box-shadow: var(--lia-focus-ring); }
 .hint { margin: 0; font-size: var(--lia-text-sm); }
 .warning { color: var(--lia-accent); }
 .key-option { display: flex; align-items: center; gap: var(--lia-space-2); }
@@ -820,5 +851,5 @@ onBeforeUnmount(() => {
 .advanced { margin-top: var(--lia-space-6); }
 .current { display: grid; gap: var(--lia-space-1); margin: 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
-.connection-settings > summary { padding-block: 4px 12px; font-weight: 600; }
+.connection-settings > summary { padding-block: var(--lia-space-1) var(--lia-space-3); font-weight: var(--lia-font-medium); }
 </style>

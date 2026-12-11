@@ -93,6 +93,12 @@ describe('Launcher design foundation', () => {
     expect(TOKENS_CSS()).toContain('--lia-accent-contrast: var(--lia-foundation-on-action)')
   })
 
+  it('uses the V1.2 mint for readiness throughout the Launcher', () => {
+    expect(readSource('../../styles.css')).toContain('--lia-ok: var(--lia-color-tertiary-mint)')
+    expect(TOKENS_CSS()).toContain('--lia-color-tertiary-mint: #4edea3')
+    expect(TOKENS_CSS()).toContain('--lia-status-ready: var(--lia-ok)')
+  })
+
   it('tokens stay semantic: no page-specific names', () => {
     const css = TOKENS_CSS()
     const pageSpecific = /--lia-(home|voice-page|config|diagnostics|sidebar|onboarding|hero)-/i

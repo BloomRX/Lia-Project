@@ -83,16 +83,31 @@ describe('saved Launcher language in the real DOM', () => {
     expect(screen.container.textContent).not.toContain('UNSAFE_PROVIDER_DETAILS')
   })
 
-  it('uses the app artwork and exposes one voice status on the immersive Home', async () => {
-    fixture()
+  it('uses the app artwork and keeps the same titlebar states and heading structure across Launcher pages', async () => {
+    const { api, event } = fixture()
+    api.homeStatus.mockResolvedValue({ ai: { ready: true }, stage: { state: { phase: 'stopped' } } })
+    api.voiceProvisioningState.mockResolvedValue({ state: 'disabled' })
     const screen = await render(App)
     const mark = screen.container.querySelector<HTMLImageElement>('img.brand-mark')
     expect(mark?.getAttribute('src')).toContain('IconAppToolBar')
     expect(mark?.alt).toBe('')
-    expect(screen.container.querySelector('.contextbar')).toBeNull()
-    expect([...screen.container.querySelectorAll('.lia-status-chip')].filter(chip => chip.textContent?.includes('voz:'))).toHaveLength(1)
-    button(screen.container, 'Configuração').click()
-    await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')?.textContent).toContain('voz:'))
+    const chips = () => [...screen.container.querySelectorAll('.lia-titlebar .lia-status-chip')].map(chip => chip.textContent?.trim())
+    await vi.waitFor(() => expect(chips()).toEqual(['IA pronta', 'Voz: Desativada', 'Stage parado']))
+    for (const [destination, heading] of [
+      ['Início', 'Início'], ['IA & Recursos', 'IA & Recursos'], ['Voz', 'Voz da Lia'],
+      ['Diagnósticos', 'Diagnósticos'], ['Configuração', 'Configuração'],
+    ]) {
+      const link = button(screen.container, destination!)
+      link.click()
+      await vi.waitFor(() => expect(screen.container.querySelector('.editorial-heading h2')?.textContent).toBe(heading))
+      expect(screen.container.querySelector('.editorial-heading svg')?.getAttribute('aria-hidden')).toBe('true')
+      expect(screen.container.querySelector('.editorial-heading p')?.textContent).toBeTruthy()
+      expect(link.getAttribute('aria-current')).toBe('page')
+      expect(chips()).toEqual(['IA pronta', 'Voz: Desativada', 'Stage parado'])
+    }
+    api.homeStatus.mockResolvedValue({ ai: { ready: true }, stage: { state: { phase: 'running' } } })
+    event('lia-app.stage-state')
+    await vi.waitFor(() => expect(chips()).toEqual(['IA pronta', 'Voz: Desativada', 'Stage aberto']))
   })
 
   it('keeps the saved model visible while inspecting another connection', async () => {
@@ -105,7 +120,7 @@ describe('saved Launcher language in the real DOM', () => {
       description: 'Serviço de teste',
       label,
     }))
-    const saved = { ...rows[0], connectionId: 'one', modelId: 'guardado', selected: true, revision: 1 }
+    const saved = { ...rows[0], connectionId: 'one', hasKey: true, modelId: 'guardado', selected: true, revision: 1 }
     Object.assign(api, {
       aiProviders: vi.fn().mockResolvedValue(rows),
       aiConnectionGet: vi.fn(async id => id === '1' ? { ...rows[1], selected: false, revision: 1 } : saved),
@@ -113,6 +128,11 @@ describe('saved Launcher language in the real DOM', () => {
     const screen = await render(App)
     button(screen.container, 'IA & Recursos').click()
     await vi.waitFor(() => expect(screen.container.querySelector('.lia-ai-model')?.textContent).toBe('guardado'))
+    const group = (titleId: string) => screen.container.querySelector(`[role="group"][aria-labelledby="${titleId}"]`)
+    expect(group('ov-capabilities-title')?.querySelector('p')?.textContent).toBe('O que o modelo faz')
+    expect(group('ov-capabilities-title')?.querySelector('li')?.textContent).toBe('Conversa de texto')
+    expect(group('ov-connection-title')?.querySelector('p')?.textContent).toBe('Conexão')
+    expect(group('ov-connection-title')?.textContent).toContain('Chave protegida neste computador')
     button(screen.container, 'Configurar').click()
     await vi.waitFor(() => expect(screen.container.querySelector('.provider-card')).not.toBeNull())
     const inspect = [...screen.container.querySelectorAll<HTMLButtonElement>('.provider-card')]
@@ -122,6 +142,9 @@ describe('saved Launcher language in the real DOM', () => {
     expect(screen.container.querySelector('.lia-ai-model')?.textContent).toBe('guardado')
     expect(inspect.textContent).not.toContain('Em uso pela Lia')
     expect(api.updateConfig).not.toHaveBeenCalled()
+    button(screen.container, 'Voltar à visão geral').click()
+    await vi.waitFor(() => expect(group('ov-connection-title')?.textContent).toContain('Chave protegida neste computador'))
+    expect(group('ov-connection-title')?.textContent).toContain('Conexão salva')
   })
 
   it('expires address approval and keeps discovery tied to the saved connection', async () => {
@@ -164,7 +187,7 @@ describe('saved Launcher language in the real DOM', () => {
     const screen = await render(App)
     await vi.waitFor(() => expect(button(screen.container, 'Configurar IA')).toBeDefined())
     button(screen.container, 'IA & Recursos').click()
-    await vi.waitFor(() => expect(screen.container.querySelector('.contextbar')).not.toBeNull())
+    await vi.waitFor(() => expect(screen.container.querySelector('.editorial-heading h2')?.textContent).toBe('IA & Recursos'))
     button(screen.container, 'Início').click()
     await vi.waitFor(() => expect(button(screen.container, 'Conversar com Lia').disabled).toBe(false))
     expect(api.homeStatus).toHaveBeenCalledTimes(2)
@@ -221,7 +244,8 @@ describe('saved Launcher language in the real DOM', () => {
     expect(screen.container.textContent).toContain('Home')
     expect(screen.container.textContent).toContain('AI & Resources')
     expect(screen.container.textContent).toContain('Diagnostics')
-    expect(screen.container.querySelector('.contextbar')?.textContent).toContain('voice:')
+    expect(screen.container.querySelector('.lia-titlebar .lc-status')?.textContent).toContain('Voice:')
+    expect(document.documentElement.lang).toBe('en-US')
     expect(screen.container.textContent).toContain('Configuration saved.')
     expect(screen.container.textContent).toContain('Product language')
     expect(screen.container.querySelector('input[type=password]')?.getAttribute('placeholder')).toBe('enter to replace; stored only in the vault')
@@ -233,7 +257,8 @@ describe('saved Launcher language in the real DOM', () => {
     await chooseLanguage(screen.container, 'pt-BR')
     await vi.waitFor(() => expect(screen.container.querySelector('.settings')?.textContent).toContain('Configuração'))
     expect(screen.container.textContent).toContain('Configuração salva.')
-    expect(screen.container.querySelector('.contextbar')?.textContent).toContain('voz:')
+    expect(screen.container.querySelector('.lia-titlebar .lc-status')?.textContent).toContain('Voz:')
+    expect(document.documentElement.lang).toBe('pt-BR')
     await page.screenshot({ path: '__screenshots__/shell-config-pt.png' })
   })
 

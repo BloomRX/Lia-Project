@@ -42,13 +42,13 @@ const t = computed(() => props.english
 </template>
 
 <style scoped>
-.home-highlights { display: grid; gap: 10px; min-width: 0; }
-ul { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
-li { display: flex; gap: 12px; padding: 14px; min-width: 0; }
+.home-highlights { display: grid; gap: var(--lia-space-2); min-width: 0; }
+ul { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--lia-space-3); margin: 0; padding: 0; list-style: none; }
+li { display: flex; gap: var(--lia-space-3); padding: var(--lia-space-3); min-width: 0; }
 li .concept-icon { inline-size: 30px; block-size: 30px; color: var(--lc-pink); filter: drop-shadow(0 0 8px var(--lc-edge-strong)); }
-li strong { font-size: 13.5px; }
-li p { margin: 4px 0 0; font-size: 12px; line-height: 1.45; color: var(--lc-muted); }
-.home-quote { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 12px 20px; border-inline-start: 3px solid var(--lc-pink); font-style: italic; color: var(--lc-pink-soft); }
-.home-quote span { font-style: normal; font-size: 13px; }
+li strong { font-size: var(--lia-text-md); }
+li p { margin: var(--lia-space-1) 0 0; font-size: var(--lia-text-xs); line-height: 1.45; color: var(--lc-muted); }
+.home-quote { display: flex; align-items: center; justify-content: space-between; gap: var(--lia-space-3); margin: 0; padding: var(--lia-space-3) var(--lia-space-5); border-inline-start: 4px solid var(--lc-pink); font-style: italic; color: var(--lc-pink-soft); }
+.home-quote span { font-style: normal; font-size: var(--lia-text-sm); }
 @media (max-width: 1099px) { ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

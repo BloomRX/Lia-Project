@@ -1,217 +1,270 @@
-/* Sistema visual dos concepts originais (docs/design/concepts). Candidato, sem aceite.
-   Cores e fonte derivam da Foundation (--lia-foundation-*); aqui só há papéis, profundidade
-   e as peças reutilizadas pelas telas. */
+/* Material dos concepts originais, derivado dos papéis da Foundation. */
 .shell--concept {
+  --page-inset: var(--lia-space-5);
   --lc-bg: var(--lia-foundation-input);
-  --lc-pink: var(--lia-foundation-action);
-  --lc-pink-soft: var(--lia-foundation-action-hover);
-  --lc-text: var(--lia-foundation-text);
-  --lc-muted: var(--lia-foundation-muted);
-  --lc-ok: var(--lia-ok);
-  --lc-ok-bg: color-mix(in srgb, var(--lia-ok) 16%, var(--lc-bg));
+  --lc-pink: var(--lia-accent);
+  --lc-pink-soft: var(--lia-accent-soft);
+  --lc-text: var(--lia-text-primary);
+  --lc-muted: var(--lia-text-secondary);
+  --lc-ok: var(--lia-status-ready);
+  --lc-ok-bg: color-mix(in srgb, var(--lc-ok) 16%, var(--lc-bg));
   --lc-ink-on-ok: var(--lc-bg);
-  --lc-panel: linear-gradient(150deg, color-mix(in srgb, var(--lia-foundation-surface) 90%, var(--lc-pink)) 0%, color-mix(in srgb, var(--lia-foundation-background) 95%, var(--lc-pink)) 55%, var(--lia-foundation-background) 100%);
-  --lc-card: linear-gradient(140deg, color-mix(in srgb, var(--lia-foundation-surface) 93%, var(--lc-pink)), var(--lia-foundation-background));
+  --lc-panel: linear-gradient(150deg, color-mix(in srgb, var(--lia-bg-surface) 90%, var(--lc-pink)), color-mix(in srgb, var(--lia-bg-app) 95%, var(--lc-pink)) 55%, var(--lia-bg-app));
+  --lc-card: linear-gradient(140deg, color-mix(in srgb, var(--lia-bg-surface) 93%, var(--lc-pink)), var(--lia-bg-app));
   --lc-edge: color-mix(in srgb, var(--lc-pink) 18%, transparent);
   --lc-edge-strong: color-mix(in srgb, var(--lc-pink) 45%, transparent);
   --lc-tint: color-mix(in srgb, var(--lc-pink) 9%, transparent);
-  --lc-glow: 0 0 18px color-mix(in srgb, var(--lc-pink) 26%, transparent);
+  --lc-glow: 0 0 16px color-mix(in srgb, var(--lc-pink) 26%, transparent);
+  --lc-panel-shadow: inset 0 1px 0 color-mix(in srgb, var(--lc-text) 4%, transparent), 0 12px 32px color-mix(in srgb, var(--lc-bg) 60%, transparent);
   --lc-hand: 'Segoe Print', 'Ink Free', 'Segoe Script', cursive;
-  font-family: var(--lia-foundation-font);
+  font-family: var(--lia-font-family);
   background: var(--lc-bg);
   color: var(--lc-text);
 }
 
-/* ---- Moldura: barra de título, menu e estados ---------------------------- */
+/* Barra de título, menu e estados compartilhados. */
 .shell.shell--concept { grid-template-columns: 184px minmax(0, 1fr); grid-template-rows: 72px minmax(0, 1fr); }
-.shell.shell--concept .lia-titlebar { justify-content: space-between; background: linear-gradient(100deg, color-mix(in srgb, var(--lc-bg) 86%, var(--lc-pink)), var(--lc-bg) 55%, color-mix(in srgb, var(--lc-bg) 91%, var(--lc-pink))); border-bottom-color: var(--lc-edge); }
-.shell.shell--concept .brand-name { font-size: 24px; }
-.shell.shell--concept .sidebar { background: linear-gradient(180deg, color-mix(in srgb, var(--lc-bg) 96%, var(--lc-pink)), var(--lc-bg)); border-right-color: var(--lc-edge); padding: 14px 8px; }
-.shell.shell--concept .sidebar-nav { gap: 12px; }
-.shell.shell--concept .nav-item { min-height: 48px; border-radius: 9px; font-size: 14px; gap: 13px; padding-inline: 12px; }
-.shell.shell--concept .nav-icon { inline-size: 22px; block-size: 22px; color: var(--lc-muted); }
-.shell.shell--concept .nav-item.active { border-color: var(--lc-pink); background: linear-gradient(100deg, color-mix(in srgb, var(--lc-pink) 30%, var(--lc-bg)), color-mix(in srgb, var(--lc-pink) 10%, var(--lc-bg))); box-shadow: var(--lc-glow), inset 0 0 18px var(--lc-edge); font-weight: 600; }
-.shell.shell--concept .nav-item.active .nav-icon { color: var(--lc-pink); filter: drop-shadow(0 0 7px var(--lc-pink)); }
-.lc-status { display: contents; }
-.shell.shell--concept .lc-status { display: flex; align-items: center; gap: 12px; -webkit-app-region: no-drag; }
-.lc-chip, .shell.shell--concept .contextbar > * { display: flex; align-items: center; gap: 9px; min-height: 36px; box-sizing: border-box; padding: 0 16px; font-size: 12.5px; border: 1px solid var(--lc-edge); border-radius: 99px; background: var(--lc-tint); white-space: nowrap; }
-.lc-chip i { inline-size: 11px; block-size: 11px; border-radius: 50%; background: var(--lia-foundation-outline); }
-.lc-chip.on i { background: var(--lc-ok); box-shadow: 0 0 9px var(--lc-ok); }
-.shell.shell--concept .contextbar .lia-status-chip__label::first-letter { text-transform: uppercase; }
-.shell.shell--concept :is(button, input, select, textarea) { font-family: inherit; }
+.shell.shell--concept .lia-titlebar {
+  background: linear-gradient(100deg, color-mix(in srgb, var(--lc-bg) 86%, var(--lc-pink)), var(--lc-bg) 55%, color-mix(in srgb, var(--lc-bg) 91%, var(--lc-pink)));
+  border-bottom-color: var(--lc-edge);
+}
+.shell.shell--concept .sidebar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--lc-bg) 96%, var(--lc-pink)), var(--lc-bg));
+  border-right-color: var(--lc-edge);
+  padding: var(--lia-space-3) var(--lia-space-2);
+}
+.shell.shell--concept .sidebar-nav { gap: var(--lia-space-3); }
+.shell.shell--concept .sidebar-footer .nav-item { inline-size: 100%; }
+.shell.shell--concept .nav-item { min-height: 48px; border-radius: var(--lia-radius-sm); }
+.shell.shell--concept .nav-icon { inline-size: 24px; block-size: 24px; color: var(--lc-muted); }
+.shell.shell--concept .nav-item.active {
+  border-color: var(--lc-pink);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--lc-pink) 30%, var(--lc-bg)), color-mix(in srgb, var(--lc-pink) 10%, var(--lc-bg)));
+  box-shadow: var(--lc-glow), inset 0 0 16px var(--lc-edge);
+  font-weight: var(--lia-font-medium);
+}
+.shell.shell--concept .nav-item.active .nav-icon { color: var(--lc-pink); filter: drop-shadow(0 0 8px var(--lc-pink)); }
+.lc-status { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--lia-space-2); min-width: 0; -webkit-app-region: no-drag; }
+.shell--concept .lc-status .lia-status-chip {
+  min-block-size: 36px;
+  max-inline-size: 100%;
+  padding: 0 var(--lia-space-4);
+  background: var(--lc-tint);
+  border-color: var(--lc-edge);
+}
+.lc-status .lia-status-chip__dot { flex-shrink: 0; }
+.lc-status .lia-status-chip__label { overflow-wrap: anywhere; }
+.shell--concept :is(button, input, select, textarea) { font-family: inherit; }
+.shell--concept small { font-size: var(--lia-text-xs); }
 
-/* ---- Peças compartilhadas ------------------------------------------------ */
-.shell.shell--concept .lia-panel.lc-panel { background: var(--lc-panel); border: 1px solid var(--lc-edge); border-radius: 14px; padding: 14px 16px; min-width: 0; box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lc-text) 4%, transparent), 0 14px 34px color-mix(in srgb, var(--lc-bg) 60%, transparent); }
-.lc-card { background: var(--lc-card); border: 1px solid var(--lc-edge); border-radius: 11px; }
-.lc-heading { display: flex; align-items: center; gap: 18px; margin-block-end: 16px; min-width: 0; }
-.shell--concept .lc-heading h2 { margin: 0; font-size: 28px; line-height: 1.15; letter-spacing: -.025em; }
-.lc-heading p { margin: 4px 0 0; font-size: 13.5px; color: var(--lc-muted); }
-.shell--concept .lc-heading > svg { inline-size: 46px; block-size: 46px; color: var(--lc-pink); filter: drop-shadow(0 0 10px var(--lc-edge-strong)); }
-.lc-head { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.shell--concept .lc-head h3 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -.01em; }
-.lc-head p { margin: 0; color: var(--lc-muted); font-size: 12.5px; line-height: 1.4; }
-.shell--concept .lc-head__icon { color: var(--lc-pink); inline-size: 26px; block-size: 26px; filter: drop-shadow(0 0 7px var(--lc-edge-strong)); }
-.shell--concept .lc-head__icon--big { inline-size: 40px; block-size: 40px; align-self: flex-start; }
+/* Painéis, cartões de resumo e controles da visão geral. */
+.shell.shell--concept :is(.lia-panel.lc-panel, .ai-workspace .lia-panel, .stage--voice .lia-panel, .stage--diagnostics .lia-panel, .stage--config .lia-panel) {
+  min-width: 0;
+  background: var(--lc-panel);
+  border: 1px solid var(--lc-edge);
+  border-radius: var(--lia-radius-lg);
+  box-shadow: var(--lc-panel-shadow);
+}
+.shell.shell--concept .lia-panel.lc-panel { padding: var(--ov-panel-padding, var(--lia-space-4)); }
+.lc-card { background: var(--lc-card); border: 1px solid var(--lc-edge); border-radius: var(--lia-radius-md); }
+.lc-head { display: flex; align-items: center; gap: var(--lia-space-3); min-width: 0; }
+.shell--concept .lc-head h3 { margin: 0; font-size: var(--lia-text-lg); font-weight: var(--lia-font-bold); letter-spacing: -.01em; }
+.lc-head p { margin: 0; color: var(--lc-muted); font-size: var(--lia-text-xs); line-height: 1.4; }
+.shell--concept .lc-head__icon { color: var(--lc-pink); inline-size: 24px; block-size: 24px; filter: drop-shadow(0 0 8px var(--lc-edge-strong)); }
+.shell--concept .lc-head__icon--big { inline-size: 40px; block-size: 40px; }
 .lc-head__text { flex: 1; min-width: 0; }
-.shell--concept .lc-head h3.lc-title--big { font-size: 19px; }
-.lc-head--inline { margin-block-end: 10px; flex-wrap: wrap; column-gap: 12px; row-gap: 2px; }
-.shell.shell--concept .lc-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 14px 0 18px; font-size: 13px; color: var(--lc-text); background: var(--lc-tint); border: 1px solid var(--lc-edge-strong); border-radius: 9px; cursor: pointer; white-space: nowrap; }
+.shell--concept .lc-head h3.lc-title--big { font-size: var(--lia-text-heading-sm); }
+.lc-head--inline { margin-block-end: var(--lia-space-3); flex-wrap: wrap; row-gap: var(--lia-space-1); }
+.shell.shell--concept .lc-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--lia-space-2);
+  min-block-size: 36px;
+  padding: 0 var(--lia-space-3);
+  font-size: var(--lia-text-md);
+  color: var(--lc-text);
+  background: var(--lc-tint);
+  border: 1px solid var(--lc-edge-strong);
+  border-radius: var(--lia-radius-sm);
+  white-space: nowrap;
+}
 .shell.shell--concept .lc-button:hover:not(:disabled) { box-shadow: var(--lc-glow); border-color: var(--lc-pink); }
-.shell.shell--concept .lc-button--small { min-height: 30px; font-size: 12px; }
-.shell.shell--concept .lc-link { display: inline-flex; align-items: center; gap: 4px; justify-self: start; min-height: 24px; padding: 0; font-size: 12px; color: var(--lc-pink-soft); background: none; border: 0; cursor: pointer; }
-.lc-button .concept-icon, .lc-link .concept-icon { inline-size: 14px; block-size: 14px; }
-.lc-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 99px; font-size: 12px; color: var(--lc-muted); background: color-mix(in srgb, var(--lc-text) 4%, transparent); border: 1px solid color-mix(in srgb, var(--lc-text) 12%, transparent); }
-.lc-pill .concept-icon { inline-size: 13px; block-size: 13px; }
+.shell.shell--concept .lc-button--small { min-block-size: 36px; font-size: var(--lia-text-xs); }
+.shell.shell--concept .lc-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lia-space-1);
+  justify-self: start;
+  min-block-size: 24px;
+  padding: 0;
+  font-size: var(--lia-text-xs);
+  color: var(--lc-pink-soft);
+  background: none;
+  border: 0;
+}
+.lc-button .concept-icon, .lc-link .concept-icon { inline-size: 16px; block-size: 16px; }
+.lc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lia-space-1);
+  padding: 0 var(--lia-space-2);
+  min-block-size: 20px;
+  border-radius: var(--lia-radius-pill);
+  font-size: var(--lia-text-xs);
+  color: var(--lc-muted);
+  background: color-mix(in srgb, var(--lc-text) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lc-text) 12%, transparent);
+}
+.lc-pill .concept-icon { inline-size: 12px; block-size: 12px; }
 .lc-pill--ok { color: var(--lc-ok); background: var(--lc-ok-bg); border-color: color-mix(in srgb, var(--lc-ok) 30%, transparent); }
-.lc-orb { display: grid; place-items: center; flex: 0 0 auto; inline-size: 96px; block-size: 96px; border-radius: 16px; border: 1px solid var(--lc-edge-strong); background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--lc-pink) 28%, var(--lc-bg)), color-mix(in srgb, var(--lc-pink) 9%, var(--lc-bg)) 70%); box-shadow: var(--lc-glow); color: var(--lc-pink-soft); }
-.shell--concept .lc-orb .concept-icon { inline-size: 48px; block-size: 48px; filter: drop-shadow(0 0 10px var(--lc-pink)); }
-.lc-orb--small { inline-size: 70px; block-size: 70px; border-radius: 12px; color: var(--lc-pink); }
+.lc-orb {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  inline-size: 80px;
+  block-size: 80px;
+  border-radius: var(--lia-radius-lg);
+  border: 1px solid var(--lc-edge-strong);
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--lc-pink) 28%, var(--lc-bg)), color-mix(in srgb, var(--lc-pink) 9%, var(--lc-bg)) 70%);
+  box-shadow: var(--lc-glow);
+  color: var(--lc-pink-soft);
+}
+.shell--concept .lc-orb .concept-icon { inline-size: 48px; block-size: 48px; filter: drop-shadow(0 0 8px var(--lc-pink)); }
+.lc-orb--small { inline-size: 64px; block-size: 64px; border-radius: var(--lia-radius-md); color: var(--lc-pink); }
 .shell--concept .lc-orb--small .concept-icon { inline-size: 36px; block-size: 36px; }
 
-/* Frases manuscritas da personagem (decorativas, aria-hidden). */
-.lc-quote { position: fixed; z-index: 1; margin: 0; pointer-events: none; white-space: pre-line; font-family: var(--lc-hand); color: var(--lc-pink-soft); text-shadow: 0 0 10px var(--lc-pink), 0 1px 3px var(--lc-bg); rotate: -4deg; }
-.lc-quote--top { top: 90px; right: clamp(170px, 14vw, 240px); max-width: 300px; font-size: 12.5px; line-height: 1.45; }
+/* Personagem e frases decorativas na coluna lateral ampla. */
+.shell.shell--concept :is(.stage--ai, .stage--voice) { padding-inline-end: round(nearest, clamp(240px, 23vw, 332px), var(--lia-space-1)); }
+.shell.shell--concept :is(.stage--ai, .stage--voice) .editorial-art {
+  position: fixed;
+  inset: 72px 0 0 auto;
+  width: calc((100vw - 184px) * .46);
+  height: auto;
+  background: var(--lc-bg);
+  mask-image: linear-gradient(90deg, transparent 4%, var(--lia-editorial-mask) 40%);
+}
+.editorial-art img {
+  position: absolute;
+  inset: 11% auto auto 69%;
+  width: auto;
+  height: 74%;
+  max-width: none;
+  translate: -43% 0;
+  filter: saturate(1.06) contrast(1.03);
+  mask-image: linear-gradient(180deg, transparent, var(--lia-editorial-mask) 14%, var(--lia-editorial-mask) 78%, transparent);
+}
+.lc-quote {
+  position: fixed;
+  z-index: 1;
+  margin: 0;
+  pointer-events: none;
+  white-space: pre-line;
+  font-family: var(--lc-hand);
+  color: var(--lc-pink-soft);
+  text-shadow: 0 0 8px var(--lc-pink), 0 1px 4px var(--lc-bg);
+  rotate: -4deg;
+}
+.lc-quote--top { position: absolute; top: var(--page-inset); right: clamp(172px, 14vw, 240px); max-width: 300px; font-size: var(--lia-text-xs); line-height: 1.45; }
 .lc-quote--top span { display: block; text-align: end; }
-.lc-quote--side { top: 112px; right: 22px; max-width: 120px; font-size: 17px; line-height: 1.25; text-align: center; rotate: -9deg; }
-.stage--voice .lc-quote--card { white-space: pre-line; }
-.lc-quote--card { white-space: normal; right: 16px; bottom: 22px; max-width: 220px; padding: 12px 14px; font-size: 12.5px; line-height: 1.5; border: 1px solid var(--lc-edge); border-radius: 10px; background: color-mix(in srgb, var(--lc-bg) 82%, transparent); rotate: -2deg; }
-.lc-quote--card .concept-icon { inline-size: 14px; block-size: 14px; margin-inline-end: 6px; vertical-align: -2px; }
+.lc-quote--side { top: 112px; right: var(--lia-space-6); max-width: 120px; font-size: var(--lia-text-heading-sm); line-height: 1.25; text-align: center; rotate: -9deg; }
+.lc-quote--card {
+  right: var(--lia-space-4);
+  bottom: var(--lia-space-6);
+  max-width: 220px;
+  padding: var(--lia-space-3);
+  font-size: var(--lia-text-xs);
+  line-height: 1.5;
+  border: 1px solid var(--lc-edge);
+  border-radius: var(--lia-radius-md);
+  background: color-mix(in srgb, var(--lc-bg) 82%, transparent);
+  rotate: -2deg;
+}
+.stage--ai .lc-quote--card { white-space: normal; }
+.lc-quote--card .concept-icon { inline-size: 16px; block-size: 16px; margin-inline-end: var(--lia-space-1); vertical-align: middle; }
 
-/* ---- Personagem ao lado dos controles (IA & Recursos e Voz) -------------- */
-.shell.shell--concept :is(.stage--ai, .stage--voice) { padding: 18px clamp(240px, 23vw, 330px) 18px 20px; }
-.shell.shell--concept :is(.stage--ai, .stage--voice) .editorial-art { inset: 0 0 0 auto; width: 46%; height: 100%; opacity: 1; background: var(--lc-bg); mask-image: linear-gradient(90deg, transparent 4%, var(--lia-editorial-mask) 40%); }
-/* Rosto no terço superior da coluna, com tronco e mãos visíveis, sem ampliar a arte. */
-.shell.shell--concept :is(.stage--ai, .stage--voice) .editorial-art img { position: absolute; left: 69%; top: 11%; width: auto; height: 74%; max-width: none; translate: -43% 0; filter: saturate(1.06) contrast(1.03); mask-image: linear-gradient(180deg, transparent, var(--lia-editorial-mask) 14%, var(--lia-editorial-mask) 78%, transparent); }
-
-/* ---- IA & Recursos ------------------------------------------------------- */
-/* A visão geral ocupa a altura da janela, como no concept. */
-.shell.shell--concept .ai-resources:has(.ov) { display: flex; flex-direction: column; min-height: 100%; }
-.shell.shell--concept .ai-resources .ov { flex: 1; grid-template-rows: auto auto minmax(max-content, 1fr); max-height: 760px; }
-.shell.shell--concept .ai-workspace .lia-panel { background: var(--lc-panel); border-color: var(--lc-edge); border-radius: 14px; }
+/* IA & Recursos e formulário de conexão. */
+.shell--concept .ai-resources > .editorial-heading { margin-block-end: var(--lia-space-3); }
 .shell.shell--concept .ai-workspace .provider-card { background: var(--lc-card); border-color: var(--lc-edge); }
 .shell.shell--concept .ai-workspace .provider-card.active { border-color: var(--lc-pink); box-shadow: var(--lc-glow); }
 .shell.shell--concept .ai-form :is(input:not([type='checkbox']), select) { background: var(--lc-bg); border-color: var(--lc-edge); }
-.shell.shell--concept .ai-workspace .hint { color: var(--lc-muted); }
-.shell.shell--concept .lc-current { margin: 0 0 10px; font-size: 13px; color: var(--lc-muted); overflow-wrap: anywhere; }
-.shell.shell--concept .lc-current strong { color: var(--lc-text); }
-/* Indisponível continua legível: sem opacidade sobre o texto secundário. */
+.shell--concept .ai-workspace .hint { color: var(--lc-muted); }
+.shell--concept .lc-current { margin: 0 0 var(--lia-space-2); font-size: var(--lia-text-sm); color: var(--lc-muted); overflow-wrap: anywhere; }
+.shell--concept .lc-current strong { color: var(--lc-text); }
 .shell.shell--concept .ai-workspace .provider-card.unavailable { opacity: 1; border-style: dashed; color: var(--lc-muted); }
-.shell.shell--concept .lc-back { display: inline-flex; align-items: center; gap: 6px; margin-block-end: 8px; }
+.shell.shell--concept .lc-back { display: inline-flex; align-items: center; gap: var(--lia-space-2); margin-block-end: var(--lia-space-2); }
+
+/* Voz, Diagnósticos e Configuração. */
+.shell.shell--concept :is(.stage--voice, .stage--config) :is(input:not([type='checkbox'], [type='radio']), select, textarea) { background: var(--lc-bg); border: 1px solid var(--lc-edge); border-radius: var(--lia-radius-sm); }
+.shell.shell--concept :is(.stage--voice, .stage--diagnostics, .stage--config) .lia-button:not(.lia-button--primary) { border-color: var(--lc-edge-strong); background: var(--lc-tint); }
+.shell--concept :is(.stage--diagnostics, .stage--config) h3 { display: flex; align-items: center; gap: var(--lia-space-2); font-size: var(--lia-text-lg); }
+.shell--concept :is(.stage--diagnostics, .stage--config) h3::before { content: ''; flex: 0 0 auto; width: 4px; height: 16px; border-radius: var(--lia-radius-pill); background: var(--lc-pink); box-shadow: var(--lc-glow); }
+
+.shell.shell--concept .stage--voice .voice { gap: var(--lia-space-3); max-width: 760px; }
+.shell.shell--concept .stage--voice .voice-workspace { grid-template-columns: minmax(0, 1fr); gap: var(--lia-space-3); }
+.shell.shell--concept .stage--voice .voice-stack { gap: var(--lia-space-3); }
+.shell.shell--concept .stage--voice .voice-selection { padding: var(--lia-space-2) var(--lia-space-4); }
+.shell.shell--concept .stage--voice .voice-selection .selected-voice { margin: 0; font-size: var(--lia-text-lg); }
+.shell.shell--concept .stage--voice .voice-engine { padding-block: var(--lia-space-4); }
+.shell--concept .stage--voice .voice-engine h3 { display: flex; align-items: center; gap: var(--lia-space-3); font-size: var(--lia-text-heading-sm); }
+.shell--concept .stage--voice .voice-engine h3 .concept-icon { inline-size: 24px; block-size: 24px; color: var(--lc-pink); }
+.shell--concept .stage--voice .engine-row { padding: var(--lia-space-3); border: 1px solid var(--lc-edge); border-radius: var(--lia-radius-md); background: var(--lc-card); }
+.shell--concept .stage--voice .engine-name { font-size: var(--lia-text-heading-sm); font-weight: var(--lia-font-bold); }
+.shell--concept .stage--voice .engine-art { display: grid; place-items: center; inline-size: 52px; block-size: 52px; border: 1px solid var(--lc-pink); border-radius: var(--lia-radius-md); color: var(--lc-pink); background: var(--lc-tint); box-shadow: var(--lc-glow); }
+.shell--concept .stage--voice .engine-art .concept-icon { inline-size: 32px; block-size: 32px; }
+.shell--concept .stage--voice .selected-mark { color: var(--lc-ok); background: var(--lc-ok-bg); }
+.shell--concept .stage--voice .choice { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--lia-space-3); align-content: center; background: var(--lc-card); border-color: var(--lc-edge); padding-inline-end: 40px; }
+.shell--concept .stage--voice .choice input { position: absolute; inset: var(--lia-space-3) var(--lia-space-3) auto auto; margin: 0; }
+.shell--concept .stage--voice .choice.active { border-color: var(--lc-pink); box-shadow: var(--lc-glow); }
+.shell--concept .stage--voice .choice strong { font-size: var(--lia-text-md); }
+.shell--concept .stage--voice .choice > .concept-icon { grid-row: 1 / span 2; align-self: center; inline-size: 32px; block-size: 32px; color: var(--lc-pink); }
+.shell.shell--concept .stage--voice .speech-settings { background: var(--lc-panel); border-color: var(--lc-edge); border-radius: var(--lia-radius-md); padding: var(--lia-space-3) var(--lia-space-4); }
+.shell.shell--concept .stage--voice .voice-stack > .speech-settings + .speech-settings { margin-block-start: calc(-1 * var(--lia-space-3)); border-start-start-radius: 0; border-start-end-radius: 0; }
+.shell.shell--concept .stage--voice .voice-stack > .speech-settings:has(+ .speech-settings) { border-end-start-radius: 0; border-end-end-radius: 0; }
+.shell.shell--concept .stage--voice .voice-sections a { text-decoration: none; font-weight: var(--lia-font-medium); border-color: transparent; background: none; color: var(--lc-pink-soft); }
+.shell.shell--concept .stage--voice .voice-sections a:hover { border-color: var(--lc-pink); }
+.shell.shell--concept .stage--voice .voice-sections a::after { content: ' \2193' / ''; }
+.shell--concept .stage--voice :is(.voice-stack-title, #voice-recognition-title) { padding-inline-start: var(--lia-space-2); border-inline-start: 4px solid var(--lc-pink); font-size: var(--lia-text-heading-sm); line-height: 1.2; }
+
+.shell.shell--concept .stage--config .config { max-width: 1000px; }
+.shell--concept .stage--config .config-grid > * { align-self: stretch; }
+@media (min-width: 1200px) {
+  .shell.shell--concept .stage--config .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+
+/* No primeiro uso, a escolha de como começar tem prioridade sobre abrir a conversa. */
+.shell--concept .home:has(.home-first-run) .home-composition .lia-button--primary { background: var(--lc-tint); color: var(--lc-text); border: 1px solid var(--lc-edge-strong); box-shadow: none; }
+.shell--concept .home-first-run { border: 1px solid var(--lc-pink); box-shadow: var(--lc-glow); }
 
 @media (max-width: 1250px) {
   .lc-quote--top { display: none; }
 }
 @media (max-width: 1080px) {
-  .shell.shell--concept { grid-template-columns: 150px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr); }
-  .shell.shell--concept .brand-name { font-size: 19px; }
-  .shell.shell--concept .nav-item { gap: 8px; padding-inline: 8px; font-size: 12.5px; }
-  .shell.shell--concept .lc-status { gap: 6px; }
-  .lc-chip, .shell.shell--concept .contextbar > * { padding: 0 9px; min-height: 30px; font-size: 11px; gap: 6px; }
-  .lc-quote--card { display: none; }
-  .shell.shell--concept :is(.stage--ai, .stage--voice) { padding: 14px; }
-  /* Medalhão no cabeçalho, com a frase ao lado: a personagem segue presente sem cobrir controles. */
-  .shell.shell--concept :is(.stage--ai, .stage--voice) .editorial-art { inset: 4px 18px auto auto; width: 62px; height: 62px; z-index: 2; overflow: hidden; border: 1px solid var(--lc-pink); border-radius: 50%; box-shadow: var(--lc-glow); mask-image: none; }
-  .shell.shell--concept :is(.stage--ai, .stage--voice) .editorial-art img { left: -83px; top: -15px; width: 268px; height: 151px; translate: none; mask-image: none; }
-  .lc-quote--side { top: 74px; right: 98px; max-width: 170px; font-size: 13px; }
-  .shell--concept .lc-heading { margin-block-end: 8px; gap: 12px; }
-  .shell--concept .lc-heading > svg { inline-size: 36px; block-size: 36px; }
-  .shell--concept .lc-heading h2 { font-size: 22px; }
-  .shell--concept .lc-heading p { font-size: 12px; margin-top: 1px; }
+  .shell.shell--concept { --page-inset: var(--lia-space-4); grid-template-columns: 148px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr); }
+  .shell.shell--concept .brand-name { font-size: var(--lia-text-heading-sm); }
+  .shell.shell--concept .nav-item { gap: var(--lia-space-2); padding-inline: var(--lia-space-2); font-size: var(--lia-text-xs); }
+  .shell--concept .lc-status .lia-status-chip { padding: 0 var(--lia-space-2); min-block-size: 28px; font-size: var(--lia-text-2xs); gap: var(--lia-space-1); }
+  .lc-quote { display: none; }
+  .shell.shell--concept :is(.stage--ai, .stage--voice) { padding-inline-end: var(--page-inset); }
+  .shell.shell--concept :is(.stage--ai, .stage--voice) .editorial-art { display: none; }
+  .shell.shell--concept .stage--voice .voice-engine { padding-block: var(--lia-space-2); }
+  .shell--concept .stage--voice .voice-engine h3 { margin-block-end: var(--lia-space-2); font-size: var(--lia-text-lg); }
+  .shell--concept .stage--voice .voice-engine .readiness { margin-block-end: var(--lia-space-2); }
+  .shell--concept .stage--voice .engine-row { padding: var(--lia-space-2); }
+  .shell--concept .stage--voice .engine-art { inline-size: 36px; block-size: 36px; }
+  .shell--concept .stage--voice .engine-art .concept-icon { inline-size: 20px; block-size: 20px; }
 }
 @media (max-width: 760px) {
   .shell.shell--concept { grid-template-columns: 64px minmax(0, 1fr); }
-  .lc-chip, .lc-quote { display: none; }
+  .shell.shell--concept .nav-item { justify-content: center; }
+}
+@media (max-width: 640px) {
+  .shell.shell--concept { grid-template-rows: minmax(64px, auto) minmax(0, 1fr); }
 }
 @media (forced-colors: active) {
-  .shell--concept { --lc-edge: CanvasText; --lc-edge-strong: Highlight; }
+  .shell--concept { --lc-edge: CanvasText; --lc-edge-strong: Highlight; --lc-ink-on-ok: Canvas; --lc-panel-shadow: none; }
+  .shell.shell--concept .nav-item.active { border-color: Highlight; }
   .lc-card, .lc-orb, .lc-pill { border: 1px solid CanvasText; }
+  .lc-pill--ok .concept-icon { forced-color-adjust: none; color: CanvasText; }
   .lc-quote { display: none; }
-}
-
-/* ---- Voz, Diagnósticos e Configuração: mesmo material, composição própria -- */
-.shell--concept .editorial-heading { align-items: center; gap: 18px; margin-block-end: 16px; }
-.shell--concept .editorial-heading > svg, .shell--concept .diag-heading-copy > svg { box-sizing: border-box; width: 46px; height: 46px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--lc-pink); filter: drop-shadow(0 0 10px var(--lc-edge-strong)); }
-.shell--concept .editorial-heading h2 { font-size: 28px; line-height: 1.15; }
-.shell--concept .editorial-heading p { color: var(--lc-muted); font-size: 13.5px; }
-.shell.shell--concept :is(.stage--voice, .stage--diagnostics, .stage--config) .lia-panel { background: var(--lc-panel); border: 1px solid var(--lc-edge); border-radius: 14px; box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lc-text) 4%, transparent), 0 14px 34px color-mix(in srgb, var(--lc-bg) 60%, transparent); }
-.shell.shell--concept :is(.stage--voice, .stage--config) :is(input:not([type='checkbox'], [type='radio']), select, textarea) { background: var(--lc-bg); border: 1px solid var(--lc-edge); border-radius: 9px; }
-.shell.shell--concept :is(.stage--voice, .stage--diagnostics, .stage--config) .lia-button:not(.lia-button--primary) { border-color: var(--lc-edge-strong); background: var(--lc-tint); }
-.shell--concept :is(.stage--diagnostics, .stage--config) h3 { display: flex; align-items: center; gap: 10px; font-size: 16px; }
-.shell--concept :is(.stage--diagnostics, .stage--config) h3::before { content: ''; flex: 0 0 auto; width: 4px; height: 18px; border-radius: 99px; background: var(--lc-pink); box-shadow: var(--lc-glow); }
-
-/* Voz (concept 03): coluna única de blocos, personagem à direita. */
-.shell.shell--concept .stage--voice .voice { gap: 12px; max-width: 760px; }
-.shell.shell--concept .stage--voice .voice-workspace { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.shell.shell--concept .stage--voice .voice-stack { gap: 12px; }
-.shell.shell--concept .stage--voice .voice-header { margin: 0; }
-.shell.shell--concept .stage--voice .voice-selection { padding: 12px 16px; }
-.shell--concept .stage--voice .voice-engine h3 { display: flex; align-items: center; gap: 12px; font-size: 17px; }
-.shell--concept .stage--voice .engine-row { padding: 12px 14px; border: 1px solid var(--lc-edge); border-radius: 11px; background: var(--lc-card); }
-.shell--concept .stage--voice .engine-name { font-size: 18px; font-weight: 700; }
-.shell--concept .stage--voice .selected-mark { color: var(--lc-ok); background: var(--lc-ok-bg); }
-.shell--concept .stage--voice .choice { position: relative; background: var(--lc-card); border-color: var(--lc-edge); padding-inline-end: 40px; }
-.shell--concept .stage--voice .choice input { position: absolute; inset: 14px 14px auto auto; margin: 0; }
-.shell--concept .stage--voice .choice.active { border-color: var(--lc-pink); box-shadow: var(--lc-glow); }
-.shell--concept .stage--voice .choice strong { font-size: 14px; }
-.shell.shell--concept .stage--voice .speech-settings { background: var(--lc-panel); border-color: var(--lc-edge); border-radius: 12px; padding: 13px 16px; }
-
-/* Configuração: dois painéis lado a lado quando há largura. */
-.shell.shell--concept .stage--config .config { max-width: 1000px; }
-@media (min-width: 1200px) {
-  .shell.shell--concept .stage--config .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-}
-@media (max-width: 1080px) {
-  .shell--concept .editorial-heading { gap: 12px; margin-block-end: 10px; }
-  .shell--concept .editorial-heading > svg, .shell--concept .diag-heading-copy > svg { width: 36px; height: 36px; }
-  .shell--concept .editorial-heading h2 { font-size: 22px; }
-  .shell--concept .editorial-heading p { font-size: 12px; }
-}
-
-/* Voz: atalhos como botões e títulos de seção com a mesma marca dos painéis. */
-.shell.shell--concept .stage--voice .voice-sections a { text-decoration: none; font-weight: 600; color: var(--lc-text); }
-.shell.shell--concept .stage--voice .voice-sections a:hover { border-color: var(--lc-pink); color: var(--lc-pink-soft); }
-.shell--concept .stage--voice .voice-stack-title,
-.shell--concept .stage--voice #voice-recognition-title { padding-inline-start: 11px; border-inline-start: 3px solid var(--lc-pink); line-height: 1.2; }
-
-/* Rolagem (revisão independente): o retrato fica parado; a frase do topo rola com o cabeçalho. */
-.shell.shell--concept :is(.stage--ai, .stage--voice) { position: relative; }
-.lc-quote--top { position: absolute; top: 18px; }
-@media (min-width: 1081px) {
-  .shell.shell--concept :is(.stage--ai, .stage--voice) .editorial-art { position: fixed; inset: 72px 0 0 auto; width: calc((100vw - 184px) * .46); height: auto; }
-}
-@media (max-width: 1080px) {
-  .lc-quote--side { position: absolute; }
-  .shell.shell--concept .lc-quote--side { top: 10px; }
-}
-.shell--concept .stage--config .config-grid > * { align-self: stretch; }
-
-/* Voz (concept 03): motor com selo grande, escolhas com ícone, avançados como um só grupo. */
-.shell--concept .stage--voice .voice-engine h3 .concept-icon { inline-size: 26px; block-size: 26px; color: var(--lc-pink); }
-.shell--concept .stage--voice .engine-art { display: grid; place-items: center; inline-size: 52px; block-size: 52px; border: 1px solid var(--lc-pink); border-radius: 11px; color: var(--lc-pink); background: var(--lc-tint); box-shadow: var(--lc-glow); }
-.shell--concept .stage--voice .engine-art .concept-icon { inline-size: 30px; block-size: 30px; }
-.shell--concept .stage--voice .choice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; align-content: center; }
-.shell--concept .stage--voice .choice > .concept-icon { grid-row: 1 / span 2; align-self: center; inline-size: 30px; block-size: 30px; color: var(--lc-pink); }
-.shell.shell--concept .stage--voice .voice-stack > .speech-settings + .speech-settings { margin-block-start: -12px; border-start-start-radius: 0; border-start-end-radius: 0; }
-.shell.shell--concept .stage--voice .voice-stack > .speech-settings:has(+ .speech-settings) { border-end-start-radius: 0; border-end-end-radius: 0; }
-.shell.shell--concept .stage--voice .voice-selection .selected-voice { margin: 0; font-size: 16px; }
-.shell.shell--concept .stage--voice .voice-selection { padding-block: 8px; }
-.shell.shell--concept .stage--voice .voice-engine { padding-block: 14px; }
-
-.shell--concept .stage--voice .field-note { font-size: 13px; }
-.shell--concept .stage--voice .lc-quote--card { font-size: 13.5px; }
-
-/* Primeiro uso: enquanto a escolha está pendente, ela é a ação principal da tela. */
-.shell--concept .home:has(.home-first-run) .home-composition .lia-button--primary { background: var(--lc-tint); color: var(--lc-text); border: 1px solid var(--lc-edge-strong); box-shadow: none; }
-.shell--concept .home-first-run { border: 1px solid var(--lc-pink); box-shadow: var(--lc-glow); }
-
-/* Voz: Fala e Escuta são atalhos de seção, não ações. */
-.shell.shell--concept .stage--voice .voice-sections a { border-color: transparent; background: none; color: var(--lc-pink-soft); }
-.shell.shell--concept .stage--voice .voice-sections a::after { content: ' \2193' / ''; }
-@media (max-width: 1080px) {
-  .shell.shell--concept .stage--voice .voice-engine { padding-block: 8px; }
-  .shell--concept .stage--voice .voice-engine h3 { margin-block-end: 6px; font-size: 15px; }
-  .shell--concept .stage--voice .voice-engine .readiness { margin-block-end: 6px; }
-  .shell--concept .stage--voice .engine-row { padding: 6px 10px; }
-  .shell--concept .stage--voice .engine-art { inline-size: 34px; block-size: 34px; }
-  .shell--concept .stage--voice .engine-art .concept-icon { inline-size: 20px; block-size: 20px; }
 }
