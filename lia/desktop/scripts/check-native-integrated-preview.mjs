@@ -167,12 +167,11 @@ try {
   const endpoint = 'http://127.0.0.1:' + server.address().port + '/v1'
   let page = await launch()
   report.phase = 'first-use'
-  await page.getByRole('button', { name: /^Somente texto/ }).click()
-  report.checks.firstUse = true
+  const firstRun = page.locator('.home-first-run')
+  await firstRun.getByRole('heading', { name: 'Como a Lia vai pensar?', exact: true }).waitFor()
+  await button(page, 'Neste computador').click()
 
   report.phase = 'setup'
-  await button(page, 'IA & Recursos').click()
-  await page.getByRole('button', { name: /^IA local/ }).click()
   await page.getByLabel('Endereço do serviço', { exact: true }).fill(endpoint)
   const confirm = page.getByRole('checkbox', { name: /Confirmo que este endereço/ })
   if (await confirm.isVisible())
@@ -187,10 +186,19 @@ try {
   await page.getByText('Conversa de texto verificada. O modelo local retornou uma resposta.', { exact: true }).waitFor()
   assert.ok(calls.models >= 1)
   assert.equal(calls.setup, 1)
+
+  report.phase = 'first-use'
+  await button(page, 'Continuar para voz').click()
+  await button(page, 'Somente texto').click()
+  await button(page, 'Abrir conversa').waitFor()
+  await button(page, 'Deixar a conversa para depois').click()
+  await firstRun.waitFor({ state: 'detached' })
   const preferences = JSON.parse(await readFile(join(product, 'lia-product.json'), 'utf8'))
   assert.equal(preferences.provider.chat.preferred.modelId, model)
   assert.equal(preferences.voice.enabled, false)
+  assert.equal(preferences.setup.completed, true)
   report.checks.setup = true
+  report.checks.firstUse = true
 
   report.phase = 'first-conversation'
   await button(page, 'Início').click()

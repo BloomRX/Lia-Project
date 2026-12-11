@@ -88,23 +88,20 @@ try {
     report.captures.push({ name, width, height, sha256: createHash('sha256').update(await readFile(file)).digest('hex') })
   }
 
+  const firstRun = page.locator('.home-first-run')
+  await firstRun.getByRole('heading', { name: 'Como a Lia vai pensar?', exact: true }).waitFor()
+  await button('Neste computador').waitFor()
+  await button('Um serviço na internet').waitFor()
   if (scale === 1) {
-    await page.getByRole('heading', { name: 'Como você quer começar?' }).waitFor()
     await page.locator('.home-hero-image').evaluate(image => image.decode())
     for (const [width, height, size] of sizes) {
       await resize(width, height)
-      const [full, text] = await Promise.all([
-        page.getByRole('button', { name: /^Texto e voz/ }).boundingBox(),
-        page.getByRole('button', { name: /^Somente texto/ }).boundingBox(),
-      ])
-      assert.ok(full && text)
-      assert.ok(Math.abs(full.height - text.height) <= 1)
-      await capture('home-primeiro-uso-' + size + '.png', width, height)
+      await capture('home-primeiro-uso-passo1-' + size + '.png', width, height)
     }
-    report.checks.firstUseOptionsAligned = true
   }
 
-  await page.getByRole('button', { name: /^Somente texto/ }).click()
+  await button('Configurar depois').click()
+  await button('Continuar configuração').waitFor()
   if (scale === 1) {
     await button('Configurar IA').waitFor()
     for (const [width, height, size] of sizes) {
@@ -112,8 +109,12 @@ try {
       await capture('home-sem-ia-' + size + '.png', width, height)
     }
   }
+  await button('Continuar configuração').click()
+  await firstRun.getByRole('button', { name: 'Neste computador', exact: true }).waitFor()
   await button('IA & Recursos').click()
-  await page.getByRole('button', { name: /^IA local/ }).click()
+  await button('Neste computador').waitFor()
+  assert.equal(await page.locator('.provider-card, #ai-address').count(), 0)
+  await button('Neste computador').click()
   await page.getByLabel('Endereço do serviço', { exact: true }).fill('http://127.0.0.1:' + server.address().port + '/v1')
   const confirm = page.getByRole('checkbox', { name: /Confirmo que este endereço/ })
   if (await confirm.isVisible())
@@ -139,6 +140,25 @@ try {
   await page.getByText('Conversa de texto verificada. O modelo local retornou uma resposta.', { exact: true }).waitFor()
   if (scale === 1)
     report.checks.connectionTestRecovers = true
+
+  await button('Continuar para voz').click()
+  await button('Somente texto').waitFor()
+  if (scale === 1) {
+    for (const [width, height] of sizes) {
+      await resize(width, height)
+      const [full, text] = await Promise.all([
+        button('Texto e voz').boundingBox(),
+        button('Somente texto').boundingBox(),
+      ])
+      assert.ok(full && text)
+      assert.ok(Math.abs(full.height - text.height) <= 1)
+    }
+    report.checks.firstUseOptionsAligned = true
+  }
+  await button('Somente texto').click()
+  await button('Abrir conversa').waitFor()
+  await button('Deixar a conversa para depois').click()
+  await firstRun.waitFor({ state: 'detached' })
 
   const views = [
     { nav: 'Configuração', id: 'configuracao', selector: '#configuration-title' },
