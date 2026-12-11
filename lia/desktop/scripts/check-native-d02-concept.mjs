@@ -67,16 +67,32 @@ try {
   }
   const sizes = [[1320, 860, 'wide'], [880, 660, 'compact']]
 
-  await page.getByRole('button', { name: /^Somente texto/ }).click()
   await button('IA & Recursos').click()
-  await page.getByRole('button', { name: /^IA local/ }).waitFor()
+  await button('Neste computador').waitFor()
   await page.locator('.editorial-art img').evaluate(image => image.decode())
+  assert.equal(await page.locator('.provider-card, #ai-address').count(), 0)
+  const fresh = await page.evaluate(async () => {
+    const api = window.liaApi
+    const catalog = await api.aiProviders()
+    const states = await Promise.all(catalog.filter(item => item.availability === 'ready').map(item => api.aiConnectionGet(item.definitionId)))
+    const product = await api.productConfig()
+    return { attached: states.some(state => state.ok === false || state.selected || state.connectionId), model: !!product.snapshot?.provider?.chat?.preferred }
+  })
+  assert.deepEqual(fresh, { attached: false, model: false })
+  report.checks.cleanProfile = true
   for (const [width, height, size] of sizes) {
     await resize(width, height)
     await capture('d02-configuracao-primeiro-uso-' + size)
+    await measure('first-use-' + size)
+    assert.ok(report.checks['first-use-' + size].horizontalOverflow <= 1)
   }
   await resize(1320, 860)
-  await page.getByRole('button', { name: /^IA local/ }).click()
+  await button('Um serviço na internet').click()
+  await page.locator('.provider-card').first().waitFor()
+  assert.equal(await page.locator('.provider-card[aria-pressed=true], #ai-address').count(), 0)
+  report.checks.onlineRequiresExplicitService = true
+  await button('Voltar às opções de IA').click()
+  await button('Neste computador').click()
   await page.getByLabel('Endereço do serviço', { exact: true }).fill('http://127.0.0.1:' + server.address().port + '/v1')
   const confirm = page.getByRole('checkbox', { name: /Confirmo que este endereço/ })
   if (await confirm.isVisible())
@@ -127,6 +143,7 @@ try {
   report.checks.persistedAfterNavigation = true
   report.checks.unnamedButtons = await page.evaluate(() => [...document.querySelectorAll('button')]
     .filter(element => !(element.getAttribute('aria-label') || element.textContent.trim())).length)
+  assert.equal(report.checks.unnamedButtons, 0)
   report.checks.metrics = await app.evaluate(({ app }) => ({
     processes: app.getAppMetrics().length,
     workingSetMiB: Math.round(app.getAppMetrics().reduce((total, item) => total + item.memory.workingSetSize, 0) / 1024),

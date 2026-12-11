@@ -56,7 +56,7 @@ describe('app shell structure (8.0A-2)', () => {
     expect(source).toContain('sidebar-footer')
     // The footer gear opens the SAME config page - destination preserved.
     const footerAt = source.indexOf('sidebar-footer')
-    expect(source.slice(footerAt)).toContain('@click="page = \'config\'"')
+    expect(source.slice(footerAt)).toContain('@click="navigate(\'config\')"')
     expect(source.slice(footerAt)).toContain(':aria-label="text.settings"')
     // And settings never sits inside the context bar.
     const contextBar = source.slice(source.indexOf('class="lc-status"'), source.indexOf('</header>'))
@@ -133,9 +133,10 @@ describe('app shell structure (8.0A-2)', () => {
     expect(source).toContain(':is="current"')
     expect(source).toContain(':status="status"')
     expect(source).toContain(':api="api"')
-    expect(source).toContain('@refresh="refresh"')
+    expect(source).toContain('@refresh="page === \'ai\' ? refreshAfterAiSave() : refresh()"')
     expect(source).toContain(':language="language === undefined ? undefined : locale"')
-    expect(source).toContain('v-bind="page === \'home\' ? { readiness, setup, statusFailed, statusPending } : page === \'ai\' ? { statusPending } : {}"')
+    expect(source).toContain('? { readiness, setup, setupPending, statusFailed, statusPending, step, firstRunOpen, progress')
+    expect(source).toContain(": page === 'ai' ? { statusPending, aiEntry, settingUpIntelligence } : {}")
     expect(source).toContain('@open-diagnostics="openContent(\'diagnostics\')"')
     expect(source).toContain('@open-voice="openContent(\'voice\')"')
     expect(source).toContain('content.value?.focus()')

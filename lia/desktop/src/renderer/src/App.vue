@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { AiSource, FirstRunProgress } from './views/home-vm'
+
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import portrait from '../../../../assets/character/LiaHeroImage.png'
@@ -13,6 +15,7 @@ import VoiceView from './views/VoiceView.vue'
 
 import { LIA_VOICE_READINESS_EVENT, voiceStatusChipVariant, voiceStatusChipVm } from './components/voice-engine-card.vm'
 import { pickVoiceEngineLocale } from './voice-engine-strings'
+import { firstRunFromSavedConnections, firstRunPanelVisible, firstRunStep, offersLocalAi, readFirstRunProgress, writeFirstRunProgress } from './views/home-vm'
 
 type Page = 'config' | 'diagnostics' | 'home' | 'voice' | 'ai'
 
@@ -29,6 +32,17 @@ const language = ref<string | undefined>(undefined)
 // config snapshot the shell already fetches (no second source, no direct
 // file reads). Home decides what to show with it; nothing is gated by it.
 const setup = ref<{ completed?: boolean } | undefined>(undefined)
+const setupPending = ref(true)
+const hasChatModel = ref(false)
+const progress = ref<FirstRunProgress>()
+try {
+  progress.value = readFirstRunProgress(window.localStorage)
+}
+catch { /* The Launcher is still usable if profile storage is unavailable. */ }
+const firstRunOpen = ref(!progress.value)
+const progressFailed = ref(false)
+const aiEntry = ref<Extract<FirstRunProgress, { step: 1 }>>()
+const localAiAvailable = ref(false)
 const logLines = reactive<string[]>([])
 
 const api = computed(() => (window as any).liaApi)
@@ -54,13 +68,113 @@ async function refreshConfig() {
   const request = ++configRequest
   try {
     const config = await api.value?.productConfig?.()
-    if (request !== configRequest || config?.status !== 'ok')
+    if (request !== configRequest || (config?.status !== 'ok' && config?.status !== 'missing'))
       return
-    language.value = config?.snapshot?.preferences?.language
-    setup.value = config?.snapshot?.setup
+    if (config.status === 'ok') {
+      language.value = config?.snapshot?.preferences?.language
+      setup.value = config?.snapshot?.setup
+    }
+    hasChatModel.value = !!config?.snapshot?.provider?.chat?.preferred?.modelId
   }
   catch {
     // Preserve the last saved locale if the document cannot be read.
+  }
+}
+
+const step = computed(() => firstRunStep(progress.value, hasChatModel.value || status.value?.ai?.ready === true))
+const settingUpIntelligence = computed(() => !setupPending.value && firstRunPanelVisible(setup.value) && (progress.value?.step ?? 1) === 1)
+
+function rememberProgress(value?: FirstRunProgress) {
+  progress.value = value
+  try {
+    writeFirstRunProgress(window.localStorage, value)
+    progressFailed.value = false
+  }
+  catch {
+    progressFailed.value = true
+  }
+}
+
+function finishFirstRun() {
+  setup.value = { completed: true }
+  rememberProgress()
+}
+
+function openAiForSetup(source: AiSource, providerId?: string) {
+  const entry: FirstRunProgress = { step: 1, source, providerId }
+  rememberProgress(entry)
+  openContent('ai')
+  aiEntry.value = entry
+}
+
+function resumeSetup() {
+  const saved = progress.value
+  if (step.value === 1 && saved?.step === 1 && saved.source) {
+    openAiForSetup(saved.source, saved.providerId)
+    return
+  }
+  firstRunOpen.value = true
+}
+
+function deferSetup() {
+  if (firstRunPanelVisible(setup.value)) {
+    rememberProgress(progress.value?.step === step.value ? progress.value : { step: step.value })
+    firstRunOpen.value = false
+  }
+  if (page.value === 'ai')
+    openContent('home')
+}
+
+function rememberAiChoice(source?: AiSource, providerId?: string) {
+  if (!settingUpIntelligence.value)
+    return
+  rememberProgress({ step: 1, source, providerId })
+  firstRunOpen.value = false
+}
+
+function continueToVoice() {
+  rememberProgress({ step: 2 })
+  firstRunOpen.value = true
+  openContent('home', false)
+  void nextTick(() => content.value?.querySelector<HTMLElement>('.home-first-run-title')?.focus())
+}
+
+function refreshAfterAiSave() {
+  void refresh()
+  void refreshConfig()
+}
+
+async function initializeSetup() {
+  await refreshConfig()
+  try {
+    if (!firstRunPanelVisible(setup.value))
+      return
+    const catalog = await api.value?.aiProviders?.()
+    localAiAvailable.value = offersLocalAi(catalog)
+    if (progress.value)
+      return
+    if (hasChatModel.value) {
+      progress.value = { step: 2 }
+      firstRunOpen.value = false
+      return
+    }
+    if (!Array.isArray(catalog))
+      return
+    // Older profiles can have an address saved with no model or checkpoint.
+    // Inspect only the non-secret metadata exposed by the existing bridge.
+    const saved = await Promise.allSettled(catalog.filter(provider => provider.availability === 'ready').map(async (provider) => {
+      const connection = await api.value.aiConnectionGet(provider.definitionId)
+      return connection?.connectionId && !connection.modelId ? provider : undefined
+    }))
+    const unfinished = firstRunFromSavedConnections(saved.flatMap(row => row.status === 'fulfilled' && row.value ? [row.value] : []))
+    if (!progress.value && unfinished) {
+      progress.value = unfinished
+      firstRunOpen.value = false
+    }
+  }
+  catch { /* The AI page can retry the catalog read. */ }
+  finally {
+    setupPending.value = false
   }
 }
 
@@ -143,9 +257,19 @@ const nav = computed<{ id: Page, label: string }[]>(() => [
   { id: 'diagnostics', label: text.value.diagnostics },
 ])
 
-function openContent(destination: Page) {
+function navigate(destination: Page) {
+  if (page.value === destination)
+    return
+  if (page.value === 'home' && progress.value)
+    firstRunOpen.value = false
+  aiEntry.value = undefined
   page.value = destination
-  void nextTick(() => content.value?.focus())
+}
+
+function openContent(destination: Page, focusMain = true) {
+  navigate(destination)
+  if (focusMain)
+    void nextTick(() => content.value?.focus())
 }
 
 const current = computed(() => {
@@ -172,7 +296,7 @@ onMounted(() => {
     if (payload.event !== 'lia-app.stage-log')
       void refresh()
   })
-  void refreshConfig()
+  void initializeSetup()
 })
 
 onUnmounted(() => unsubscribe?.())
@@ -215,7 +339,7 @@ watch(page, (destination) => {
           :aria-current="page === item.id ? 'page' : undefined"
           :aria-label="item.label"
           :title="item.label"
-          @click="page = item.id"
+          @click="navigate(item.id)"
         >
           <LiaGlyph :name="item.id" class="nav-icon" />
           <span class="nav-label">{{ item.label }}</span>
@@ -231,7 +355,7 @@ watch(page, (destination) => {
           :aria-label="text.settings"
           :title="text.settings"
           :aria-current="page === 'config' ? 'page' : undefined"
-          @click="page = 'config'"
+          @click="navigate('config')"
         >
           <LiaGlyph name="settings" class="nav-icon" />
           <span class="nav-label">{{ text.settings }}</span>
@@ -252,12 +376,21 @@ watch(page, (destination) => {
           :status="status"
           :api="api"
           :language="language === undefined ? undefined : locale"
-          v-bind="page === 'home' ? { readiness, setup, statusFailed, statusPending } : page === 'ai' ? { statusPending } : {}"
+          v-bind="page === 'home'
+            ? { readiness, setup, setupPending, statusFailed, statusPending, step, firstRunOpen, progress, progressFailed, localAiAvailable }
+            : page === 'ai' ? { statusPending, aiEntry, settingUpIntelligence } : {}"
           :voice-state="page === 'ai' ? { label: voiceChip.label, ready: voiceChip.tone === 'ok' } : undefined"
-          @refresh="refresh"
+          @refresh="page === 'ai' ? refreshAfterAiSave() : refresh()"
           @open-ai="openContent('ai')"
+          @open-ai-setup="openAiForSetup"
           @open-diagnostics="openContent('diagnostics')"
           @open-voice="openContent('voice')"
+          @resume-setup="resumeSetup"
+          @defer-setup="deferSetup"
+          @voice-chosen="rememberProgress({ step: 3 })"
+          @finish-setup="finishFirstRun"
+          @choose-ai-source="rememberAiChoice"
+          @continue-to-voice="continueToVoice"
         />
       </main>
 

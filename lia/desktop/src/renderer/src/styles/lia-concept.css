@@ -232,9 +232,32 @@
   .shell.shell--concept .stage--config .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
 
-/* No primeiro uso, a escolha de como começar tem prioridade sobre abrir a conversa. */
-.shell--concept .home:has(.home-first-run) .home-composition .lia-button--primary { background: var(--lc-tint); color: var(--lc-text); border: 1px solid var(--lc-edge-strong); box-shadow: none; }
-.shell--concept .home-first-run { border: 1px solid var(--lc-pink); box-shadow: var(--lc-glow); }
+/* Opções do primeiro uso, compartilhadas pelo Início e por IA & Recursos. */
+.shell.shell--concept .home--setup .home-action:not(:disabled) { background: var(--lc-tint); color: var(--lc-text); border: 1px solid var(--lc-edge-strong); box-shadow: none; }
+.shell.shell--concept .lia-panel.home-first-run { border-color: var(--lc-edge-strong); box-shadow: var(--lc-glow); }
+.lc-setup-choices { display: grid; gap: var(--lia-space-2); }
+.lc-setup-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lia-space-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--lia-space-2) var(--lia-space-3);
+  text-align: start;
+  font: inherit;
+  color: var(--lia-text-primary);
+}
+.lc-setup-choice > .concept-icon { inline-size: 20px; block-size: 20px; color: var(--lc-pink); }
+.lc-setup-choice__copy { display: grid; flex: 1 1 11rem; gap: var(--lia-space-1); min-inline-size: 0; }
+.lc-setup-choice__copy strong { font-size: var(--lia-text-md); }
+.lc-setup-choice__note { font-size: var(--lia-text-sm); color: var(--lc-muted); }
+.lc-setup-choice--recommended { border-color: var(--lc-edge-strong); }
+.lc-setup-choice:hover { border-color: var(--lc-pink); }
+.lc-setup-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lia-space-2); }
+.lc-setup-actions > .lc-back { margin-block-end: 0; }
+.ai-resources > .lc-setup-actions { margin-block-end: var(--lia-space-2); }
+.lc-link.lc-setup-later { min-block-size: 36px; font-size: var(--lia-text-sm); padding-inline: var(--lia-space-1); }
 
 @media (max-width: 1250px) {
   .lc-quote--top { display: none; }
@@ -266,5 +289,6 @@
   .shell.shell--concept .nav-item.active { border-color: Highlight; }
   .lc-card, .lc-orb, .lc-pill { border: 1px solid CanvasText; }
   .lc-pill--ok .concept-icon { forced-color-adjust: none; color: CanvasText; }
+  .lc-setup-choice--recommended { border-color: Highlight; }
   .lc-quote { display: none; }
 }

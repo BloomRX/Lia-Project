@@ -51,7 +51,7 @@ Segunda passada: **7,5/10**. Depois dela, ainda sem nova nota: títulos das ferr
 
 - O menu oferece **Início**, **IA & Recursos**, **Voz**, **Diagnósticos** e **Configuração**. As ferramentas futuras aparecem apenas como indisponíveis na visão geral.
 - A prévia usa o ícone do aplicativo, um selo genérico para o modelo e um medalhão com recorte do retrato no COMPACT. As frases manuscritas e as descrições das ferramentas ficam ocultas nessa largura.
-- A configuração de primeiro uso ainda exibe nomes de fornecedor, endereço pré-preenchido e uma frase técnica sobre o Stage. A revisão desse conteúdo depende de decisão de produto.
+- As capturas anteriores ao M7-C3 mostram a lista de serviços e o formulário abertos no primeiro uso.
 
 ## Rodada 2
 
@@ -59,3 +59,11 @@ Segunda passada: **7,5/10**. Depois dela, ainda sem nova nota: títulos das ferr
 - As cinco telas compartilham cabeçalho, recuos e chips de IA, Voz e Stage. No COMPACT, D02 e Voz usam o mesmo medalhão de 68 px no cabeçalho.
 - O Cérebro agrupa a conversa de texto como capacidade e apresenta os fatos da conexão do modelo selecionado em uma lista própria. O Launcher usa a escala da Foundation V1.2.0-FROZEN e o mint para prontidão.
 - Aceite visual pendente. A conferência das capturas WIDE e COMPACT no Electron Windows, incluindo 125%, fica com o coordenador.
+
+## Primeiro uso
+
+O M7-C3 reúne Inteligência, Voz e Presença no Início. A rota local aparece primeiro quando o Launcher oferece essa opção. Em IA & Recursos, as três escolhas aparecem também quando não há modelo. A lista de serviços na internet e o endereço só aparecem após as escolhas correspondentes. A conexão é gravada ao selecionar **Salvar conexão**.
+
+O perfil Chromium do Launcher guarda somente a etapa e, quando escolhidos, o tipo e o identificador do serviço. A configuração da voz, a conclusão e a seleção de IA usam os caminhos de gravação do produto. Presença oferece abrir a janela de conversa existente ou deixá-la para depois. Perfis que já concluíram a configuração continuam com o Início habitual.
+
+Os roteiros registram `primeiro-uso-passo1|2|3-{wide,compact}.png`, `primeiro-uso-retomar-{wide,compact}.png`, `ia-sem-modelo-{wide,compact}.png` e o comparativo D02 com o nome anterior. A conferência nativa de teclado, retomada, enquadramento e 125% fica com o coordenador.

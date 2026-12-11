@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FirstRunChoice } from './home-vm'
+import type { AiSource, FirstRunChoice, FirstRunProgress } from './home-vm'
 
 /**
  * The Lia Home page (Phase 8.0A-3): character-first, simple, built on the
@@ -11,9 +11,10 @@ import type { FirstRunChoice } from './home-vm'
  * pure `home-vm`; conversation controls use the existing start/stop methods.
  * No preparation logic, no invented data.
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 
 import liaHero from '../../../../../assets/character/LiaHeroImage.png'
+import ConceptIcon from '../components/concept/ConceptIcon.vue'
 import HomeAside from '../components/concept/HomeAside.vue'
 import HomeHighlights from '../components/concept/HomeHighlights.vue'
 import PageHeading from '../components/concept/PageHeading.vue'
@@ -25,6 +26,7 @@ import LiaStatusChip from '../components/lia/LiaStatusChip.vue'
 import { voiceStatusChipVariant, voiceStatusChipVm } from '../components/voice-engine-card.vm'
 import {
   firstRunChoicePayload,
+  firstRunAiCopy,
   firstRunPanelVisible,
   homeAiChipVm,
   homeBlockerHintVm,
@@ -44,34 +46,81 @@ const props = defineProps<{
   language?: string
   /** Shell-provided first-run marker (canonical product config). */
   setup?: { completed?: boolean }
+  setupPending?: boolean
+  step?: 1 | 2 | 3
+  firstRunOpen?: boolean
+  progress?: FirstRunProgress
+  progressFailed?: boolean
+  localAiAvailable?: boolean
   statusFailed?: boolean
   statusPending?: boolean
 }>()
-const emit = defineEmits<{ (e: 'refresh' | 'open-ai' | 'open-diagnostics' | 'open-voice'): void }>()
+const emit = defineEmits<{
+  refresh: []
+  'open-ai': []
+  'open-ai-setup': [source: AiSource]
+  'open-diagnostics': []
+  'open-voice': []
+  'resume-setup': []
+  'defer-setup': []
+  'voice-chosen': []
+  'finish-setup': []
+}>()
 
 const busy = ref(false)
 const error = ref<string | undefined>(undefined)
 const stopBusy = ref(false)
 const stopFeedback = ref<string | undefined>(undefined)
-// Phase 8.0A-5: the first-run choice has its OWN busy flag, so choosing
-// never touches the Conversar action; success hides the panel locally.
 const firstRunBusy = ref(false)
-const firstRunDone = ref(false)
+const firstRunError = ref(false)
+const firstRunTitle = ref<HTMLElement>()
+const resumeTitle = ref<HTMLElement>()
+const primaryAction = ref<InstanceType<typeof LiaButton>>()
 
-const firstRunCopy = computed(() => props.language?.startsWith('en')
+const english = computed(() => props.language?.startsWith('en') === true)
+const aiCopy = computed(() => firstRunAiCopy(english.value))
+const firstRunStep = computed(() => props.step ?? 1)
+const firstRunIcon = computed(() => ({ 1: 'brain', 2: 'wave', 3: 'monitor' })[firstRunStep.value])
+const firstRunCopy = computed(() => english.value
   ? {
-      title: 'How would you like to start?',
+      steps: ['Intelligence', 'Voice', 'Presence'],
+      progress: (step: number) => `Step ${step} of 3`,
+      voice: 'How would you like to hear Lia?',
       complete: 'Text and voice',
-      completeNote: 'Conversation and voice. Lia prepares the voice automatically.',
+      completeNote: 'Lia can prepare the local voice automatically.',
       textOnly: 'Text only',
       textOnlyNote: 'Conversation without voice. You can turn it on later.',
+      presence: 'Shall we open the conversation?',
+      presenceNote: 'Lia keeps you company in the conversation window.',
+      presenceBlocked: 'Lia needs a working AI connection to open the conversation.',
+      open: 'Open conversation',
+      finish: 'Finish for now',
+      finishNote: 'You can open the conversation any time from Home.',
+      skip: 'Pause setup for now',
+      resume: 'Continue setup',
+      resumeProgress: 'Pick up where you left off',
+      saveError: 'Could not save your choice. Please try again.',
+      progressError: 'Lia couldn’t remember this step for the next time you open the app.',
     }
   : {
-      title: 'Como você quer começar?',
+      steps: ['Inteligência', 'Voz', 'Presença'],
+      progress: (step: number) => `Passo ${step} de 3`,
+      voice: 'Como você quer ouvir a Lia?',
       complete: 'Texto e voz',
-      completeNote: 'Conversa e voz. A Lia prepara a voz automaticamente.',
+      completeNote: 'A Lia pode preparar a voz local automaticamente.',
       textOnly: 'Somente texto',
       textOnlyNote: 'Conversa sem voz. Você pode ativá-la depois.',
+      presence: 'Vamos abrir a conversa?',
+      presenceNote: 'É na janela de conversa que a Lia fica com você.',
+      presenceBlocked: 'A Lia precisa de uma conexão de IA pronta para abrir a conversa.',
+      open: 'Abrir conversa',
+      finish: 'Deixar a conversa para depois',
+      finishNote: 'Você pode abrir a conversa a qualquer momento pelo Início.',
+      skip: 'Pular por agora',
+      resume: 'Continuar configuração',
+      resumeProgress: 'Continuar de onde parou',
+      saveError: 'Não foi possível salvar sua escolha. Tente novamente.',
+      progressError: 'A Lia não conseguiu lembrar deste passo para a próxima vez que você abrir o aplicativo.',
     })
 const aiChip = computed(() => homeAiChipVm(props.status, props.language))
 const blockerHint = computed(() => homeBlockerHintVm(props.status, props.language))
@@ -145,56 +194,83 @@ function startBlockedMessage(code: unknown): string {
   return props.language?.startsWith('en') ? message.en : message.pt
 }
 
-/**
- * Phase 8.0A-5: the minimal first-run choice shows until the canonical
- * marker says done. NON-BLOCKING: nothing else on Home depends on it.
- */
-const firstRunVisible = computed(() => !firstRunDone.value && firstRunPanelVisible(props.setup))
+const setupIncomplete = computed(() => !props.setupPending && firstRunPanelVisible(props.setup))
+const firstRunVisible = computed(() => setupIncomplete.value && props.firstRunOpen !== false)
+const canOpenConversation = computed(() => !busy.value && !conversationStarting.value && !conversationStopping.value
+  && !props.statusFailed && readinessKnown.value && (props.status.ai.ready || stopVisible.value))
+const resumeLabel = computed(() => firstRunStep.value > 1 || (props.progress?.step === 1 && (props.progress.source || props.progress.hasSavedConnection))
+  ? firstRunCopy.value.resumeProgress
+  : firstRunCopy.value.resume)
 
-/**
- * ONE canonical config update per choice. The voice-on choice naturally
- * lets the launcher's automatic voice preparation run; the voice-off
- * choice keeps it switched off. Home never starts anything itself and
- * never leaves the page.
- */
-async function chooseFirstRun(choice: FirstRunChoice) {
+async function saveFirstRun(choice: FirstRunChoice | 'open' | 'finish') {
+  if (firstRunBusy.value)
+    return
   firstRunBusy.value = true
-  error.value = undefined
+  firstRunError.value = false
   try {
-    const result = await props.api?.updateConfig(firstRunChoicePayload(choice))
-    if (result?.status === 'ok') {
-      firstRunDone.value = true
+    if (choice === 'open' && (!canOpenConversation.value || !await conversar()))
+      return
+    const completing = choice === 'open' || choice === 'finish'
+    const payload = completing ? { update: { setup: { completed: true } } } : firstRunChoicePayload(choice)
+    const result = await props.api?.updateConfig(payload)
+    if (result?.status !== 'ok') {
+      firstRunError.value = true
+      return
+    }
+    if (completing)
+      emit('finish-setup')
+    else {
+      emit('voice-chosen')
       emit('refresh')
     }
-    else {
-      error.value = props.language?.startsWith('en') ? 'Could not save your choice. Please try again.' : 'Não foi possível salvar sua escolha. Tente novamente.'
-    }
+    await nextTick()
+    if (completing)
+      primaryAction.value?.$el.focus()
+    else
+      firstRunTitle.value?.focus()
   }
   catch {
-    error.value = props.language?.startsWith('en') ? 'Could not save your choice. Please try again.' : 'Não foi possível salvar sua escolha. Tente novamente.'
+    firstRunError.value = true
   }
   finally {
     firstRunBusy.value = false
   }
 }
 
+async function resumeSetup() {
+  emit('resume-setup')
+  await nextTick()
+  firstRunTitle.value?.focus()
+}
+
+async function deferSetup() {
+  firstRunError.value = false
+  emit('defer-setup')
+  await nextTick()
+  resumeTitle.value?.focus()
+}
+
 async function conversar() {
   if (busy.value || conversationStarting.value || conversationStopping.value || !readinessKnown.value || props.statusFailed)
-    return
+    return false
   if (!stopVisible.value && props.status.ai.ready === false) {
     emit('open-ai')
-    return
+    return false
   }
   busy.value = true
   error.value = undefined
   stopFeedback.value = undefined
   try {
     const result = await props.api.conversar()
-    if (result?.ok === false)
+    if (result?.ok === false) {
       error.value = startBlockedMessage(result.code)
+      return false
+    }
+    return true
   }
   catch {
     error.value = props.language?.startsWith('en') ? 'Could not start the conversation. Try again or open Diagnostics.' : 'Não foi possível iniciar a conversa. Tente novamente ou abra Diagnósticos.'
+    return false
   }
   finally {
     busy.value = false
@@ -228,7 +304,7 @@ async function encerrarConversa() {
 </script>
 
 <template>
-  <section class="home" aria-labelledby="home-page-title">
+  <section class="home" :class="{ 'home--setup': firstRunVisible }" aria-labelledby="home-page-title">
     <PageHeading
       class="home-heading"
       icon="home"
@@ -250,8 +326,78 @@ async function encerrarConversa() {
         <p class="home-subtitle">
           {{ language?.startsWith('en') ? 'your desktop companion' : 'sua companhia de desktop' }}
         </p>
+        <LiaPanel v-if="firstRunVisible" class="lc-panel home-first-run" aria-labelledby="first-run-title" :aria-busy="firstRunBusy">
+          <div class="lc-head">
+            <ConceptIcon :name="firstRunIcon" class="lc-head__icon" />
+            <div class="lc-head__text">
+              <p id="home-first-run-progress">{{ firstRunCopy.progress(firstRunStep) }} · {{ firstRunCopy.steps[firstRunStep - 1] }}</p>
+              <h3 id="first-run-title" ref="firstRunTitle" tabindex="-1" class="home-first-run-title" aria-describedby="home-first-run-progress">
+                {{ firstRunStep === 1 ? aiCopy.title : firstRunStep === 2 ? firstRunCopy.voice : firstRunCopy.presence }}
+              </h3>
+            </div>
+          </div>
+          <div v-if="firstRunStep === 1" class="lc-setup-choices">
+            <button v-if="localAiAvailable" type="button" class="lc-card lc-setup-choice lc-setup-choice--recommended" aria-labelledby="home-ai-local" aria-describedby="home-ai-local-note home-ai-recommended" @click="emit('open-ai-setup', 'local')">
+              <ConceptIcon name="monitor" />
+              <span class="lc-setup-choice__copy">
+                <strong id="home-ai-local">{{ aiCopy.local }}</strong>
+                <span id="home-ai-local-note" class="lc-setup-choice__note">{{ aiCopy.localNote }}</span>
+              </span>
+              <span id="home-ai-recommended" class="lc-pill">{{ aiCopy.recommended }}</span>
+            </button>
+            <button type="button" class="lc-card lc-setup-choice" aria-labelledby="home-ai-internet" aria-describedby="home-ai-internet-note" @click="emit('open-ai-setup', 'internet')">
+              <ConceptIcon name="globe" />
+              <span class="lc-setup-choice__copy">
+                <strong id="home-ai-internet">{{ aiCopy.internet }}</strong>
+                <span id="home-ai-internet-note" class="lc-setup-choice__note">{{ aiCopy.internetNote }}</span>
+              </span>
+            </button>
+          </div>
+          <div v-else-if="firstRunStep === 2" class="home-first-run-choices">
+            <div class="home-first-run-choice">
+              <LiaButton variant="primary" :disabled="firstRunBusy" aria-describedby="home-first-run-voice" @click="saveFirstRun('complete')">
+                {{ firstRunCopy.complete }}
+              </LiaButton>
+              <p id="home-first-run-voice" class="home-first-run-note">{{ firstRunCopy.completeNote }}</p>
+            </div>
+            <div class="home-first-run-choice">
+              <LiaButton :disabled="firstRunBusy" aria-describedby="home-first-run-text" @click="saveFirstRun('textOnly')">
+                {{ firstRunCopy.textOnly }}
+              </LiaButton>
+              <p id="home-first-run-text" class="home-first-run-note">{{ firstRunCopy.textOnlyNote }}</p>
+            </div>
+          </div>
+          <template v-else>
+            <p id="home-first-run-presence" class="home-first-run-note">
+              {{ canOpenConversation ? firstRunCopy.presenceNote : firstRunCopy.presenceBlocked }}
+            </p>
+            <div class="lc-setup-actions">
+              <LiaButton variant="primary" :disabled="firstRunBusy || !canOpenConversation" aria-describedby="home-first-run-presence" @click="saveFirstRun('open')">
+                {{ firstRunCopy.open }}
+              </LiaButton>
+              <LiaButton :disabled="firstRunBusy" aria-describedby="home-first-run-finish" @click="saveFirstRun('finish')">
+                {{ firstRunCopy.finish }}
+              </LiaButton>
+            </div>
+            <p id="home-first-run-finish" class="home-first-run-note">{{ firstRunCopy.finishNote }}</p>
+          </template>
+          <p v-if="firstRunError" class="home-error" role="alert">{{ firstRunCopy.saveError }}</p>
+          <button type="button" class="lc-link lc-setup-later" :disabled="firstRunBusy" @click="deferSetup">
+            {{ firstRunStep === 1 ? aiCopy.later : firstRunCopy.skip }}
+          </button>
+        </LiaPanel>
+        <LiaPanel v-else-if="setupIncomplete" class="lc-panel home-resume">
+          <button ref="resumeTitle" type="button" class="lc-link lc-setup-later" @click="resumeSetup">
+            <ConceptIcon :name="firstRunIcon" />
+            {{ resumeLabel }}
+            <ConceptIcon name="chevron" />
+          </button>
+          <p class="home-first-run-note">{{ firstRunCopy.steps[firstRunStep - 1] }} · {{ firstRunCopy.progress(firstRunStep) }}</p>
+        </LiaPanel>
+        <p v-if="progressFailed && setupIncomplete" class="home-error" role="status">{{ firstRunCopy.progressError }}</p>
         <!-- B. Primary action: the SAME launch path, untouched behavior. -->
         <LiaButton
+          ref="primaryAction"
           class="home-action"
           variant="primary"
           :disabled="busy || conversationStarting || conversationStopping || !readinessKnown || statusFailed"
@@ -300,37 +446,6 @@ async function encerrarConversa() {
             {{ blockerHint }}
           </p>
         </section>
-        <LiaPanel v-if="firstRunVisible" class="home-first-run">
-          <h2 class="home-first-run-title">
-            {{ firstRunCopy.title }}
-          </h2>
-          <div class="home-first-run-choices">
-            <div class="home-first-run-choice">
-              <LiaButton
-                :disabled="firstRunBusy"
-                aria-describedby="home-first-run-voice"
-                @click="chooseFirstRun('complete')"
-              >
-                {{ firstRunCopy.complete }}
-              </LiaButton>
-              <p id="home-first-run-voice" class="home-first-run-note">
-                {{ firstRunCopy.completeNote }}
-              </p>
-            </div>
-            <div class="home-first-run-choice">
-              <LiaButton
-                :disabled="firstRunBusy"
-                aria-describedby="home-first-run-text"
-                @click="chooseFirstRun('textOnly')"
-              >
-                {{ firstRunCopy.textOnly }}
-              </LiaButton>
-              <p id="home-first-run-text" class="home-first-run-note">
-                {{ firstRunCopy.textOnlyNote }}
-              </p>
-            </div>
-          </div>
-        </LiaPanel>
       </div>
     </div>
     <HomeAside
@@ -469,7 +584,8 @@ async function encerrarConversa() {
 }
 
 .home-status,
-.home-first-run {
+.home-first-run,
+.home-resume {
   margin-block-start: var(--lia-space-4);
 }
 
@@ -541,17 +657,18 @@ async function encerrarConversa() {
   color: var(--lia-text-secondary);
 }
 
-.home-first-run {
-  max-inline-size: 27rem;
+.home-first-run,
+.home-resume {
+  display: grid;
+  gap: var(--lia-space-2);
+  max-inline-size: 31rem;
   padding: var(--lia-space-3);
   background: var(--lia-editorial-panel);
   box-shadow: var(--lia-editorial-depth);
 }
 
 .home-first-run-title {
-  margin: 0 0 var(--lia-space-3);
-  font-size: var(--lia-text-md);
-  font-weight: var(--lia-font-bold);
+  scroll-margin-block: var(--lia-space-3);
 }
 
 .home-first-run-choices {
@@ -575,6 +692,22 @@ async function encerrarConversa() {
 .home-first-run-note {
   margin: 0;
   font-size: var(--lia-text-sm);
+}
+
+.home--setup .home-title { font-size: var(--lia-text-display); }
+.home--setup .home-greeting { font-size: var(--lia-text-md); }
+.home--setup .home-subtitle { margin-block-start: var(--lia-space-2); }
+.home--setup .home-action { margin-block-start: var(--lia-space-3); min-block-size: 44px; }
+
+@container (460px <= width < 900px) {
+  .home--setup .home-composition { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .home--setup .home-narrative { max-width: none; padding: var(--lia-space-4); }
+  .home--setup .home-hero-visual {
+    inset: 0 0 0 auto;
+    width: 75%;
+    height: auto;
+    mask-image: linear-gradient(90deg, transparent, var(--lia-editorial-mask) 62%);
+  }
 }
 
 @container (min-width: 550px) {
@@ -660,13 +793,16 @@ async function encerrarConversa() {
   .home-heading, .home-bottom { grid-column: 1 / -1; }
   .home-composition .home-narrative { padding: var(--lia-space-4) var(--lia-space-3) var(--lia-space-4) 0; }
   .home-composition .home-action { min-block-size: 56px; margin-block-start: var(--lia-space-6); }
+  .home--setup { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; align-content: start; }
+  .home--setup > .home-aside { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 1099px) {
   .home > .home-aside { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (forced-colors: active) {
-  .home-composition {
+  .home-composition,
+  .home--setup .home-composition {
     grid-template-columns: minmax(0, 1fr);
   }
 

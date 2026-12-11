@@ -5,11 +5,15 @@ import { describe, expect, it } from 'vitest'
 
 import {
   firstRunChoicePayload,
+  firstRunFromSavedConnections,
   firstRunPanelVisible,
+  firstRunStep,
   homeAiChipVm,
   homeBlockerHintVm,
   homeConversationLabelVm,
   homeConversationStartingVm,
+  readFirstRunProgress,
+  writeFirstRunProgress,
 } from './home-vm'
 
 /**
@@ -141,7 +145,7 @@ describe('logic stays out of the view (G)', () => {
     // No config writes from Home EXCEPT the single canonical first-run
     // choice (8.0A-5): payload built by the pure VM, one seam call.
     expect((source.match(/updateConfig/g) ?? []).length).toBe(1)
-    expect(source).toContain('props.api?.updateConfig(firstRunChoicePayload(choice))')
+    expect(source).toContain('await props.api?.updateConfig(payload)')
     // The VM itself is metadata-only: no IPC, no fs, no engine ids.
     const vm = HOME_VM()
     expect(vm).not.toMatch(/ipcRenderer|invoke|fetch\(|kokoro|engine/i)
@@ -151,7 +155,7 @@ describe('logic stays out of the view (G)', () => {
 describe('home fits the shell (H)', () => {
   it('h: the page renders safely inside the shell structure - bounded width, scroll-friendly, no overflow traps', () => {
     const source = HOME_VUE()
-    expect(source).toMatch(/<template>\s*<section class="home" aria-labelledby="home-page-title">/)
+    expect(source).toMatch(/<template>\s*<section class="home"[^>]*aria-labelledby="home-page-title">/)
     expect(source).toContain('title-id="home-page-title"')
     const styleBlock = source.slice(source.indexOf('<style scoped>'))
     // Bounded + centered inside the stage; never forces a width.
@@ -171,13 +175,13 @@ describe('home fits the shell (H)', () => {
   })
 })
 
-describe('8.0A-5 minimal first-run choice', () => {
+describe('Launcher first-use progress', () => {
   it('a: setup.completed=true hides the first-run panel', () => {
     expect(firstRunPanelVisible({ completed: true })).toBe(false)
-    // The panel is gated ONLY by the marker (+ the local post-choice flag).
     const source = HOME_VUE()
     expect(source).toContain('v-if="firstRunVisible"')
-    expect(source).toContain('!firstRunDone.value && firstRunPanelVisible(props.setup)')
+    expect(source).toContain('firstRunPanelVisible(props.setup)')
+    expect(source).toContain('setupIncomplete.value && props.firstRunOpen !== false')
   })
 
   it('b: missing or false marker shows the panel (honest first-run)', () => {
@@ -188,26 +192,26 @@ describe('8.0A-5 minimal first-run choice', () => {
     expect(HOME_VUE()).toContain('setup?: { completed?: boolean }')
     const app = readSource('../App.vue')
     expect(app).toContain('setup.value = config?.snapshot?.setup')
-    expect(app).toContain('{ readiness, setup, statusFailed, statusPending }')
+    expect(app).toContain('{ readiness, setup, setupPending, statusFailed, statusPending, step, firstRunOpen, progress')
   })
 
-  it('c: "Texto e voz" writes voice.enabled=true + setup.completed=true', () => {
+  it('c: "Texto e voz" enables voice while Presence is still pending', () => {
     expect(firstRunChoicePayload('complete')).toEqual({
-      update: { setup: { completed: true }, voice: { enabled: true } },
+      update: { voice: { enabled: true } },
     })
   })
 
-  it('d: "Somente texto" writes voice.enabled=false + setup.completed=true', () => {
+  it('d: "Somente texto" disables voice while Presence is still pending', () => {
     expect(firstRunChoicePayload('textOnly')).toEqual({
-      update: { setup: { completed: true }, voice: { enabled: false } },
+      update: { voice: { enabled: false } },
     })
   })
 
   it('e: exactly ONE config update per selection, on the canonical seam', () => {
     const source = HOME_VUE()
-    const calls = source.match(/updateConfig\(firstRunChoicePayload\(choice\)\)/g) ?? []
+    const calls = source.match(/updateConfig\(payload\)/g) ?? []
     expect(calls.length).toBe(1)
-    expect(source).toContain('const result = await props.api?.updateConfig(firstRunChoicePayload(choice))')
+    expect(source).toContain('completing ? { update: { setup: { completed: true } } } : firstRunChoicePayload(choice)')
   })
 
   it('f: Home never calls the voice preparation machinery itself', () => {
@@ -232,8 +236,8 @@ describe('8.0A-5 minimal first-run choice', () => {
 
   it('h: the first-run surface is jargon-free product copy', () => {
     const source = HOME_VUE()
-    expect(source).toContain('Como você quer começar?')
-    expect(source).toContain('Conversa e voz. A Lia prepara a voz automaticamente.')
+    expect(HOME_VM()).toContain('Como a Lia vai pensar?')
+    expect(source).toContain('A Lia pode preparar a voz local automaticamente.')
     expect(source).toContain('Conversa sem voz. Você pode ativá-la depois.')
     // Same sweep as the normal Home surface: no implementation words.
     const forbidden = /python|onnx|\bpip\b|venv|directml|alltalk|xtts|backend|huggingface|installdir|install dir|runtimehome|runtime home|\bhash\b/i
@@ -246,5 +250,33 @@ describe('8.0A-5 minimal first-run choice', () => {
     expect(styleBlock).not.toMatch(/rgba?\(/i)
     for (const variable of [...styleBlock.matchAll(/var\(([^)]+)\)/g)].map(match => match[1].trim()))
       expect(variable).toMatch(/^--lia-/)
+  })
+
+  it('restores the current step after a pause, partial connection save, or completed voice choice', () => {
+    const entries = new Map<string, string>()
+    const profile = {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+      removeItem: (key: string) => entries.delete(key),
+    }
+    const reopen = () => readFirstRunProgress(profile)
+    expect(reopen()).toBeUndefined()
+    expect(firstRunStep(reopen(), false)).toBe(1)
+    expect(entries.size).toBe(0)
+    writeFirstRunProgress(profile, { step: 1 })
+    expect(firstRunStep(reopen(), false)).toBe(1)
+    writeFirstRunProgress(profile, { step: 1, source: 'internet', providerId: 'ensaiado' })
+    expect(reopen()).toEqual({ step: 1, source: 'internet', providerId: 'ensaiado' })
+    expect(firstRunStep(reopen(), false)).toBe(1)
+    expect(firstRunStep(reopen(), true)).toBe(2)
+    writeFirstRunProgress(profile, { step: 2 })
+    expect(firstRunStep(reopen(), true)).toBe(2)
+    writeFirstRunProgress(profile, { step: 3 })
+    expect(firstRunStep(reopen(), true)).toBe(3)
+    writeFirstRunProgress(profile)
+    expect(reopen()).toBeUndefined()
+    expect(firstRunFromSavedConnections([])).toBeUndefined()
+    expect(firstRunFromSavedConnections([{ definitionId: 'local', localOnly: true }])).toEqual({ step: 1, source: 'local', providerId: 'local' })
+    expect(firstRunFromSavedConnections([{ definitionId: 'local', localOnly: true }, { definitionId: 'internet' }])).toEqual({ step: 1, hasSavedConnection: true })
   })
 })

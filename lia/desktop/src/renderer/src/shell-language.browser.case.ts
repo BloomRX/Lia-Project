@@ -9,12 +9,16 @@ import VoiceEngineCard from './components/VoiceEngineCard.vue'
 import ConfigView from './views/ConfigView.vue'
 import DiagnosticsView from './views/DiagnosticsView.vue'
 import VoiceView from './views/VoiceView.vue'
+import { writeFirstRunProgress } from './views/home-vm'
 
 import './styles.css'
 import './styles/lia-tokens.css'
 
 function button(container: HTMLElement, label: string) {
-  const found = [...container.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label)
+  const found = [...container.querySelectorAll('button')].find((item) => {
+    const title = item.getAttribute('aria-labelledby')
+    return item.getAttribute('aria-label') === label || (title && document.getElementById(title)?.textContent === label) || item.textContent?.trim() === label
+  })
   expect(found, label).toBeDefined()
   return found!
 }
@@ -49,6 +53,7 @@ async function chooseLanguage(container: HTMLElement, language: string) {
 
 afterEach(() => {
   delete (window as any).liaApi
+  writeFirstRunProgress(window.localStorage)
 })
 
 describe('saved Launcher language in the real DOM', () => {
@@ -62,7 +67,7 @@ describe('saved Launcher language in the real DOM', () => {
     const failedRead = Promise.withResolvers<never>()
     Object.assign(api, {
       aiProviders: vi.fn().mockRejectedValueOnce(new Error('PRIVATE_SENTINEL')).mockResolvedValue(providers),
-      aiConnectionGet: vi.fn().mockResolvedValueOnce(current).mockReturnValueOnce(failedRead.promise),
+      aiConnectionGet: vi.fn().mockResolvedValueOnce(current).mockResolvedValueOnce(current).mockReturnValueOnce(failedRead.promise),
     })
     const screen = await render(App)
     button(screen.container, 'IA & Recursos').click()
@@ -388,11 +393,15 @@ describe('English Launcher pages', () => {
     await vi.waitFor(() => expect(screen.container.querySelector('.settings')?.textContent).toContain('Settings'))
     button(screen.container, name).click()
     await new Promise(resolve => setTimeout(resolve, 300))
+    if (name === 'AI & Resources') {
+      expect(readable(screen.container)).toContain('How will Lia think?')
+      expect(readable(screen.container)).not.toContain('OpenAI-compatible')
+      button(screen.container, 'An online service').click()
+      await vi.waitFor(() => expect(readable(screen.container)).toContain('OpenAI-compatible'))
+    }
     const texts = readable(screen.container)
     expect(texts.length).toBeGreaterThan(8)
     expect(texts.filter(text => portuguese.test(text))).toEqual([])
-    if (name === 'AI & Resources')
-      expect(texts).toContain('OpenAI-compatible')
     if (name === 'Voice') {
       // A biblioteca própria e o detalhe avançado ficam escondidos até serem abertos.
       screen.container.querySelector<HTMLInputElement>('input[value=custom]')!.closest('label')!.click()
@@ -408,20 +417,146 @@ describe('English Launcher pages', () => {
 
 describe('first-run choice language', () => {
   it.each([
-    ['en-US', ['How would you like to start?', 'Text and voice', 'Text only', 'Conversation without voice. You can turn it on later.']],
-    ['pt-BR', ['Como você quer começar?', 'Texto e voz', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.']],
-  ])('follows %s while setup is not done', async (language, expected) => {
+    ['en-US', ['How will Lia think?', 'An online service', 'Set up later'], ['How would you like to hear Lia?', 'Text and voice', 'Text only', 'Conversation without voice. You can turn it on later.'], ['Shall we open the conversation?', 'Open conversation', 'Finish for now']],
+    ['pt-BR', ['Como a Lia vai pensar?', 'Um serviço na internet', 'Configurar depois'], ['Como você quer ouvir a Lia?', 'Texto e voz', 'Somente texto', 'Conversa sem voz. Você pode ativá-la depois.'], ['Vamos abrir a conversa?', 'Abrir conversa', 'Deixar a conversa para depois']],
+  ])('follows %s in all three steps', async (language, intelligence, voice, presence) => {
     const { api } = fixture(language)
     api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language }, setup: { completed: false } } })
     const screen = await render(App)
     await vi.waitFor(() => expect(screen.container.querySelector('.home-first-run')).toBeTruthy())
-    await vi.waitFor(() => {
+    const check = (expected: string[]) => vi.waitFor(() => {
       const texts = readable(screen.container.querySelector('.home-first-run')!)
       for (const text of expected)
         expect(texts).toContain(text)
       if (language === 'en-US')
         expect(texts.filter(item => portuguese.test(item))).toEqual([])
     })
+    await check(intelligence)
+    api.homeStatus.mockResolvedValue({ ai: { ready: true } })
+    button(screen.container, language === 'en-US' ? 'Voice' : 'Voz').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.voice-header')).toBeTruthy())
+    button(screen.container, language === 'en-US' ? 'Home' : 'Início').click()
+    await check(voice)
+    button(screen.container, voice[2]!).click()
+    await check(presence)
+  })
+})
+
+describe('Launcher first-use setup', () => {
+  const local = {
+    availability: 'ready',
+    baseUrl: 'http://127.0.0.1:9999/v1',
+    definitionId: 'local-test',
+    description: '',
+    label: 'IA local',
+    localOnly: true,
+  }
+  const online = {
+    availability: 'ready',
+    baseUrl: 'https://example.invalid/v1',
+    definitionId: 'online-test',
+    description: '',
+    label: 'Serviço de ensaio',
+  }
+
+  it('keeps the fresh profile untouched through first-level choices and the online catalog', async () => {
+    const { api } = fixture()
+    api.productConfig.mockResolvedValue({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language: 'pt-BR' }, setup: { completed: false } } })
+    const aiConnectionSave = vi.fn()
+    const aiConnectionGet = vi.fn().mockResolvedValue({ ...online, selected: false, connectionId: '', revision: 0 })
+    Object.assign(api, { aiProviders: vi.fn().mockResolvedValue([online, local]), aiConnectionGet, aiConnectionSave })
+    const screen = await render(App)
+    await vi.waitFor(() => expect(screen.container.querySelector('.home-first-run')).toBeTruthy())
+    expect(screen.container.querySelector('.provider-card, #ai-address')).toBeNull()
+    button(screen.container, 'IA & Recursos').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.ai-first-run')).toBeTruthy())
+    expect(button(screen.container, 'Neste computador').textContent).toContain('Recomendado')
+    expect(screen.container.querySelector('.provider-card, #ai-address')).toBeNull()
+    expect(screen.container.textContent).not.toContain(online.label)
+    const metadataReads = aiConnectionGet.mock.calls.length
+    button(screen.container, 'Um serviço na internet').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.provider-card')?.textContent).toContain(online.label))
+    expect(screen.container.querySelector('.provider-card[aria-pressed=true], #ai-address')).toBeNull()
+    expect(aiConnectionGet).toHaveBeenCalledTimes(metadataReads)
+    screen.container.querySelector<HTMLButtonElement>('.provider-card')!.click()
+    await vi.waitFor(() => expect(screen.container.querySelector<HTMLInputElement>('#ai-address')?.value).toBe(online.baseUrl))
+    expect(aiConnectionSave).not.toHaveBeenCalled()
+    expect(api.updateConfig).not.toHaveBeenCalled()
+  })
+
+  it('resumes the saved connection, then Voice and Presence across Launcher mounts', async () => {
+    const { api } = fixture()
+    let modelId: string | undefined
+    let completed = false
+    let connectionId = ''
+    const state = () => ({ ...local, modelId, connectionId, selected: !!modelId, revision: 1 })
+    const updateConfig = vi.fn(async ({ update }: { update: { setup?: { completed: boolean } } }) => {
+      completed = update.setup?.completed ?? completed
+      return { status: 'ok' }
+    })
+    const conversar = vi.fn().mockResolvedValue({ ok: true })
+    Object.assign(api, {
+      aiProviders: vi.fn().mockResolvedValue([online, local]),
+      aiConnectionGet: vi.fn(async () => state()),
+      aiConnectionSave: vi.fn(async (input: { modelId?: string }) => {
+        modelId = input.modelId
+        connectionId = 'test-connection'
+        return { ok: true, state: state() }
+      }),
+      homeStatus: vi.fn(async () => ({ ai: { ready: !!modelId }, stage: { state: { phase: 'stopped' } } })),
+      productConfig: vi.fn(async () => ({
+        status: 'ok',
+        snapshot: { setup: { completed }, provider: { chat: { preferred: modelId ? { modelId } : undefined } } },
+      })),
+      updateConfig,
+      conversar,
+    })
+    let screen = await render(App)
+    const click = (label: string) => button(screen.container, label).click()
+    const finds = (selector: string) => vi.waitFor(() => expect(screen.container.querySelector(selector)).toBeTruthy())
+    await finds('#home-ai-local')
+    click('Configurar depois')
+    await finds('.home-resume')
+    click('Continuar configuração')
+    await finds('#home-ai-local')
+    click('Neste computador')
+    await finds('#ai-address')
+    click('Salvar conexão')
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('Endereço salvo. Escolha um modelo para conversar.'))
+    click('Configurar depois')
+    await finds('.home-resume')
+    screen.unmount()
+    screen = await render(App)
+    await finds('.home-resume')
+    click('Continuar de onde parou')
+    await finds('#ai-address')
+    expect(screen.container.querySelector<HTMLInputElement>('#ai-address')?.value).toBe(local.baseUrl)
+    expect(screen.container.textContent).toContain('Endereço salvo. Escolha um modelo para conversar.')
+    screen.container.querySelector<HTMLInputElement>('input[type=checkbox]')!.click()
+    await finds('input#ai-model')
+    const input = screen.container.querySelector<HTMLInputElement>('#ai-model')!
+    input.value = 'lia-ensaio'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    click('Salvar conexão')
+    await vi.waitFor(() => expect(button(screen.container, 'Continuar para voz')).toBeTruthy())
+    click('Continuar para voz')
+    await vi.waitFor(() => expect(screen.container.querySelector('.home-first-run')?.textContent).toContain('Passo 2 de 3'))
+    click('Pular por agora')
+    await finds('.home-resume')
+    click('Continuar de onde parou')
+    await vi.waitFor(() => expect(button(screen.container, 'Somente texto')).toBeTruthy())
+    click('Somente texto')
+    await vi.waitFor(() => expect(screen.container.querySelector('.home-first-run')?.textContent).toContain('Passo 3 de 3'))
+    expect(updateConfig).toHaveBeenCalledExactlyOnceWith({ update: { voice: { enabled: false } } })
+    screen.unmount()
+    screen = await render(App)
+    await finds('.home-resume')
+    click('Continuar de onde parou')
+    await vi.waitFor(() => expect(button(screen.container, 'Abrir conversa').disabled).toBe(false))
+    click('Abrir conversa')
+    await vi.waitFor(() => expect(screen.container.querySelector('.home-first-run')).toBeNull())
+    expect(conversar).toHaveBeenCalledTimes(1)
+    expect(updateConfig).toHaveBeenLastCalledWith({ update: { setup: { completed: true } } })
   })
 })
 
