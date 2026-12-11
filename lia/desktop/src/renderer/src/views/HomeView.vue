@@ -395,8 +395,8 @@ async function encerrarConversa() {
           <p class="home-first-run-note">{{ firstRunCopy.steps[firstRunStep - 1] }} · {{ firstRunCopy.progress(firstRunStep) }}</p>
         </LiaPanel>
         <p v-if="progressFailed && setupIncomplete" class="home-error" role="status">{{ firstRunCopy.progressError }}</p>
-        <!-- B. Primary action: the SAME launch path, untouched behavior. -->
         <LiaButton
+          v-if="!firstRunVisible"
           ref="primaryAction"
           class="home-action"
           variant="primary"
@@ -422,11 +422,11 @@ async function encerrarConversa() {
         <p v-if="error" class="home-error" role="alert">
           {{ error }}
         </p>
-        <section class="home-status" aria-labelledby="home-status-title">
+        <section v-if="!firstRunVisible || statusFailed" class="home-status" aria-labelledby="home-status-title">
           <h2 id="home-status-title" class="home-status-title">
             {{ language?.startsWith('en') ? 'Readiness' : 'Prontidão' }}
           </h2>
-          <div class="home-status-row" role="status" aria-atomic="true">
+          <div v-if="!firstRunVisible" class="home-status-row" role="status" aria-atomic="true">
             <LiaStatusChip :variant="statusFailed ? 'error' : readinessKnown ? aiChip.variant : 'neutral'">
               {{ statusFailed ? readinessCopy.failure : readinessKnown ? aiChip.label : readinessCopy.checking }}
             </LiaStatusChip>
@@ -434,6 +434,7 @@ async function encerrarConversa() {
               {{ language?.startsWith('en') ? 'voice' : 'voz' }}: {{ voiceChip.label }}
             </LiaStatusChip>
           </div>
+          <p v-else class="home-error" role="status">{{ readinessCopy.failure }}</p>
           <div v-if="statusFailed" class="home-recovery">
             <LiaButton :disabled="statusPending" @click="emit('refresh')">
               {{ readinessCopy.retry }}
@@ -442,7 +443,7 @@ async function encerrarConversa() {
               {{ readinessCopy.diagnostics }}
             </LiaButton>
           </div>
-          <p v-else-if="blockerHint" id="home-readiness-hint" class="home-hint">
+          <p v-else-if="!firstRunVisible && blockerHint" id="home-readiness-hint" class="home-hint">
             {{ blockerHint }}
           </p>
         </section>
@@ -694,10 +695,18 @@ async function encerrarConversa() {
   font-size: var(--lia-text-sm);
 }
 
-.home--setup .home-title { font-size: var(--lia-text-display); }
-.home--setup .home-greeting { font-size: var(--lia-text-md); }
-.home--setup .home-subtitle { margin-block-start: var(--lia-space-2); }
-.home--setup .home-action { margin-block-start: var(--lia-space-3); min-block-size: 44px; }
+.home--setup {
+  --home-aside-padding: var(--lia-space-3);
+  --home-aside-row-padding: var(--lia-space-1);
+  gap: var(--lia-space-2);
+}
+.home--setup .home-heading { min-block-size: 44px; }
+.home--setup .home-heading :deep(.editorial-heading__icon) { inline-size: 36px; block-size: 36px; }
+.home--setup .home-heading :deep(h2) { font-size: var(--lia-text-xl); line-height: 1.5rem; }
+.home--setup .home-heading :deep(p) { margin-block-start: 0; }
+.home--setup .home-greeting { margin-block-end: var(--lia-space-1); font-size: var(--lia-text-md); }
+.home--setup .home-subtitle { margin-block-start: var(--lia-space-1); }
+.home--setup .home-first-run { margin-block-start: var(--lia-space-3); }
 
 @container (460px <= width < 900px) {
   .home--setup .home-composition { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
@@ -794,6 +803,7 @@ async function encerrarConversa() {
   .home-composition .home-narrative { padding: var(--lia-space-4) var(--lia-space-3) var(--lia-space-4) 0; }
   .home-composition .home-action { min-block-size: 56px; margin-block-start: var(--lia-space-6); }
   .home--setup { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; align-content: start; }
+  .home--setup .home-narrative { padding-block: var(--lia-space-3); }
   .home--setup > .home-aside { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 1099px) {

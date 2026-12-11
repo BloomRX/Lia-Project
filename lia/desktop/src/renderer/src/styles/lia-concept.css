@@ -233,8 +233,7 @@
 }
 
 /* Opções do primeiro uso, compartilhadas pelo Início e por IA & Recursos. */
-.shell.shell--concept .home--setup .home-action:not(:disabled) { background: var(--lc-tint); color: var(--lc-text); border: 1px solid var(--lc-edge-strong); box-shadow: none; }
-.shell.shell--concept .lia-panel.home-first-run { border-color: var(--lc-edge-strong); box-shadow: var(--lc-glow); }
+.shell.shell--concept .lia-panel.home-first-run { padding-block: var(--lia-space-3); border-color: var(--lc-edge-strong); box-shadow: var(--lc-glow); }
 .lc-setup-choices { display: grid; gap: var(--lia-space-2); }
 .lc-setup-choice {
   display: flex;

@@ -98,7 +98,7 @@ describe('Home first-use choices', () => {
     ['pt-BR', 'Texto e voz', 'Somente texto', 'A Lia pode preparar a voz local automaticamente.', 'Você pode ativá-la depois.'],
     ['en-US', 'Text and voice', 'Text only', 'Lia can prepare the local voice automatically.', 'You can turn it on later.'],
   ])('keeps the choices aligned at compact width and names their consequences in %s', async (language, voiceLabel, textLabel, voiceNote, textNote) => {
-    const screen = await render(HomeView, { props: { api: {}, status: status('stopped'), language, step: 2 } })
+    const screen = await render(HomeView, { props: { api: {}, status: status('stopped'), language, step: 2, firstRunOpen: true } })
     screen.container.style.inlineSize = '720px'
     const voice = button(screen.container, voiceLabel)
     const text = button(screen.container, textLabel)

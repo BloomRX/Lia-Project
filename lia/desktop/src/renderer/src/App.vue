@@ -24,6 +24,7 @@ const content = ref<HTMLElement>()
 const status = ref<any>(undefined)
 const statusFailed = ref(false)
 const statusPending = ref(false)
+const stageEventPhase = ref<string>()
 // Phase 7.9H-B2: the voice chip reads the SAME provisioning readiness
 // state the Voice page shows (7.9H source of truth - one state model).
 const readiness = ref<any>(undefined)
@@ -103,6 +104,7 @@ function finishFirstRun() {
 function openAiForSetup(source: AiSource, providerId?: string) {
   const entry: FirstRunProgress = { step: 1, source, providerId }
   rememberProgress(entry)
+  firstRunOpen.value = false
   openContent('ai')
   aiEntry.value = entry
 }
@@ -188,6 +190,7 @@ async function refresh() {
     if (request === statusRequest) {
       status.value = nextStatus
       statusFailed.value = nextStatus?.config?.status === 'read-error'
+      stageEventPhase.value = undefined
     }
   }
   catch {
@@ -236,7 +239,7 @@ const aiChip = computed(() => {
 })
 const stageChip = computed(() => {
   const labels = text.value.stage
-  switch (status.value?.stage?.state?.phase) {
+  switch (stageEventPhase.value ?? status.value?.stage?.state?.phase) {
     case 'running': return { label: labels.running, variant: 'ready' } as const
     case 'error': return { label: labels.error, variant: 'error' } as const
     case 'starting': return { label: labels.starting, variant: 'neutral' } as const
@@ -260,8 +263,6 @@ const nav = computed<{ id: Page, label: string }[]>(() => [
 function navigate(destination: Page) {
   if (page.value === destination)
     return
-  if (page.value === 'home' && progress.value)
-    firstRunOpen.value = false
   aiEntry.value = undefined
   page.value = destination
 }
@@ -293,6 +294,8 @@ onMounted(() => {
       void refreshVoiceReadiness()
     if (payload.event === 'lia-app.config-updated')
       void refreshConfig()
+    if (payload.event === 'lia-app.stage-state' && payload.detail)
+      stageEventPhase.value = payload.detail
     if (payload.event !== 'lia-app.stage-log')
       void refresh()
   })

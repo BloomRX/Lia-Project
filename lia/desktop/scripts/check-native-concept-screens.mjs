@@ -39,8 +39,10 @@ try {
   async function keyFocus(target) {
     await target.waitFor()
     for (let index = 0; index < 50; index++) {
-      if (await target.evaluate(element => element === document.activeElement))
+      if (await target.evaluate(element => element === document.activeElement)) {
+        assert.ok(await target.evaluate(element => element.matches(':focus-visible') && getComputedStyle(element).outlineStyle !== 'none'), 'Controle sem foco visível.')
         return
+      }
       await page.keyboard.press('Tab')
     }
     assert.fail('Controle não alcançado com Tab.')
@@ -63,11 +65,14 @@ try {
         const stageElement = document.querySelector('.stage')
         const flow = stageElement.querySelector('.home-first-run, .home-resume, .ai-first-run')?.getBoundingClientRect()
         const viewport = stageElement.getBoundingClientRect()
+        const homeFlowOpen = !!stageElement.querySelector('.home-first-run')
         return {
           horizontalOverflow: stageElement.scrollWidth - stageElement.clientWidth,
           verticalScroll: stageElement.scrollHeight - stageElement.clientHeight,
           unnamedButtons: [...document.querySelectorAll('button')].filter(item => !(item.getAttribute('aria-label') || item.textContent.trim() || item.getAttribute('aria-labelledby'))).length,
           flowClipped: !!flow && (flow.bottom > viewport.bottom + 1 || flow.right > viewport.right + 1 || flow.top < viewport.top - 1),
+          homeFlowOpen,
+          duplicateHomeControls: homeFlowOpen && !!stageElement.querySelector('.home-action, .home-status-row, .home-hint'),
         }
       })
       report.screens[name + '-' + size] = checks
@@ -79,6 +84,9 @@ try {
       assert.ok(checks.horizontalOverflow <= 1, 'Rolagem horizontal em ' + name + '-' + size)
       assert.equal(checks.unnamedButtons, 0)
       assert.equal(checks.flowClipped, false, 'Primeiro uso cortado em ' + name + '-' + size)
+      assert.equal(checks.duplicateHomeControls, false, 'Ações repetidas no primeiro uso em ' + name + '-' + size)
+      if (checks.homeFlowOpen && size === 'wide')
+        assert.equal(checks.verticalScroll, 0, 'Rolagem vertical no primeiro uso em ' + name + '-wide')
     }
   }
   await button('Neste computador').waitFor()
@@ -91,6 +99,8 @@ try {
   await button('Neste computador').waitFor()
   await shot('ia-sem-modelo')
   await enter('Início')
+  await page.locator('.home-first-run').getByRole('button', { name: 'Neste computador', exact: true }).waitFor()
+  assert.equal(await page.locator('.home-resume, .provider-card, #ai-address').count(), 0)
   await enter('Neste computador')
   await keyFocus(page.getByRole('checkbox', { name: 'Digitar o ID do modelo manualmente' }))
   await page.keyboard.press('Space')

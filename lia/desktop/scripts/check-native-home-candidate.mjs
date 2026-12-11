@@ -70,33 +70,40 @@ try {
   let page = await open()
   const button = name => page.getByRole('button', { name, exact: true })
   const firstRun = () => page.locator('.home-first-run')
+  const readiness = () => page.locator('.home-status')
 
   async function capture(state, evidence, action, firstRunStep) {
     await page.locator('.home-title').filter({ hasText: /^\s*Lia\s*$/ }).waitFor()
     await evidence.waitFor()
     assert.equal(await action.isDisabled(), state === 'erro')
-    await page.waitForFunction(() => {
+    await page.waitForFunction((guided) => {
+      const voice = guided
+        ? document.querySelector('.lia-titlebar .lc-status')?.textContent.includes('Voz: Desativada')
+        : document.querySelector('.home-status-row')?.textContent.includes('voz: Desativada')
       return [...document.querySelectorAll('img.brand-mark, img.home-hero-image')].length === 2
         && [...document.querySelectorAll('img.brand-mark, img.home-hero-image')].every(img => img.complete && img.naturalWidth > 0)
-        && document.querySelector('.home-status-row').textContent.includes('voz: Desativada')
-    })
+        && voice
+    }, firstRunStep !== undefined)
     for (const [mode, width, height] of [['wide', 1320, 860], ['compact', 880, 660]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [width, height])
       await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height])
       await page.locator('.stage').evaluate(element => { element.scrollTop = 0 })
+      const actionBounds = await action.boundingBox()
       const layout = await page.evaluate(() => {
         const rect = query => {
-          const { left, right, top, bottom, width, height } = document.querySelector(query).getBoundingClientRect()
-          return { left, right, top, bottom, width, height }
+          const bounds = document.querySelector(query)?.getBoundingClientRect()
+          return bounds?.toJSON()
         }
         const stage = document.querySelector('.stage')
+        const firstRun = rect('.home-first-run')
+        const voiceScope = firstRun ? '.lia-titlebar' : '.home-status-row'
         return {
-          art: rect('.home-hero-visual'), action: rect('.home-action'), narrative: rect('.home-narrative'),
-          status: rect('.home-status'), firstRun: document.querySelector('.home-first-run') ? rect('.home-first-run') : undefined,
+          art: rect('.home-hero-visual'), hero: rect('.home-composition'), status: rect('.home-status'), firstRun,
           optionHeights: [...document.querySelectorAll('.home-first-run :is(.lc-setup-choice, .home-first-run-choice button)')].map(item => item.getBoundingClientRect().height),
           wideScrim: getComputedStyle(document.querySelector('.home-composition'), '::after').backgroundImage.startsWith('linear-gradient'),
-          stage: rect('.stage'), horizontalOverflow: stage.scrollWidth > stage.clientWidth,
-          voiceIndicators: [...document.querySelectorAll('.lia-status-chip')].filter(chip => chip.textContent.trim().startsWith('voz:')).length,
+          horizontalOverflow: stage.scrollWidth > stage.clientWidth,
+          verticalScroll: stage.scrollHeight - stage.clientHeight,
+          voiceIndicators: [...document.querySelectorAll(`${voiceScope} .lia-status-chip`)].filter(chip => /^voz:/i.test(chip.textContent.trim())).length,
           brandImage: document.querySelector('.brand-mark').getAttribute('src').includes('IconAppToolBar'),
         }
       })
@@ -104,11 +111,13 @@ try {
       assert.equal(layout.brandImage, true)
       assert.equal(layout.horizontalOverflow, false)
       assert.equal(layout.wideScrim, mode === 'wide')
-      assert.ok(layout.art.height >= height * 0.95 && layout.art.width >= layout.stage.width * 0.7)
-      assert.ok(layout.action.top >= 0 && layout.action.bottom < height)
-      assert.ok(layout.status.bottom <= height, JSON.stringify({ state, mode, layout }))
+      assert.ok(layout.art.height >= layout.hero.height * 0.95 && layout.art.width >= layout.hero.width * 0.7)
+      assert.ok(actionBounds && actionBounds.y >= 0 && actionBounds.y + actionBounds.height < height)
       assert.equal(Boolean(layout.firstRun), firstRunStep !== undefined)
       if (layout.firstRun) {
+        assert.equal(await page.locator('.home-action, .home-status').count(), 0)
+        if (mode === 'wide')
+          assert.equal(layout.verticalScroll, 0)
         assert.ok(layout.firstRun.bottom <= height, JSON.stringify({ state, mode, layout }))
         const options = firstRunStep === 1
           ? ['Neste computador', 'Um serviço na internet', 'Configurar depois']
@@ -119,7 +128,10 @@ try {
         if (firstRunStep === 2 && mode === 'compact')
           assert.equal(layout.optionHeights[0], layout.optionHeights[1])
       }
-      assert.equal(layout.art.left === layout.stage.left, mode === 'wide')
+      else {
+        assert.ok(layout.status.bottom <= height, JSON.stringify({ state, mode, layout }))
+      }
+      assert.equal(layout.art.left === layout.hero.left, mode === 'wide')
       const filename = `${mode}-${state}.png`
       const path = join(values.output, filename)
       await page.screenshot({ path, animations: 'disabled', caret: 'hide' })
@@ -132,7 +144,7 @@ try {
     }
   }
 
-  await capture('pronta', page.getByText('IA pronta', { exact: true }), button('Conversar com Lia'))
+  await capture('pronta', readiness().getByText('IA pronta', { exact: true }), button('Conversar com Lia'))
   await setup(true)
   await page.reload()
   await capture('configurar', page.getByText('IA a configurar', { exact: true }), button('Configurar IA'))
@@ -156,13 +168,13 @@ try {
   app = undefined
   await setup(false)
   page = await open()
-  await capture('primeiro-uso-passo1', firstRun().getByRole('heading', { name: 'Como a Lia vai pensar?', exact: true }), button('Configurar IA'), 1)
+  await capture('primeiro-uso-passo1', firstRun().getByRole('heading', { name: 'Como a Lia vai pensar?', exact: true }), button('Neste computador'), 1)
   await button('Neste computador').click()
   await page.getByRole('checkbox', { name: 'Digitar o ID do modelo manualmente' }).check()
   await page.getByRole('textbox', { name: 'Modelo para conversar' }).fill('home-review')
   await button('Salvar conexão').click()
   await button('Continuar para voz').click()
-  await capture('primeiro-uso-passo2', firstRun().getByRole('heading', { name: 'Como você quer ouvir a Lia?', exact: true }), button('Conversar com Lia'), 2)
+  await capture('primeiro-uso-passo2', firstRun().getByRole('heading', { name: 'Como você quer ouvir a Lia?', exact: true }), button('Somente texto'), 2)
   await button('Somente texto').click()
   await button('Abrir conversa').waitFor()
   await button('Deixar a conversa para depois').click()

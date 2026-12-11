@@ -14,6 +14,8 @@ import { writeFirstRunProgress } from './views/home-vm'
 import './styles.css'
 import './styles/lia-tokens.css'
 
+type LiaEvent = { event: string, detail?: string }
+
 function button(container: HTMLElement, label: string) {
   const found = [...container.querySelectorAll('button')].find((item) => {
     const title = item.getAttribute('aria-labelledby')
@@ -25,23 +27,29 @@ function button(container: HTMLElement, label: string) {
 
 function fixture(language = 'pt-BR') {
   let savedLanguage = language
-  let listener: (payload: { event: string }) => void = () => {}
+  const listeners = new Set<(payload: LiaEvent) => void>()
+  function event(name: string, detail?: string) {
+    for (const listener of listeners)
+      listener({ event: name, detail })
+  }
   const api = {
     homeStatus: vi.fn().mockResolvedValue({}),
     voiceProvisioningState: vi.fn().mockResolvedValue(undefined),
     productConfig: vi.fn(async () => ({ status: 'ok', filePath: 'profile.json', snapshot: { preferences: { language: savedLanguage }, setup: { completed: true } } })),
-    onLiaEvent: vi.fn((callback: typeof listener) => {
-      listener = callback
-      return () => {}
+    onLiaEvent: vi.fn((callback: (payload: LiaEvent) => void) => {
+      listeners.add(callback)
+      return () => {
+        listeners.delete(callback)
+      }
     }),
     updateConfig: vi.fn(async (payload: { update: { preferences?: { language: string } } }) => {
       savedLanguage = payload.update.preferences?.language ?? savedLanguage
-      listener({ event: 'lia-app.config-updated' })
+      event('lia-app.config-updated')
       return { status: 'ok' }
     }),
   }
   Object.assign(window, { liaApi: api })
-  return { api, event: (event: string) => listener({ event }) }
+  return { api, event }
 }
 
 async function chooseLanguage(container: HTMLElement, language: string) {
@@ -110,9 +118,13 @@ describe('saved Launcher language in the real DOM', () => {
       expect(link.getAttribute('aria-current')).toBe('page')
       expect(chips()).toEqual(['IA pronta', 'Voz: Desativada', 'Stage parado'])
     }
-    api.homeStatus.mockResolvedValue({ ai: { ready: true }, stage: { state: { phase: 'running' } } })
-    event('lia-app.stage-state')
+    const pendingStatus = Promise.withResolvers<{ ai: { ready: boolean }, stage: { state: { phase: string } } }>()
+    const calls = api.homeStatus.mock.calls.length
+    api.homeStatus.mockReturnValueOnce(pendingStatus.promise)
+    event('lia-app.stage-state', 'running')
     await vi.waitFor(() => expect(chips()).toEqual(['IA pronta', 'Voz: Desativada', 'Stage aberto']))
+    expect(api.homeStatus).toHaveBeenCalledTimes(calls + 1)
+    pendingStatus.resolve({ ai: { ready: true }, stage: { state: { phase: 'running' } } })
   })
 
   it('keeps the saved model visible while inspecting another connection', async () => {
@@ -515,10 +527,17 @@ describe('Launcher first-use setup', () => {
     const click = (label: string) => button(screen.container, label).click()
     const finds = (selector: string) => vi.waitFor(() => expect(screen.container.querySelector(selector)).toBeTruthy())
     await finds('#home-ai-local')
+    expect(screen.container.querySelector('.home-action, .home-status')).toBeNull()
     click('Configurar depois')
     await finds('.home-resume')
+    expect(screen.container.querySelector('.home-action')).not.toBeNull()
     click('Continuar configuração')
     await finds('#home-ai-local')
+    click('IA & Recursos')
+    await finds('.ai-first-run')
+    click('Início')
+    await finds('#home-ai-local')
+    expect(screen.container.querySelector('.home-resume, .provider-card, #ai-address')).toBeNull()
     click('Neste computador')
     await finds('#ai-address')
     click('Salvar conexão')

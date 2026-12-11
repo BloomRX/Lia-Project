@@ -264,16 +264,24 @@ const tools = computed(() => [
 .tool small { font-size: var(--lia-text-2xs); line-height: .875rem; color: var(--lc-muted); padding-inline: var(--lia-space-2); border: 1px solid color-mix(in srgb, var(--lc-text) 12%, transparent); border-radius: var(--lia-radius-pill); }
 
 @media (max-width: 1080px) {
-  .ov { --ov-panel-padding: var(--lia-space-2) var(--lia-space-3); gap: var(--lia-space-2); }
-  .brain-card { margin-block-start: var(--lia-space-2); padding: var(--lia-space-2) var(--lia-space-3); gap: var(--lia-space-3); }
+  .ov { --ov-panel-padding: 6px var(--lia-space-3); gap: 6px; }
+  .brain-card { margin-block-start: var(--lia-space-1); padding: var(--lia-space-2) var(--lia-space-3); gap: var(--lia-space-3); }
   .brain-card .lc-orb { inline-size: 56px; block-size: 56px; }
   .brain-card .lc-orb .concept-icon { inline-size: 32px; block-size: 32px; }
   .brain-model { font-size: var(--lia-text-heading-sm); }
   .brain-facts { padding-inline-start: var(--lia-space-3); }
   .brain-facts ul { gap: 0; }
   .lc-head .lc-head__icon--big { inline-size: 32px; block-size: 32px; }
-  .lc-head--inline { margin-block-end: var(--lia-space-2); }
+  .lc-head--inline { margin-block-end: var(--lia-space-1); }
   .sense { min-block-size: 0; padding: var(--lia-space-2); gap: var(--lia-space-2); }
+}
+@container (width > 748px) {
+  .speak-card {
+    grid-template-rows: 1fr auto;
+    align-items: center;
+    gap: var(--lia-space-3);
+    padding-block-end: var(--lia-space-2);
+  }
 }
 @container (max-width: 748px) {
   .ov-bottom .lc-head p, .tool p { display: none; }

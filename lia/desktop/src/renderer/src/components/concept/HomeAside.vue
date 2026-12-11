@@ -64,11 +64,11 @@ const rows = computed(() => [
 
 <style scoped>
 .home-aside { display: grid; gap: var(--lia-space-3); align-content: start; min-width: 0; }
-.aside-card { padding: var(--lia-space-4); min-width: 0; }
+.aside-card { padding: var(--home-aside-padding, var(--lia-space-4)); min-width: 0; }
 .aside-head { display: flex; align-items: center; justify-content: space-between; gap: var(--lia-space-2); margin-block-end: var(--lia-space-1); }
 .home-aside h2 { margin: 0; font-size: var(--lia-text-lg); }
 .aside-rows { margin: 0; }
-.aside-rows div { display: flex; align-items: center; justify-content: space-between; gap: var(--lia-space-2); padding-block: var(--lia-space-2); font-size: var(--lia-text-sm); }
+.aside-rows div { display: flex; align-items: center; justify-content: space-between; gap: var(--lia-space-2); padding-block: var(--home-aside-row-padding, var(--lia-space-2)); font-size: var(--lia-text-sm); }
 .aside-rows div + div { border-block-start: 1px solid var(--lc-edge); }
 .aside-rows dt { display: flex; align-items: center; gap: var(--lia-space-2); }
 .aside-rows dt .concept-icon { inline-size: 17px; block-size: 17px; color: var(--lc-pink); }

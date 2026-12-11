@@ -62,7 +62,10 @@ try {
       const stageElement = document.querySelector('.stage')
       const clipped = [...document.querySelectorAll('.ov-panel, .ov .lc-card, .lc-status .lia-status-chip, .nav-item')]
         .filter(element => element.scrollWidth > element.clientWidth + 1).map(element => element.className)
-      return { horizontalOverflow: stageElement.scrollWidth - stageElement.clientWidth, verticalScroll: stageElement.scrollHeight - stageElement.clientHeight, clipped }
+      const voiceAction = stageElement.querySelector('.speak-card button')
+      const voicePanel = voiceAction?.closest('.ov-panel')
+      const voiceBottomGap = voicePanel && voicePanel.getBoundingClientRect().bottom - voiceAction.getBoundingClientRect().bottom
+      return { horizontalOverflow: stageElement.scrollWidth - stageElement.clientWidth, verticalScroll: stageElement.scrollHeight - stageElement.clientHeight, clipped, voiceBottomGap }
     })
   }
   const sizes = [[1320, 860, 'wide'], [880, 660, 'compact']]
@@ -114,11 +117,18 @@ try {
     await resize(width, height)
     await capture('d02-visao-geral-' + size)
     await measure('overview-' + size)
-    if (report.checks['overview-' + size].verticalScroll > 1) {
+    const checks = report.checks['overview-' + size]
+    if (checks.verticalScroll > 1) {
       await page.locator('.stage').evaluate(element => { element.scrollTop = element.scrollHeight })
       await capture('d02-visao-geral-' + size + '-fim')
       await page.locator('.stage').evaluate(element => { element.scrollTop = 0 })
     }
+    assert.ok(checks.horizontalOverflow <= 1, 'Rolagem horizontal na visão geral ' + size)
+    assert.deepEqual(checks.clipped, [], 'Conteúdo cortado na visão geral ' + size)
+    if (size === 'compact')
+      assert.equal(checks.verticalScroll, 0, 'Rolagem vertical na visão geral compacta')
+    else
+      assert.ok(checks.voiceBottomGap >= 0 && checks.voiceBottomGap <= 27, 'Espaço abaixo de Configurar voz na visão geral ampla')
   }
 
   // Teclado: da visão geral se chega à configuração e de volta; os atalhos de voz abrem a tela de voz.
