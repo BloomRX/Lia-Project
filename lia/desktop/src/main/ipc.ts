@@ -1,8 +1,14 @@
 import type { LiaHost } from './lia-host'
 import type { LiaBootTimer } from './timing'
 
+import { homedir } from 'node:os'
+import { isAbsolute } from 'node:path'
+import process from 'node:process'
+
 import { isPublicCredentialReference } from '@lia/contracts/credentials/owner-channel'
 import { ipcMain } from 'electron'
+
+import { readPublishedHubCatalog } from '../../../core/src/hub/published-catalog.ts'
 
 import { sanitizeConfigUpdate } from './config-update-sanitizer'
 import { AiStartBlockedError } from './lia-host'
@@ -147,6 +153,17 @@ export function registerLiaIpc(host: LiaHost, timer: LiaBootTimer, extras: LiaIp
     return result
   })
   ipcMain.handle('lia:timings', () => timer.marks())
+  // Diagnostics: the same published, unsigned Hub index the Stage lists, read
+  // in the launcher process. A listed capability grants nothing; the answer
+  // carries names and types only, plus whether the Stage would find a local
+  // Hub CLI (a yes/no, never the path).
+  let readingHubCatalog: ReturnType<typeof readPublishedHubCatalog> | undefined
+  ipcMain.handle('lia:hub:catalog', async () => {
+    readingHubCatalog ??= readPublishedHubCatalog(homedir(), process.env.LIA_AGENTHUB_HOME?.trim() || undefined)
+      .finally(() => { readingHubCatalog = undefined })
+    const cli = process.env.LIA_AGENTHUB_CLI?.trim()
+    return { ...await readingHubCatalog, cliConfigured: Boolean(cli && isAbsolute(cli)) }
+  })
 
   // ---- Phase 7.1 channels -------------------------------------------------
 

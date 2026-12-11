@@ -25,6 +25,8 @@ const CHANNELS = [...SOURCE.matchAll(/ipcMain\.handle\('([^']+)'/g)].map(match =
  *  - `lia:app:quit-all` — o único caminho que para o Runtime e sai.
  * Em 03/12/2026 entrou `lia:voices:import-available`: só leitura, devolve um
  * booleano, sem argumentos.
+ * Em 11/12/2026 entrou `lia:hub:catalog`: só leitura, sem argumentos; nomes e
+ * tipos do índice publicado pelo Hub e um sim/não da CLI, nunca o caminho.
  * Ordem alfabética, sem duplicatas.
  */
 const EXPECTED_CHANNELS = [
@@ -38,6 +40,7 @@ const EXPECTED_CHANNELS = [
   'lia:bridge',
   'lia:config:update',
   'lia:home-status',
+  'lia:hub:catalog',
   'lia:product-config',
   'lia:runtime-location:clear',
   'lia:runtime-location:pick',
