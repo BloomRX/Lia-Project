@@ -1,0 +1,63 @@
+{
+  "source": "7e46a0538a8014d3601522428732f6c46a4f727b",
+  "dpiOverride": 1,
+  "result": "PASS",
+  "captures": [
+    {
+      "name": "d02-configuracao-primeiro-uso-wide",
+      "sha256": "31c2224b9ece19a9356f20088431814458fc780370f80459b40b9d3cf9e5a05d"
+    },
+    {
+      "name": "d02-configuracao-primeiro-uso-compact",
+      "sha256": "0570dbbfa18084330c83c78dd46a691fe9787e9708289f5efcd61e9ca2cb3b03"
+    },
+    {
+      "name": "d02-visao-geral-wide",
+      "sha256": "ef6996bd70818a4c66f69b2f7cfc6e7b74fb1339444cf22c13fb61c9aa1ca0cd"
+    },
+    {
+      "name": "d02-visao-geral-compact",
+      "sha256": "f9d1c93f3a0c1409b21e782e44269a97e4282fb579a8a6090eee3872e19261ae"
+    },
+    {
+      "name": "d02-foco-teclado",
+      "sha256": "ddeaf4351a7a2bd7f69c4160393956d5142403da2818a63a60a9208bace75065"
+    }
+  ],
+  "checks": {
+    "cleanProfile": true,
+    "first-use-wide": {
+      "horizontalOverflow": 0,
+      "verticalScroll": 0,
+      "clipped": []
+    },
+    "first-use-compact": {
+      "horizontalOverflow": 0,
+      "verticalScroll": 0,
+      "clipped": []
+    },
+    "onlineRequiresExplicitService": true,
+    "configureAndTest": true,
+    "overview-wide": {
+      "horizontalOverflow": 0,
+      "verticalScroll": 0,
+      "clipped": [],
+      "voiceBottomGap": 26
+    },
+    "overview-compact": {
+      "horizontalOverflow": 0,
+      "verticalScroll": 0,
+      "clipped": [],
+      "voiceBottomGap": 22
+    },
+    "focusRing": "solid",
+    "keyboardAndVoiceLink": true,
+    "persistedAfterNavigation": true,
+    "unnamedButtons": 0,
+    "metrics": {
+      "processes": 4,
+      "workingSetMiB": 477
+    }
+  },
+  "electron": "43.4.1"
+}
