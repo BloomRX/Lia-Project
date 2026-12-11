@@ -3,14 +3,14 @@
 :root {
   --lia-bg: var(--lia-foundation-background);
   --lia-panel: var(--lia-foundation-surface);
-  --lia-panel-2: var(--lia-foundation-raised);
+  --lia-panel-2: var(--lia-color-surface-container-high);
   --lia-border: var(--lia-foundation-outline);
   --lia-magenta: var(--lia-foundation-action);
   --lia-magenta-soft: var(--lia-foundation-action-hover);
   --lia-text: var(--lia-foundation-text);
   --lia-text-dim: var(--lia-foundation-muted);
-  --lia-ok: #4ade80;
-  --lia-warn: #facc15;
+  --lia-ok: var(--lia-color-tertiary-mint);
+  --lia-warn: var(--lia-foundation-error);
   --lia-err: var(--lia-foundation-error);
   font-family: var(--lia-foundation-font);
 }
@@ -38,11 +38,11 @@ a { color: var(--lia-magenta); }
 button {
   background: var(--lia-panel-2);
   border: 1px solid var(--lia-border);
-  border-radius: 10px;
+  border-radius: var(--lia-radius-sm);
   color: var(--lia-text);
   cursor: pointer;
-  font-size: 14px;
-  padding: 10px 18px;
+  font-size: var(--lia-text-md);
+  padding: var(--lia-space-2) var(--lia-space-4);
   transition: border-color var(--lia-transition-fast), background var(--lia-transition-fast);
 }
 
@@ -61,14 +61,14 @@ button.primary:hover:not(:disabled) { background: var(--lia-accent-action-hover)
 .chip {
   align-items: center;
   border: 1px solid var(--lia-foundation-outline-variant);
-  border-radius: 999px;
+  border-radius: var(--lia-radius-pill);
   display: inline-flex;
-  font-size: 12px;
-  gap: 8px;
-  padding: 4px 12px;
+  font-size: var(--lia-text-xs);
+  gap: var(--lia-space-2);
+  padding: var(--lia-space-1) var(--lia-space-3);
 }
 
-.chip .dot { border-radius: 50%; height: 8px; width: 8px; }
+.chip .dot { border-radius: var(--lia-radius-pill); height: 8px; width: 8px; }
 .dot.ok { background: var(--lia-ok); }
 .dot.warn { background: var(--lia-warn); }
 .dot.err { background: var(--lia-err); }
@@ -77,6 +77,6 @@ button.primary:hover:not(:disabled) { background: var(--lia-accent-action-hover)
 .card {
   background: var(--lia-panel);
   border: 1px solid var(--lia-foundation-outline-variant);
-  border-radius: 14px;
-  padding: 18px 20px;
+  border-radius: var(--lia-radius-lg);
+  padding: var(--lia-space-4) var(--lia-space-5);
 }

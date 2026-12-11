@@ -16,7 +16,8 @@
 
 <style scoped>
 .lia-panel {
-  background: var(--lia-bg-surface);
+  background: var(--lia-editorial-panel, var(--lia-bg-surface));
+  box-shadow: var(--lia-editorial-depth, none);
   border: 1px solid var(--lia-border-subtle);
   border-radius: var(--lia-radius-lg);
   padding: var(--lia-space-4) var(--lia-space-6);

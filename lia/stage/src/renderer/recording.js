@@ -9,10 +9,22 @@ const microphone = document.querySelector('#microphone')
 const microphoneStatus = document.querySelector('#microphone-status')
 const autoStop = document.querySelector('#record-auto-stop')
 const autoStopKey = 'lia.recording.auto-stop'
+const microphoneKey = 'lia.recording.microphone'
 const noSpeechHintMs = 5_000
 const mimeType = 'audio/webm;codecs=opus'
 let current
 let listing = 0
+let preferredMicrophone = ''
+
+// O identificador opaco do Chromium só é útil neste perfil. Guarde apenas a escolha explícita.
+try {
+  preferredMicrophone = localStorage.getItem(microphoneKey) ?? ''
+}
+catch {}
+if (preferredMicrophone) {
+  microphone.add(new Option(t('Microfone escolhido'), preferredMicrophone))
+  microphone.value = preferredMicrophone
+}
 
 async function refreshMicrophones(activeTrack) {
   const version = ++listing
@@ -20,22 +32,22 @@ async function refreshMicrophones(activeTrack) {
     const devices = await navigator.mediaDevices.enumerateDevices()
     if (version !== listing)
       return
-    const previous = microphone.value
     const inputs = devices.filter(device => device.kind === 'audioinput' && device.deviceId && device.deviceId !== 'default' && device.deviceId !== 'communications')
     // Chromium may hide the device list even while the selected track is available.
     const activeId = activeTrack?.getSettings().deviceId
     if (activeId && !['default', 'communications'].includes(activeId) && !inputs.some(device => device.deviceId === activeId))
       inputs.push({ deviceId: activeId, label: activeTrack.label })
-    if (!inputs.length && microphone.options.length > 1)
-      return
     const choices = [
       new Option(t('Microfone padrão'), ''),
       ...inputs.map((device, index) => new Option(device.label || `${t('Microfone')} ${index + 1}`, device.deviceId)),
     ]
+    const missing = preferredMicrophone && !choices.some(option => option.value === preferredMicrophone)
+    if (missing)
+      choices.push(new Option(t('Microfone escolhido'), preferredMicrophone))
     microphone.replaceChildren(...choices)
-    microphone.value = choices.some(option => option.value === previous) ? previous : ''
-    microphoneStatus.textContent = previous && !microphone.value
-      ? t('O microfone selecionado foi desconectado. A próxima gravação usará o padrão.')
+    microphone.value = preferredMicrophone
+    microphoneStatus.textContent = missing && inputs.length > 0
+      ? t('O microfone escolhido não está na lista. Conecte-o ou selecione outro.')
       : ''
   }
   catch {
@@ -46,7 +58,17 @@ async function refreshMicrophones(activeTrack) {
 
 void refreshMicrophones()
 navigator.mediaDevices?.addEventListener('devicechange', () => void refreshMicrophones())
-microphone.addEventListener('change', () => { microphoneStatus.textContent = '' })
+microphone.addEventListener('change', () => {
+  preferredMicrophone = microphone.value
+  microphoneStatus.textContent = ''
+  try {
+    if (preferredMicrophone)
+      localStorage.setItem(microphoneKey, preferredMicrophone)
+    else
+      localStorage.removeItem(microphoneKey)
+  }
+  catch {}
+})
 
 try {
   autoStop.checked = localStorage.getItem(autoStopKey) === '1'
