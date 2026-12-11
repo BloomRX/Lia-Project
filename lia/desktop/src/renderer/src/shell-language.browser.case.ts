@@ -817,6 +817,60 @@ describe('Diagnostics load states', () => {
   })
 })
 
+describe('Diagnostics: Lia Agent Hub catalog', () => {
+  const capabilities = [
+    { name: 'Revisão de UI', type: 'agent-skill' },
+    { name: 'Stitch', type: 'mcp-server' },
+    { name: 'Evidência visual', type: 'agent-skill' },
+  ]
+
+  it('counts the published capabilities, groups them by type and says listing grants nothing', async () => {
+    const api = { timings: vi.fn().mockResolvedValue([]), bridge: vi.fn().mockResolvedValue({}), hubCatalog: vi.fn().mockResolvedValue({ status: 'ready', capabilities, cliConfigured: true }) }
+    const screen = await render(DiagnosticsView, { props: { api, status: {} } })
+    await vi.waitFor(() => expect(screen.container.textContent).toContain('3 capacidades ativas publicadas'))
+    const card = screen.container.querySelector('.hub')!
+    expect(card.textContent).toContain('Habilidade de agente (2) · Servidor MCP (1)')
+    expect(card.textContent).toContain('Revisão de UI')
+    expect(card.textContent).toMatch(/CLI local do Hub para o Stage\s*sim/)
+    expect(card.textContent).toContain('não dá permissão')
+    expect(card.textContent).not.toContain('agent-skill')
+  })
+
+  it('tells a missing catalog apart from a failed reading, and reads again', async () => {
+    const hubCatalog = vi.fn()
+      .mockResolvedValueOnce({ status: 'unavailable', cliConfigured: true })
+      .mockResolvedValueOnce({ status: 'missing', cliConfigured: false })
+    const api = { timings: vi.fn().mockResolvedValue([]), bridge: vi.fn().mockResolvedValue({}), hubCatalog }
+    const screen = await render(DiagnosticsView, { props: { api, status: {}, language: 'en-US' } })
+    await vi.waitFor(() => expect(screen.container.querySelector('.hub [role=alert]')?.textContent).toContain('Could not read the Lia Agent Hub catalog.'))
+    expect(screen.container.querySelector('.hub')?.textContent).toMatch(/Local Hub CLI for the Stage\s*yes/)
+    button(screen.container, 'Read catalog again').click()
+    await vi.waitFor(() => expect(screen.container.querySelector('.hub [role=status]')?.textContent).toContain('has not published a catalog for this profile'))
+    expect(screen.container.querySelector('.hub')?.textContent).toMatch(/Local Hub CLI for the Stage\s*no/)
+    expect(screen.container.querySelector('.hub [role=alert]')).toBeNull()
+    expect(api.timings).toHaveBeenCalledTimes(1)
+  })
+
+  it('announces loading, then an empty published catalog in English', async () => {
+    const catalog = Promise.withResolvers<{ status: 'ready', capabilities: [], cliConfigured: boolean }>()
+    const api = { timings: vi.fn().mockResolvedValue([]), bridge: vi.fn().mockResolvedValue({}), hubCatalog: () => catalog.promise }
+    const screen = await render(DiagnosticsView, { props: { api, status: {}, language: 'en-US' } })
+    const card = screen.container.querySelector('.hub')!
+    const status = card.querySelector('[role=status]')!
+    expect(status.textContent).toContain('Loading…')
+    catalog.resolve({ status: 'ready', capabilities: [], cliConfigured: false })
+    await vi.waitFor(() => expect(status.textContent).toContain('The catalog has no active capability.'))
+    expect(card.querySelector('details')).toBeNull()
+    expect(card.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('stays hidden when the bridge does not offer the catalog', async () => {
+    const screen = await render(DiagnosticsView, { props: { api: { timings: vi.fn().mockResolvedValue([]), bridge: vi.fn().mockResolvedValue({}) }, status: {} } })
+    await vi.waitFor(() => expect(screen.container.querySelector('pre')).not.toBeNull())
+    expect(screen.container.querySelector('.hub')).toBeNull()
+  })
+})
+
 describe('voice install on a computer that lacks a component, in the real DOM', () => {
   const engines = [{ id: 'kokoro', installed: false, name: 'Kokoro', nameKey: 'lia.voice.engines.kokoro.name', selectable: false, selected: true }]
   const state = { engines, missingRequirement: 'Python 3.10–3.13', phase: 'error', selectedId: 'kokoro' }

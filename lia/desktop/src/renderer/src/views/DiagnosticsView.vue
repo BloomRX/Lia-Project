@@ -29,6 +29,17 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       readinessFailed: 'Could not check voice readiness.',
       bridgeDetails: 'Show contract details', noBridge: 'No contract details available.',
       timingsFailed: 'Could not read the startup marks.', bridgeFailed: 'Could not read the Stage contract.',
+      hub: 'Lia Agent Hub', hubFailed: 'Could not read the Lia Agent Hub catalog.',
+      hubMissing: 'Lia Agent Hub has not published a catalog for this profile.',
+      hubEmpty: 'The catalog has no active capability.',
+      hubCount: (count: number) => count === 1 ? '1 active capability published' : `${count} active capabilities published`,
+      hubCli: 'Local Hub CLI for the Stage', hubList: 'See capabilities', hubRefresh: 'Read catalog again',
+      hubNote: 'Being listed grants no permission: the Stage still asks before using the Hub.',
+      hubType: {
+        'agent-skill': 'Agent skill', 'mcp-server': 'MCP server', 'cli-tool': 'Command-line tool',
+        'api-service': 'API service', 'plugin': 'Plugin', 'framework': 'Framework',
+        'provider-model': 'Provider model', 'workflow': 'Workflow', 'template': 'Template', 'reference': 'Reference',
+      },
       phases: { error: 'error', notInstalled: 'not installed', ready: 'ready', running: 'running', starting: 'starting', stopped: 'stopped', stopping: 'stopping' },
       configStates: { invalid: 'invalid', missing: 'not created', ok: 'available', 'read-error': 'could not read' },
     }
@@ -45,6 +56,17 @@ const copy = computed(() => pickVoiceEngineLocale(props.language) === 'en-US'
       readinessFailed: 'Não foi possível conferir a prontidão da voz.',
       bridgeDetails: 'Mostrar detalhes do contrato', noBridge: 'Nenhum detalhe do contrato disponível.',
       timingsFailed: 'Não foi possível ler as marcas de inicialização.', bridgeFailed: 'Não foi possível ler o contrato com o stage.',
+      hub: 'Lia Agent Hub', hubFailed: 'Não foi possível ler o catálogo do Lia Agent Hub.',
+      hubMissing: 'O Lia Agent Hub ainda não publicou um catálogo neste perfil.',
+      hubEmpty: 'O catálogo não tem capacidade ativa.',
+      hubCount: (count: number) => count === 1 ? '1 capacidade ativa publicada' : `${count} capacidades ativas publicadas`,
+      hubCli: 'CLI local do Hub para o Stage', hubList: 'Ver capacidades', hubRefresh: 'Ler catálogo de novo',
+      hubNote: 'Estar na lista não dá permissão: o Stage continua perguntando antes de usar o Hub.',
+      hubType: {
+        'agent-skill': 'Habilidade de agente', 'mcp-server': 'Servidor MCP', 'cli-tool': 'Ferramenta de linha de comando',
+        'api-service': 'Serviço de API', 'plugin': 'Extensão', 'framework': 'Framework',
+        'provider-model': 'Modelo de provedor', 'workflow': 'Fluxo de trabalho', 'template': 'Modelo reutilizável', 'reference': 'Referência',
+      },
       phases: { error: 'erro', notInstalled: 'não instalado', ready: 'pronto', running: 'em execução', starting: 'iniciando', stopped: 'parado', stopping: 'encerrando' },
       configStates: { invalid: 'inválido', missing: 'ainda não criado', ok: 'disponível', 'read-error': 'não foi possível ler' },
     })
@@ -58,6 +80,10 @@ const timings = ref<{ ms: number, name: string }[]>([])
 const timingsState = ref<LoadState>('loading')
 const bridge = ref<any>(undefined)
 const bridgeState = ref<LoadState>('loading')
+type HubCapabilityType = keyof typeof copy.value.hubType
+interface HubCatalog { status: 'missing' | 'ready' | 'unavailable', capabilities?: { name: string, type: HubCapabilityType }[], cliConfigured: boolean }
+const hub = ref<HubCatalog>()
+const hubState = ref<LoadState>('loading')
 const reading = computed(() => [voiceState.value, readinessState.value, timingsState.value, bridgeState.value].includes('loading'))
 
 // Each reading fails on its own: this page is where someone looks when
@@ -74,6 +100,32 @@ async function load(state: typeof timingsState, read: () => Promise<void>): Prom
 }
 const loadTimings = () => load(timingsState, async () => { timings.value = await props.api?.timings?.() ?? [] })
 const loadBridge = () => load(bridgeState, async () => { bridge.value = await props.api?.bridge?.() })
+// An unreadable index is a failure of this reading, not an empty catalog.
+const loadHub = () => load(hubState, async () => {
+  hub.value = undefined
+  hub.value = await props.api?.hubCatalog?.()
+  if (!hub.value || hub.value.status === 'unavailable')
+    throw new Error('hub-catalog')
+})
+const hubTypes = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { type } of hub.value?.capabilities ?? []) {
+    const label = copy.value.hubType[type]
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], pickVoiceEngineLocale(props.language)))
+    .map(([label, count]) => `${label} (${count})`).join(' · ')
+})
+const hubMessage = computed(() => {
+  if (hubState.value === 'loading')
+    return copy.value.loading
+  if (hubState.value === 'failed')
+    return ''
+  if (hub.value?.status === 'missing')
+    return copy.value.hubMissing
+  const count = hub.value?.capabilities?.length ?? 0
+  return count ? copy.value.hubCount(count) : copy.value.hubEmpty
+})
 
 // The voice card speaks in product words; the component is named here.
 const loadVoiceMissing = () => load(voiceState, async () => {
@@ -90,7 +142,11 @@ function loadReadings() {
   void loadBridge()
 }
 
-onMounted(loadReadings)
+onMounted(() => {
+  loadReadings()
+  if (props.api?.hubCatalog)
+    void loadHub()
+})
 
 function refreshReadings() {
   if (reading.value)
@@ -229,6 +285,43 @@ const summaryGroups = computed(() => [
       </LiaPanel>
     </div>
 
+    <LiaPanel v-if="api?.hubCatalog" class="hub" aria-labelledby="diagnostics-hub-title">
+      <h3 id="diagnostics-hub-title">{{ copy.hub }}</h3>
+      <p v-show="hubState !== 'failed'" class="dim" role="status">
+        {{ hubMessage }}
+      </p>
+      <p v-if="hubState === 'failed'" role="alert">
+        {{ copy.hubFailed }}
+      </p>
+      <template v-if="hubState === 'ready' && hub?.capabilities?.length">
+        <p class="dim">
+          {{ hubTypes }}
+        </p>
+        <details>
+          <summary>{{ copy.hubList }}</summary>
+          <ul>
+            <li v-for="(capability, index) in hub.capabilities" :key="index">
+              {{ capability.name }} <span class="dim">· {{ copy.hubType[capability.type] }}</span>
+            </li>
+          </ul>
+        </details>
+      </template>
+      <template v-if="hubState !== 'loading' && hub">
+        <dl class="diag-facts">
+          <div>
+            <dt class="dim">{{ copy.hubCli }}</dt>
+            <dd>{{ hub.cliConfigured ? copy.yes : copy.no }}</dd>
+          </div>
+        </dl>
+        <p class="dim">
+          {{ copy.hubNote }}
+        </p>
+      </template>
+      <LiaButton v-if="hubState !== 'loading'" type="button" @click="loadHub">
+        {{ copy.hubRefresh }}
+      </LiaButton>
+    </LiaPanel>
+
     <details v-if="status?.paths" class="diag-paths">
       <summary>{{ copy.paths }}</summary>
       <p class="dim">
@@ -264,4 +357,8 @@ code { color: var(--lia-accent-soft); overflow-wrap: anywhere; }
 pre { background: var(--lia-bg-surface-raised); border-radius: var(--lia-radius-md); font-size: var(--lia-text-sm); overflow: auto; padding: var(--lia-space-3); }
 .diag-paths { border-top: 1px solid var(--lia-border-subtle); padding-block: var(--lia-space-3); }
 summary { cursor: pointer; width: fit-content; }
+.hub { min-width: 0; overflow-wrap: anywhere; }
+.hub details { margin-block-end: var(--lia-space-3); }
+.hub ul { margin: var(--lia-space-2) 0 0; max-block-size: 13.75rem; overflow: auto; padding-inline-start: var(--lia-space-4); }
+.hub li { font-size: var(--lia-text-sm); padding-block: var(--lia-space-1); }
 </style>
