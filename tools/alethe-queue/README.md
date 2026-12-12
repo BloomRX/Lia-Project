@@ -24,11 +24,11 @@ O operador mantém a allowlist em um arquivo JSON privado fora da fila e protege
 ```json
 {
   "version": 1,
-  "heavy_lock": "J:/Lia/_ops/missoes-20261211/heavy.lock",
+  "heavy_lock": "C:/alethe/heavy.lock",
   "gates": {
     "test-queue": {
       "argv": ["C:/Python314/python.exe", "-B", "-m", "unittest", "discover", "-s", "tools/alethe-queue", "-p", "test_queue.py"],
-      "cwd": "J:/Lia/Lia-Project",
+      "cwd": "C:/alethe/checkout",
       "heavy": false,
       "min_memory_mib": 512,
       "min_disk_mib": 256,
@@ -40,8 +40,8 @@ O operador mantém a allowlist em um arquivo JSON privado fora da fila e protege
 ```
 
 ```powershell
-python tools/alethe-queue/queue.py --dir J:/Lia/fila-privada --gate-allowlist J:/Lia/config/gates.json add-gate verifique-fila --gate test-queue --authorized
-python tools/alethe-queue/queue.py --dir J:/Lia/fila-privada --gate-allowlist J:/Lia/config/gates.json tick --gates-only
+python tools/alethe-queue/queue.py --dir C:/alethe/fila --gate-allowlist C:/alethe/gates.json add-gate verifique-fila --gate test-queue --authorized
+python tools/alethe-queue/queue.py --dir C:/alethe/fila --gate-allowlist C:/alethe/gates.json tick --gates-only
 ```
 
 O operador também pode fornecer o caminho com `ALETHE_QUEUE_GATE_ALLOWLIST`. Um tick com allowlist despacha exclusivamente gates e correções locais. O tick confere a impressão digital da definição aprovada ao cadastrar a tarefa. Alterações na definição bloqueiam o despacho até a restauração da política aprovada ou um novo cadastro. Use `--depends-on ID` para tarefas que aguardam o resultado.
