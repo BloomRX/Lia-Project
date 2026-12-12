@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -79,14 +80,17 @@ class QueueTest(unittest.TestCase):
         with queue.queue_lock(self.directory):
             queue.Queue(self.directory).tick(self.runner.launch, self.runner.births.get, **kwargs)
 
-    def gate_policy(self, script, *, heavy=False, timeout=30):
+    def gate_policy(self, script, *, heavy=False, timeout=30, lock=None, **options):
         self.cwd = self.root / "gate cwd"
         self.cwd.mkdir(exist_ok=True)
         policy = self.root / "gates.json"
-        policy.write_text(json.dumps({"version": 1, "gates": {"check": {
+        data = {"version": 1, "gates": {"check": {
             "argv": [sys.executable, "-I", "-B", "-c", script],
-            "cwd": str(self.cwd), "heavy": heavy, "timeout_seconds": timeout,
-        }}}), encoding="utf-8")
+            "cwd": str(self.cwd), "heavy": heavy, "timeout_seconds": timeout, **options,
+        }}}
+        if lock is not None:
+            data["heavy_lock"] = str(lock)
+        policy.write_text(json.dumps(data), encoding="utf-8")
         return policy
 
     def add_gate(self, policy, *, authorized=True):
@@ -133,6 +137,14 @@ class QueueTest(unittest.TestCase):
         receipt, = self.receipts("G")
         self.assertEqual(receipt["result"], "succeeded")
         self.assertGreater(receipt["duration_seconds"], 0)
+        dispatch, = [event for event in gate["history"] if event["event"] == "dispatch"]
+        self.assertEqual(dispatch["commit"], subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.cwd, text=True).strip())
+        self.assertEqual(dispatch["dirty"], bool(subprocess.check_output(
+            ["git", "--no-optional-locks", "status", "--porcelain=v1"], cwd=self.cwd)))
+        self.assertEqual(dispatch["argv"][-1], script)
+        self.assertEqual(dispatch["log"], gate["log"])
+        self.assertEqual(receipt["exit_code"], 0)
         self.assertIsNone(receipt["profile"])
         self.assertIsNone(receipt["workers"])
         self.assertEqual(receipt["quota_before"], {"5h": None, "week": None})
@@ -152,8 +164,10 @@ class QueueTest(unittest.TestCase):
     def test_tick_cli_reads_operator_allowlist_from_environment(self):
         policy = self.gate_policy("print('from operator allowlist')")
         self.add_gate(policy)
+        self.add("A")
         cli = [str(SCRIPT), "--dir", str(self.directory), "tick"]
-        with patch.object(sys, "argv", cli), patch.dict(os.environ, {queue.GATE_ALLOWLIST_ENV: str(policy)}):
+        with (patch.object(sys, "argv", cli), patch.dict(os.environ, {queue.GATE_ALLOWLIST_ENV: str(policy)}),
+              patch.object(queue, "select_profile", side_effect=AssertionError("plan dispatched"))):
             os.environ.pop(queue.alethe.WORKER_ENV_FLAG, None)
             self.assertEqual(queue.main(), 0)
         gate = self.tasks()["G"]
@@ -237,22 +251,199 @@ class QueueTest(unittest.TestCase):
         with queue.queue_lock(self.directory), self.assertRaises(ValueError):
             queue.Queue(self.directory).block("G", True)
 
-    def test_gate_reconciles_abandoned_tick_without_releasing_external_lock(self):
-        policy = self.gate_policy("raise SystemExit(0)", heavy=True)
+    def abandon_gate(self, policy, lock, *, claim_lock):
         self.add_gate(policy)
-        self.add("A", depends_on=["G"])
-        lock = self.directory / "heavy.lock"
-        lock.write_text("requires operator review", encoding="utf-8")
+        token = uuid.uuid4().hex
+        identity = {"pid": os.getpid(), "birth": queue.gate_process_birth(os.getpid())}
+        lease = {"lock": str(lock), "token": token, "owner": identity}
+        if claim_lock:
+            self.assertTrue(queue.acquire_heavy_lock(lease))
         with queue.queue_lock(self.directory):
             instance = queue.Queue(self.directory)
+            instance.data["gate_lease"] = lease
             gate = instance.tasks["G"]
-            gate["attempts"] = 1
+            gate.update(attempts=1, run_dir=str(self.directory / "runs" / token),
+                        attempt={"owner": identity})
             instance.change(gate, "running")
-        self.tick(gate_allowlist=policy)
-        self.assertEqual(self.tasks()["G"]["state"], "interrupted")
-        self.assertEqual(self.tasks()["A"]["reason"], "dependencies: G")
+        return identity
+
+    def test_gate_recovers_after_pid_reuse_preserving_foreign_lock(self):
+        lock = self.root / "heavy.lock"
+        policy = self.gate_policy("raise SystemExit(0)", heavy=True, lock=lock)
+        lock.write_text("requires operator review", encoding="utf-8")
+        identity = self.abandon_gate(policy, lock, claim_lock=False)
+        with patch.object(queue, "gate_process_birth", return_value=str(identity["birth"]) + "-reused"):
+            self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "queued")
         self.assertEqual(lock.read_text(encoding="utf-8"), "requires operator review")
-        self.assertFalse(self.runner.calls)
+
+    def test_owned_lock_is_retained_when_alive_or_unknown_and_recovered_when_dead(self):
+        lock = self.root / "heavy.lock"
+        policy = self.gate_policy("raise SystemExit(0)", heavy=True, lock=lock)
+        identity = self.abandon_gate(policy, lock, claim_lock=True)
+        for bad_probe in ({"return_value": identity["birth"]}, {"side_effect": PermissionError()}):
+            with self.subTest(probe=bad_probe), patch.object(queue, "gate_process_birth", **bad_probe):
+                self.tick(gate_allowlist=policy)
+                self.assertTrue(lock.is_file())
+                self.assertEqual(self.tasks()["G"]["state"], "running")
+        with patch.object(queue, "gate_process_birth", return_value=None):
+            self.tick(gate_allowlist=policy)
+        self.assertFalse(lock.exists())
+        self.assertEqual((self.tasks()["G"]["state"], self.tasks()["G"]["attempts"]), ("queued", 1))
+        self.tick(gate_allowlist=policy)
+        self.assertEqual((self.tasks()["G"]["state"], self.tasks()["G"]["attempts"]), ("succeeded", 2))
+
+    def test_gate_recovers_from_a_real_tick_exit_without_cleanup(self):
+        lock = self.root / "heavy.lock"
+        policy = self.gate_policy("print('retried')", lock=lock)
+        self.add_gate(policy)
+        fixture = (
+            "import importlib.util, os, sys\nfrom pathlib import Path\n"
+            "spec = importlib.util.spec_from_file_location('queue_fixture', sys.argv[1])\n"
+            "queue = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(queue)\n"
+            "queue.available_memory_mib = lambda: 8192\n"
+            "queue.run_gate = lambda *args: os._exit(77)\n"
+            "directory = Path(sys.argv[2])\n"
+            "with queue.queue_lock(directory):\n"
+            "    queue.Queue(directory).tick(gate_allowlist=Path(sys.argv[3]), gates_only=True)\n"
+        )
+        crashed = subprocess.run([sys.executable, "-B", "-c", fixture, str(SCRIPT),
+                                  str(self.directory), str(policy)], timeout=30)
+        self.assertEqual(crashed.returncode, 77)
+        self.assertTrue(lock.exists())
+        self.assertEqual(self.tasks()["G"]["state"], "running")
+        self.tick(gate_allowlist=policy)
+        self.assertFalse(lock.exists())
+        self.assertEqual(self.tasks()["G"]["state"], "queued")
+        self.tick(gate_allowlist=policy)
+        self.assertEqual((self.tasks()["G"]["state"], self.tasks()["G"]["attempts"]), ("succeeded", 2))
+
+    def test_gate_preserves_foreign_replacement_even_when_its_own_marker_exists(self):
+        lock = self.root / "heavy.lock"
+        policy = self.gate_policy("raise SystemExit(0)", lock=lock)
+        self.abandon_gate(policy, lock, claim_lock=True)
+        owner_token = lock.read_text(encoding="ascii")
+        lock.unlink()
+        # Equal contents alone are not proof that the published lock is ours.
+        lock.write_text(owner_token, encoding="ascii")
+        with patch.object(queue, "gate_process_birth", return_value=None):
+            self.tick(gate_allowlist=policy)
+        self.assertEqual(lock.read_text(encoding="ascii"), owner_token)
+        self.assertEqual(self.tasks()["G"]["state"], "queued")
+
+    @unittest.skipUnless(os.name == "nt", "Windows lock removal by handle")
+    def test_gate_checks_the_opened_file_after_concurrent_lock_replacement(self):
+        lock = self.root / "heavy.lock"
+        policy = self.gate_policy("raise SystemExit(0)", lock=lock)
+        self.abandon_gate(policy, lock, claim_lock=True)
+        unlink = queue.unlink_windows_lock
+
+        def replace_before_open(path, expected):
+            path.unlink()
+            path.write_text("other operator", encoding="ascii")
+            unlink(path, expected)
+
+        with (patch.object(queue, "gate_process_birth", return_value=None),
+              patch.object(queue, "unlink_windows_lock", side_effect=replace_before_open)):
+            self.tick(gate_allowlist=policy)
+        self.assertEqual(lock.read_text(encoding="ascii"), "other operator")
+
+    def test_gate_keeps_its_lock_until_the_child_is_also_gone(self):
+        lock = self.root / "heavy.lock"
+        policy = self.gate_policy("raise SystemExit(0)", lock=lock)
+        owner = self.abandon_gate(policy, lock, claim_lock=True)
+        child = {"pid": owner["pid"] + 1, "birth": 42}
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.data["gate_lease"]["child"] = child
+            instance.tasks["G"]["attempt"]["child"] = child
+            instance.save()
+        with patch.object(queue, "gate_process_birth", side_effect={owner["pid"]: None, child["pid"]: 42}.get):
+            self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "running")
+        self.assertTrue(lock.is_file())
+
+    def test_gate_can_migrate_an_unchanged_legacy_approval(self):
+        policy = self.gate_policy("raise SystemExit(0)")
+        self.add_gate(policy)
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            gate = queue.gate_definition(self.directory, policy, "check")
+            legacy = {key: gate[key] for key in queue.GATE_FIELDS_V1}
+            instance.tasks["G"].update(gate_digest=queue.gate_digest(legacy), max_attempts=1)
+            instance.save()
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "succeeded")
+
+    def test_gate_defers_for_configured_lock_and_headroom_without_consuming_attempt(self):
+        lock = self.root / "heavy.lock"
+        policy = self.gate_policy("raise SystemExit(0)", lock=lock, min_memory_mib=1024, min_disk_mib=512)
+        self.add_gate(policy)
+        lock.write_text("other operator", encoding="utf-8")
+        self.memory.return_value = 512
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["reason"], "heavy slot busy")
+        lock.unlink()
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["reason"], "local memory headroom")
+        self.memory.return_value = 1024
+        with patch.object(queue.shutil, "disk_usage", return_value=SimpleNamespace(free=511 << 20)):
+            self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["reason"], "local disk headroom")
+        self.assertEqual(self.tasks()["G"]["attempts"], 0)
+        self.assertFalse(lock.exists())
+
+    def test_gate_queues_only_one_pinned_correction_and_records_public_tail(self):
+        evidence = self.root / "gate cwd" / "receipt.txt"
+        policy = self.gate_policy("exec(open('check.py').read())", correction_gate="fix",
+                                  evidence_paths=[str(evidence)], diagnostic_lines=["known gate failure"])
+        (self.cwd / "check.py").write_text(
+            "print('known gate failure')\nprint('arbitrary-secret-sentinel')\nraise SystemExit(7)\n",
+            encoding="utf-8")
+        data = queue.read_record(policy)
+        data["gates"]["fix"] = {
+            **data["gates"]["check"], "correction_gate": None,
+            "argv": [sys.executable, "-B", "-c", "raise SystemExit(8)"],
+        }
+        queue.alethe.atomic_write_json(policy, data)
+        self.add_gate(policy)
+        self.tick(gate_allowlist=policy)
+        failed = self.tasks()["G"]
+        correction = failed["correction_task"]
+        self.assertEqual(failed["evidence_paths"], [str(evidence)])
+        self.assertEqual(failed["diagnostic"], ["known gate failure", "[output withheld]"])
+        self.assertNotIn("arbitrary-secret-sentinel", (self.directory / "events.jsonl").read_text())
+        self.assertEqual(self.tasks()[correction]["state"], "queued")
+        self.assertEqual(self.tasks()[correction]["max_attempts"], 1)
+        data["gates"]["fix"]["argv"][-1] = "raise SystemExit(0)"
+        queue.alethe.atomic_write_json(policy, data)
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()[correction]["state"], "blocked")
+        self.assertEqual(self.tasks()[correction]["attempts"], 0)
+        data["gates"]["fix"]["argv"][-1] = "raise SystemExit(8)"
+        queue.alethe.atomic_write_json(policy, data)
+        self.tick(gate_allowlist=policy)
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(set(self.tasks()), {"G", correction})
+        self.assertEqual(self.tasks()[correction]["exit_code"], 8)
+
+    def test_studio_gate_uses_checkout_and_stops_on_first_failure(self):
+        self.gate_policy("raise SystemExit(0)")
+        verifier = self.cwd / "verify_alpha.py"
+        verifier.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "assert Path.cwd() == Path(__file__).parent\n"
+            "assert sys.argv[1] == '--part'\nprint(f'checked {sys.argv[2]}')\n"
+            "if Path('fail').exists() and sys.argv[2] == '4': raise SystemExit(17)\n",
+            encoding="utf-8")
+        command = [sys.executable, "-B", str(SCRIPT.with_name("studio_gate.py")), str(self.cwd)]
+        for failure, expected_parts in ((False, 10), (True, 4)):
+            if failure:
+                (self.cwd / "fail").touch()
+            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 17 if failure else 0, result.stderr)
+            self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("checked ")],
+                             [f"checked {part}" for part in range(1, expected_parts + 1)])
 
     def tasks(self):
         return queue.Queue(self.directory).tasks

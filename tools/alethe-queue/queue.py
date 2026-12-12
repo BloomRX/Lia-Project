@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -27,6 +28,11 @@ EFFORT_LABELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ul
 WINDOWS = {300: "5h", 10080: "week"}
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATE_ALLOWLIST_ENV = "ALETHE_QUEUE_GATE_ALLOWLIST"
+GATE_FIELDS_V1 = {"argv", "cwd", "heavy", "timeout_seconds"}
+GATE_DEFAULTS = {
+    "min_memory_mib": 512, "min_disk_mib": 256, "disk_paths": [], "evidence_paths": [],
+    "max_attempts": 2, "correction_gate": None, "diagnostic_lines": [],
+}
 
 
 class TaskCost(NamedTuple):
@@ -84,10 +90,31 @@ def gate_definition(directory, allowlist, gate_id):
     if (not isinstance(data, dict) or type(data.get("version")) is not int
             or data["version"] != 1 or not isinstance(data.get("gates"), dict)):
         raise ValueError("invalid gate allowlist")
+    lock = data.get("heavy_lock", str(queue_root / "heavy.lock"))
+    lock = absolute_path(lock, "heavy_lock")
+    # Resolve the parent only. The lock entry itself may belong to someone else.
+    lock = lock.parent.resolve(strict=True) / lock.name if lock.parent != queue_root else lock
+    gate = parse_gate(data, gate_id, lock)
+    correction_id = gate["correction_gate"]
+    if correction_id is not None:
+        correction = parse_gate(data, correction_id, lock)
+        if correction_id == gate_id or correction["correction_gate"] is not None:
+            raise ValueError("a correction must be a separate gate without a correction")
+        gate["correction_digest"] = gate_digest(correction)
+    return gate
+
+
+def absolute_path(value, label):
+    if not isinstance(value, str) or "\x00" in value or not Path(value).is_absolute():
+        raise ValueError(f"{label} must be an absolute path")
+    return Path(value)
+
+
+def parse_gate(data, gate_id, lock):
     if not isinstance(gate_id, str) or not TASK_ID.fullmatch(gate_id):
         raise ValueError("invalid gate ID")
     gate = data["gates"].get(gate_id)
-    if not isinstance(gate, dict) or gate.keys() != {"argv", "cwd", "heavy", "timeout_seconds"}:
+    if not isinstance(gate, dict) or not GATE_FIELDS_V1 <= gate.keys() <= GATE_FIELDS_V1 | GATE_DEFAULTS.keys():
         raise ValueError("unknown gate or invalid gate definition")
     argv = gate["argv"]
     cwd = gate["cwd"]
@@ -102,14 +129,40 @@ def gate_definition(directory, allowlist, gate_id):
     workdir = Path(cwd).resolve(strict=True)
     if not executable.is_file() or not workdir.is_dir() or (os.name == "nt" and executable.suffix.lower() != ".exe"):
         raise ValueError("gate requires a native executable and an existing cwd")
-    return {**gate, "argv": [str(executable), *argv[1:]], "cwd": str(workdir)}
+    gate = {
+        **GATE_DEFAULTS, **gate,
+        "argv": [str(executable), *argv[1:]], "cwd": str(workdir), "heavy_lock": str(lock),
+    }
+    if any(type(gate[key]) is not int or gate[key] < 1
+           for key in ("min_memory_mib", "min_disk_mib", "max_attempts")):
+        raise ValueError("gate reserves and max_attempts must be positive integers")
+    for key in ("disk_paths", "evidence_paths"):
+        if not isinstance(gate[key], list):
+            raise ValueError(f"{key} must be a list")
+        gate[key] = [str(absolute_path(value, key)) for value in gate[key]]
+    lines = gate["diagnostic_lines"]
+    if not isinstance(lines, list) or any(
+            not isinstance(line, str) or len(line) > 400 or not line.isprintable() for line in lines):
+        raise ValueError("diagnostic_lines must contain public text literals")
+    return gate
 
 
 def gate_digest(gate):
     return hashlib.sha256(json.dumps(gate, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def run_gate(gate, output):
+def legacy_gate_matches(task, gate, directory):
+    """An old approval can migrate only with the old command and default policy."""
+    legacy = {key: gate[key] for key in GATE_FIELDS_V1}
+    return (
+        task["max_attempts"] == 1
+        and gate["heavy_lock"] == str(directory / "heavy.lock")
+        and all(gate[key] == value for key, value in GATE_DEFAULTS.items())
+        and task["gate_digest"] == gate_digest(legacy)
+    )
+
+
+def run_gate(gate, output, record_child):
     args, cwd = gate["argv"], Path(gate["cwd"])
     timeout = gate["timeout_seconds"]
     if os.name == "nt":
@@ -121,6 +174,7 @@ def run_gate(gate, output):
                                        creationflags=subprocess.CREATE_NO_WINDOW | alethe.WINDOWS_CREATE_SUSPENDED)
             try:
                 job.assign(process)
+                record_child(process.pid)
                 alethe.resume_windows_process(process)
                 return process.wait(timeout=timeout), False
             except subprocess.TimeoutExpired:
@@ -135,6 +189,7 @@ def run_gate(gate, output):
             job.close()
     process = alethe.start_process(args, cwd, subprocess.DEVNULL, output, subprocess.STDOUT)
     try:
+        record_child(process.pid)
         return process.wait(timeout=timeout), False
     except subprocess.TimeoutExpired:
         alethe.stop_process_tree(process)
@@ -174,6 +229,188 @@ def available_memory_mib():
     query.argtypes = [ctypes.POINTER(MemoryStatus)]
     query.restype = wintypes.BOOL
     return status.available_physical // (1024 ** 2) if query(ctypes.byref(status)) else None
+
+
+def gate_process_birth(pid):
+    if os.name == "nt":
+        # Absolute FILETIME includes the boot epoch and distinguishes reused PIDs.
+        return windows_process_birth(pid)
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return None
+    return None if fields[0] == "Z" else f"{boot}:{fields[19]}"
+
+
+def process_is_gone(identity):
+    if not isinstance(identity, dict):
+        return False
+    pid, birth = identity.get("pid"), identity.get("birth")
+    if type(pid) is not int or pid <= 0 or birth is None:
+        return False
+    try:
+        return gate_process_birth(pid) != birth
+    except (OSError, ValueError, IndexError, OverflowError):
+        return False
+
+
+def lease_marker(lock, token):
+    return lock.with_name(f".{lock.name}.alethe-{token}")
+
+
+def acquire_heavy_lock(lease):
+    lock = Path(lease["lock"])
+    marker = lease_marker(lock, lease["token"])
+    with marker.open("x", encoding="ascii") as handle:
+        handle.write(lease["token"])
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        # Publish only a complete marker. Linking cannot replace a third-party lock.
+        os.link(marker, lock)
+    except FileExistsError:
+        return False
+    return True
+
+
+def unlink_windows_lock(lock, expected):
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = alethe.windows_kernel()
+    open_file = kernel.CreateFileW
+    open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                          wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    open_file.restype = wintypes.HANDLE
+    # Hold the checked link against replacement, and open reparse points as entries.
+    handle = open_file(str(lock), 0x10000 | 0x80, 0x1 | 0x2, None, 3, 0x200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except BaseException:
+        kernel.CloseHandle(handle)
+        raise
+    try:
+        if not os.path.samestat(os.fstat(fd), expected):
+            return
+        set_info = kernel.SetFileInformationByHandle
+        set_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        set_info.restype = wintypes.BOOL
+        delete_file = wintypes.BYTE(1)  # FILE_DISPOSITION_INFO.DeleteFile
+        if not set_info(handle, 4, ctypes.byref(delete_file), ctypes.sizeof(delete_file)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        os.close(fd)
+
+
+def release_heavy_lock(lease):
+    lock = Path(lease["lock"])
+    marker = lease_marker(lock, lease["token"])
+    try:
+        if marker.is_symlink():
+            return
+        with marker.open("rb") as handle:
+            if handle.read(33) != lease["token"].encode("ascii"):
+                return
+        expected = marker.lstat()
+    except FileNotFoundError:
+        return
+    try:
+        if os.path.samestat(lock.lstat(), expected):
+            if os.name == "nt":
+                unlink_windows_lock(lock, expected)
+            else:
+                lock.unlink()
+    except FileNotFoundError:
+        pass
+    marker.unlink(missing_ok=True)
+
+
+def gate_headroom(gate, directory):
+    if os.path.lexists(gate["heavy_lock"]):
+        return "heavy slot busy"
+    try:
+        memory = available_memory_mib()
+        if memory is None or memory < gate["min_memory_mib"]:
+            return "local memory headroom"
+        evidence_volumes = []
+        for path in map(Path, gate["evidence_paths"]):
+            # Evidence may only be created by the gate. Check its existing ancestor.
+            while not path.exists() and path != path.parent:
+                path = path.parent
+            evidence_volumes.append(path)
+        for path in [gate["cwd"], directory, Path(gate["heavy_lock"]).parent,
+                     *gate["disk_paths"], *evidence_volumes]:
+            if shutil.disk_usage(path).free < gate["min_disk_mib"] * 1024 ** 2:
+                return "local disk headroom"
+    except OSError:
+        return "local resource check unavailable"
+    return None
+
+
+def gate_revision(cwd):
+    git = shutil.which("git")
+    if git is None or (os.name == "nt" and Path(git).suffix.lower() != ".exe"):
+        raise ValueError("git unavailable")
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+
+    def read(*args):
+        return subprocess.run(
+            [git, "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True,
+            timeout=15, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        ).stdout
+
+    commit = read("rev-parse", "--verify", "HEAD").strip().decode("ascii")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise ValueError("invalid git commit")
+    return commit, bool(read("status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"))
+
+
+def gate_diagnostic(log, public_lines):
+    """Keep only complete, operator-declared public lines from the bounded tail."""
+    try:
+        with log.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - 8192))
+            if size > 8192:
+                handle.readline(8192)
+            lines = handle.read(8192).decode("utf-8", errors="replace").splitlines()[-12:]
+    except OSError:
+        return None
+    return [line if line in public_lines else "[output withheld]" for line in lines]
+
+
+def write_gate_state(path, data):
+    """Flush the restart journal before any lock or suspended process can become active."""
+    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with staged.open("x", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            replace = alethe.windows_kernel().MoveFileExW
+            replace.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+            replace.restype = wintypes.BOOL
+            if not replace(str(staged), str(path), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
+                raise ctypes.WinError(ctypes.get_last_error())
+        else:
+            os.replace(staged, path)
+            parent = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -517,9 +754,15 @@ class Queue:
     def event(self, task, kind, **details):
         event = {"at": alethe.now_iso(), "id": task["id"], "event": kind, **details}
         task["history"].append(event)
-        alethe.atomic_write_json(self.path, self.data)
+        self.save(durable=task.get("kind") == "gate")
         with (self.directory / "events.jsonl").open("a", encoding="utf-8") as log:
             log.write(json.dumps(event) + "\n")
+
+    def save(self, *, durable=False):
+        if durable:
+            write_gate_state(self.path, self.data)
+        else:
+            alethe.atomic_write_json(self.path, self.data)
 
     def change(self, task, state, reason=None, **details):
         if not details and (task["state"], task["reason"]) == (state, reason):
@@ -527,7 +770,7 @@ class Queue:
         task.update(state=state, reason=reason)
         self.event(task, state, reason=reason, **details)
 
-    def finish_attempt(self, task, result, *, run_state=None, duration=None, reason=None):
+    def finish_attempt(self, task, result, *, run_state=None, duration=None, reason=None, **details):
         run_dir = Path(task["run_dir"])
         attempt = task.get("attempt") or {}
         gate = task.get("kind") == "gate"
@@ -546,7 +789,7 @@ class Queue:
                     profile=profile, quota_before=attempt.get("quota_before", quota_snapshot({})),
                     quota_after=after, workers=None if gate else resolved_workers(run_dir),
                     duration_seconds=duration if duration is not None and duration >= 0 else None,
-                    result=result)
+                    result=result, **details)
 
     def validate_new_task(self, task_id, depends_on):
         if not TASK_ID.fullmatch(task_id) or task_id in self.tasks:
@@ -581,12 +824,30 @@ class Queue:
     def add_gate(self, task_id, gate_id, allowlist, depends_on=(), authorized=False):
         self.validate_new_task(task_id, depends_on)
         gate = gate_definition(self.directory, allowlist, gate_id)
-        task = dict(id=task_id, kind="gate", gate_id=gate_id, gate_digest=gate_digest(gate),
-                    depends_on=list(depends_on), heavy=gate["heavy"], authorized=authorized,
-                    max_attempts=1, state="queued", reason=None, history=[], attempts=0,
+        task = self.new_gate(task_id, gate_id, gate_digest(gate), gate["heavy"], authorized,
+                             gate["max_attempts"], depends_on)
+        self.event(task, "added", gate_id=gate_id, gate_digest=task["gate_digest"])
+
+    def new_gate(self, task_id, gate_id, digest, heavy, authorized, max_attempts, depends_on=()):
+        task = dict(id=task_id, kind="gate", gate_id=gate_id, gate_digest=digest,
+                    depends_on=list(depends_on), heavy=heavy, authorized=authorized,
+                    max_attempts=max_attempts, state="queued", reason=None, history=[], attempts=0,
                     retry_from=None, manual_block=False, run_dir=None, log=None, exit_code=None)
         self.tasks[task_id] = task
-        self.event(task, "added", gate_id=gate_id, gate_digest=task["gate_digest"])
+        return task
+
+    def clear_gate_lease(self):
+        release_heavy_lock(self.data["gate_lease"])
+        del self.data["gate_lease"]
+        self.save(durable=True)
+
+    def recover_gate_lease(self):
+        lease = self.data.get("gate_lease")
+        if lease is None:
+            return
+        child = lease.get("child")
+        if process_is_gone(lease.get("owner")) and (child is None or process_is_gone(child)):
+            self.clear_gate_lease()
 
     def dispatch_gate(self, task, allowlist):
         try:
@@ -594,44 +855,118 @@ class Queue:
         except (OSError, ValueError, RuntimeError):
             self.change(task, "blocked", "operator gate definition unavailable or invalid")
             return
-        if gate_digest(gate) != task["gate_digest"] or gate["heavy"] is not task["heavy"]:
-            self.change(task, "blocked", "operator gate definition changed")
+        if gate_digest(gate) != task["gate_digest"]:
+            if not legacy_gate_matches(task, gate, self.directory):
+                self.change(task, "blocked", "operator gate definition changed")
+                return
+            task["gate_digest"] = gate_digest(gate)
+            task["max_attempts"] = gate["max_attempts"]
+            self.event(task, "gate approval migrated", gate_digest=task["gate_digest"])
+
+        reason = "heavy slot busy" if self.data.get("gate_lease") else gate_headroom(gate, self.directory)
+        if reason:
+            self.change(task, "queued", reason)
+            return
+        try:
+            commit, dirty = gate_revision(gate["cwd"])
+            birth = gate_process_birth(os.getpid())
+            if birth is None:
+                raise ValueError("missing process identity")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.change(task, "queued", "checkout revision or gate process identity unavailable")
             return
 
         run_dir = self.directory / "runs" / uuid.uuid4().hex
         log = run_dir / "gate.log"
-        lock = self.directory / "heavy.lock"
-        if gate["heavy"]:
+        owner = {"pid": os.getpid(), "birth": birth}
+        lease = {"lock": gate["heavy_lock"], "token": run_dir.name, "owner": owner}
+        self.data["gate_lease"] = lease
+        self.save(durable=True)
+        try:
             try:
-                lock_handle = lock.open("x", encoding="utf-8")
-            except FileExistsError:
+                acquired = acquire_heavy_lock(lease)
+            except OSError:
+                self.change(task, "queued", "heavy lock unavailable")
+                return
+            if not acquired:
                 self.change(task, "queued", "heavy slot busy")
                 return
-        try:
-            if gate["heavy"]:
-                with lock_handle:
-                    lock_handle.write(str(run_dir) + "\n")
-            task.update(run_dir=str(run_dir), log=str(log), attempts=1, state="running", reason=None)
-            self.event(task, "dispatch", attempt=1, gate_id=task["gate_id"],
-                       gate_digest=task["gate_digest"], attempt_id=run_dir.name)
+            task.update(run_dir=str(run_dir), log=str(log), attempts=task["attempts"] + 1,
+                        state="running", reason=None, exit_code=None, diagnostic=None,
+                        attempt={"owner": owner, "reserved_at": alethe.now_iso()},
+                        commit=commit, dirty=dirty, argv=gate["argv"], cwd=gate["cwd"],
+                        evidence_paths=gate["evidence_paths"])
+            self.event(task, "dispatch", attempt=task["attempts"], gate_id=task["gate_id"],
+                       gate_digest=task["gate_digest"], attempt_id=run_dir.name,
+                       commit=commit, dirty=dirty, argv=gate["argv"], cwd=gate["cwd"],
+                       log=str(log), evidence_paths=gate["evidence_paths"])
             started = time.monotonic()
+
+            def record_child(pid):
+                birth = gate_process_birth(pid)
+                if birth is not None:
+                    child = {"pid": pid, "birth": birth}
+                    lease["child"] = task["attempt"]["child"] = child
+                    self.save(durable=True)
+                elif os.name == "nt":
+                    raise ValueError("gate child identity unavailable")
+
+            reason = None
             try:
                 run_dir.mkdir(parents=True)
                 with log.open("xb") as output:
-                    task["exit_code"], timed_out = run_gate(gate, output)
+                    task["exit_code"], timed_out = run_gate(gate, output, record_child)
             except KeyboardInterrupt:
+                task["max_attempts"] = task["attempts"]
                 self.finish_attempt(task, "interrupted", duration=time.monotonic() - started,
-                                    reason="gate cancelled")
+                                    reason="gate cancelled", exit_code=None)
                 raise
             except (OSError, ValueError, subprocess.SubprocessError):
-                self.finish_attempt(task, "failed", duration=time.monotonic() - started,
-                                    reason="gate could not run or record its log")
+                state = "failed"
+                reason = "gate could not run or record its log"
             else:
                 state = "timeout" if timed_out else "failed" if task["exit_code"] else "succeeded"
-                self.finish_attempt(task, state, duration=time.monotonic() - started)
+            duration = time.monotonic() - started
+            if state != "succeeded":
+                task["diagnostic"] = gate_diagnostic(log, gate["diagnostic_lines"])
+                self.enqueue_correction(task, gate, allowlist)
+            self.finish_attempt(task, state, duration=duration, reason=reason,
+                                exit_code=task["exit_code"], diagnostic=task["diagnostic"],
+                                correction_task=task.get("correction_task"))
         finally:
-            if gate["heavy"]:
-                lock.unlink(missing_ok=True)
+            self.clear_gate_lease()
+
+    def enqueue_correction(self, task, gate, allowlist):
+        remaining = task["max_attempts"] - task["attempts"]
+        correction_id = gate["correction_gate"]
+        if correction_id is None or remaining <= 0:
+            return
+        try:
+            correction = gate_definition(self.directory, allowlist, correction_id)
+        except (OSError, ValueError, RuntimeError):
+            task["correction_reason"] = "operator correction definition unavailable or invalid"
+            return
+        if gate_digest(correction) != gate["correction_digest"]:
+            task["correction_reason"] = "operator correction definition changed"
+            return
+        task_id = "fix-" + Path(task["run_dir"]).name
+        if task_id in self.tasks:
+            task["correction_reason"] = "correction task ID collision"
+            return
+        child = self.new_gate(task_id, correction_id, gate["correction_digest"], correction["heavy"],
+                              True, min(remaining, correction["max_attempts"]))
+        child["correction_for"] = task["id"]
+        task["correction_task"] = task_id
+
+    def reconcile_gate(self, task):
+        attempt = task.get("attempt") or {}
+        if not process_is_gone(attempt.get("owner")) or (
+                attempt.get("child") is not None and not process_is_gone(attempt["child"])):
+            self.change(task, "running", "gate process identity live or unavailable")
+            return
+        self.finish_attempt(task, "interrupted", exit_code=None, reason="gate owner process ended")
+        if task["attempts"] < task["max_attempts"]:
+            self.change(task, "queued", "gate interrupted before a result")
 
     def block(self, task_id, enabled):
         task = self.tasks[task_id]
@@ -720,16 +1055,16 @@ class Queue:
         except (OSError, ValueError, KeyError, TypeError):
             return  # retry identity lookup on the next tick
 
-    def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None):
+    def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None, gates_only=False):
+        self.recover_gate_lease()
+        initial_tasks = list(self.tasks.values())
+        running_gates = set()
         quota_blocked = set()
-        for task in self.tasks.values():
+        for task in initial_tasks:
             if task["state"] == "running":
                 if task.get("kind") == "gate":
-                    # A running gate owns the queue lock. Reaching it here means the prior tick died.
-                    if task["run_dir"]:
-                        self.finish_attempt(task, "interrupted", reason="gate tick ended without a result")
-                    else:
-                        self.change(task, "interrupted", "gate tick ended without a result")
+                    running_gates.add(task["id"])
+                    self.reconcile_gate(task)
                     continue
                 try:
                     self.reconcile(task, probe)
@@ -738,14 +1073,17 @@ class Queue:
                 if task["reason"] == "runner quota":
                     quota_blocked.add(Path(task["env"]["CODEX_HOME"]))
         running = [task for task in self.tasks.values() if task["state"] == "running"]
-        busy = {Path(task["env"]["CODEX_HOME"]) for task in running}
-        heavy_running = any(task["heavy"] for task in running)
+        busy = {Path(task["env"]["CODEX_HOME"]) for task in running if task.get("kind") != "gate"}
+        heavy_running = any(task["heavy"] or task.get("kind") == "gate" for task in running)
         cpu_slots = max(COSTS["large"].cpu_slots, (os.cpu_count() or 1) // 2)
         cpu_slots -= sum(COSTS[task.get("cost", "small")].cpu_slots for task in running)
         memory_mib = available_memory_mib()
         samples = {}
         now = dt.datetime.now(dt.timezone.utc)
-        for task in self.tasks.values():
+        for task in initial_tasks:
+            is_gate = task.get("kind") == "gate"
+            if task["id"] in running_gates or (gates_only and not is_gate):
+                continue
             if task["state"] not in ("queued", "interrupted", "blocked") or task["manual_block"]:
                 continue
             if task["attempts"] >= task["max_attempts"]:
@@ -760,11 +1098,14 @@ class Queue:
             if not all(dep["state"] == "succeeded" for dep in deps) or task["authorized"] is not True:
                 self.change(task, pending)
                 continue
-            if task["heavy"] and (heavy_running or os.path.lexists(self.directory / "heavy.lock")):
+            if (is_gate or task["heavy"]) and heavy_running:
                 self.change(task, pending, "heavy slot busy")
                 continue
-            if task.get("kind") == "gate":
+            if is_gate:
                 self.dispatch_gate(task, gate_allowlist)
+                continue
+            if task["heavy"] and os.path.lexists(self.directory / "heavy.lock"):
+                self.change(task, pending, "heavy slot busy")
                 continue
             cost = COSTS[task.get("cost", "small")]
             if cost.cpu_slots > cpu_slots:
@@ -917,7 +1258,7 @@ def main():
     add_gate.add_argument("--authorized", action="store_true")
     for command in ("block", "unblock"):
         commands.add_parser(command).add_argument("id")
-    commands.add_parser("tick")
+    commands.add_parser("tick").add_argument("--gates-only", action="store_true")
     commands.add_parser("status").add_argument("--schedule", action="store_true")
     commands.add_parser("install-schedule").add_argument("--apply", action="store_true")
     commands.add_parser("remove-schedule")
@@ -944,7 +1285,10 @@ def main():
             elif args.command == "tick":
                 if os.name != "nt":
                     raise ValueError("tick requires Windows")
-                queue.tick(gate_allowlist=args.gate_allowlist)
+                if args.gates_only and not args.gate_allowlist:
+                    raise ValueError("operator gate allowlist required")
+                queue.tick(gate_allowlist=args.gate_allowlist,
+                           gates_only=args.gates_only or args.gate_allowlist is not None)
             else:
                 output = queue.data
                 if args.schedule:
