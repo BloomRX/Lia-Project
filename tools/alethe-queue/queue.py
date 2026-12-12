@@ -637,7 +637,7 @@ def prepare_plan(task, target):
         if not isinstance(worker, dict):
             raise ValueError("invalid Alethe worker")
         provider = worker.get("provider")
-        if isinstance(provider, str) and provider.strip().lower() == "custom":
+        if isinstance(provider, str) and provider.strip().lower() == "custom" and worker.get("command") != "codex":
             raise ValueError("queued plans cannot choose a custom executable")
         # Preserve the meaning of relative paths when storing the attempt plan elsewhere.
         if isinstance(worker.get("cwd"), str) and worker["cwd"].strip():

@@ -206,6 +206,16 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.tasks()["A"]["state"], "failed")
         self.assertFalse(self.runner.calls)
 
+    def test_queued_plan_may_run_codex_as_custom_worker(self):
+        plan = json.loads(self.plan.read_text(encoding="utf-8"))
+        plan["workers"][0].update(provider="custom", command="codex", args=["exec", "-"])
+        self.plan.write_text(json.dumps(plan), encoding="utf-8")
+        self.add("A")
+        task = self.tasks()["A"]
+        target = self.directory / "prepared.json"
+        queue.prepare_plan(task, target)
+        self.assertTrue(target.is_file())
+
     def test_gate_rejects_unknown_id_internal_policy_and_relative_executable(self):
         policy = self.gate_policy("raise SystemExit(0)")
         with queue.queue_lock(self.directory):
