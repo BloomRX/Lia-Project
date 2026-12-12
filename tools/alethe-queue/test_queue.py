@@ -1,6 +1,7 @@
 import datetime as dt
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -61,10 +62,15 @@ class QueueTest(unittest.TestCase):
         }]}), encoding="utf-8")
         (self.root / "brief.md").write_text("Original brief.", encoding="utf-8")
         self.runner = FakeRunner()
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        self.cpu_count = resources.enter_context(patch.object(queue.os, "cpu_count", return_value=8))
+        self.memory = resources.enter_context(patch.object(queue, "available_memory_mib", return_value=8192))
 
     def add(self, name, profile="profile-a", *, authorized=True, **kwargs):
+        homes = [str(self.root / item) for item in profile] if isinstance(profile, list) else str(self.root / profile)
         with queue.queue_lock(self.directory):
-            queue.Queue(self.directory).add(name, self.plan, str(self.root / profile),
+            queue.Queue(self.directory).add(name, self.plan, homes,
                                             self.checkpoint, authorized=authorized, **kwargs)
 
     def tick(self):
@@ -73,6 +79,26 @@ class QueueTest(unittest.TestCase):
 
     def tasks(self):
         return queue.Queue(self.directory).tasks
+
+    def quota_sample(self, profile, *, short=None, weekly=None, age=0):
+        now = dt.datetime.now(dt.timezone.utc)
+        limits = {}
+        for key, minutes, reading in (("primary", 300, short), ("secondary", 10080, weekly)):
+            if reading is not None:
+                used, until_reset = reading
+                limits[key] = {"window_minutes": minutes, "used_percent": used}
+                if until_reset is not None:
+                    limits[key]["resets_at"] = (now + dt.timedelta(minutes=until_reset)).timestamp()
+        sessions = self.root / profile / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        event = {"timestamp": (now - dt.timedelta(minutes=age)).isoformat(),
+                 "payload": {"rate_limits": limits}}
+        with (sessions / "rollout-fake.jsonl").open("a", encoding="utf-8") as output:
+            output.write(json.dumps(event) + "\n")
+
+    def dispatches(self):
+        events = (self.directory / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        return [event for event in map(json.loads, events) if event["event"] == "dispatch"]
 
     def test_chain_and_idempotent_ticks(self):
         self.add("A")
@@ -226,14 +252,122 @@ class QueueTest(unittest.TestCase):
         self.tick()
         self.assertEqual(self.tasks()["A"]["state"], "running")
 
+    def test_cli_candidates_use_earlier_renewal_and_record_the_decision(self):
+        self.quota_sample("profile-a", short=(20, 150), weekly=(20, 240))
+        self.quota_sample("profile-b", short=(55, 75), weekly=(40, 240))
+        args = ["queue.py", "--dir", str(self.directory), "add", "A", "--plan", str(self.plan),
+                "--checkpoint", str(self.checkpoint), "--authorized", "--cost", "medium",
+                "--codex-home", str(self.root / "profile-a"), "--codex-home", str(self.root / "profile-b")]
+        with patch.object(sys, "argv", args):
+            self.assertEqual(queue.main(), 0)
+        self.tick()
+        self.assertEqual(self.runner.calls[0][2], self.root / "profile-b")
+        dispatch = self.dispatches()[0]
+        self.assertEqual(dispatch["cost"], "medium")
+        selection = dispatch["selection"]
+        self.assertEqual(selection["candidate"], 2)
+        self.assertEqual(selection["reason"], "earlier renewal with time to finish")
+        self.assertEqual(selection["windows"]["5h"]["remaining_percent"], 45)
+        self.assertEqual(selection["windows"]["week"]["remaining_percent"], 60)
+        self.assertGreater(selection["windows"]["5h"]["seconds_to_reset"], 70 * 60)
+
+    def test_weekly_renewal_can_decide_when_short_windows_are_too_close(self):
+        self.quota_sample("profile-a", short=(20, 5), weekly=(10, 240))
+        self.quota_sample("profile-b", short=(50, 15), weekly=(50, 75))
+        self.add("A", ["profile-a", "profile-b"], cost="medium")
+        self.tick()
+        self.assertEqual(self.runner.calls[0][2], self.root / "profile-b")
+
+    def test_cost_changes_which_account_fits_both_windows(self):
+        self.quota_sample("profile-a", short=(50, 40), weekly=(80, 800))
+        self.quota_sample("profile-b", short=(40, 180), weekly=(30, 800))
+        self.quota_sample("profile-c", short=(80, 130), weekly=(30, 800))
+        self.add("A", ["profile-c", "profile-a", "profile-b"], cost="large")
+        self.tick()
+        self.assertEqual(self.runner.calls[0][2], self.root / "profile-b")
+        rejections = self.dispatches()[0]["selection"]["other_rejections"]
+        self.assertTrue(any(reason.startswith("quota 5h") for reason in rejections))
+        self.assertTrue(any(reason.startswith("quota week") for reason in rejections))
+        self.runner.finish(0, "succeeded")
+        self.add("B", ["profile-a", "profile-b"], cost="small")
+        self.tick()
+        self.assertEqual(self.runner.calls[1][2], self.root / "profile-a")
+
+    def test_missing_and_expired_quota_stay_unknown(self):
+        self.quota_sample("profile-a", short=(100, 180), weekly=(100, 800), age=10)
+        self.quota_sample("profile-a", short=(100, None), weekly=(None, 800))
+        self.quota_sample("profile-b", short=(100, -5), weekly=(25, 800))
+        self.add("A", ["profile-a", "profile-b"])
+        self.add("B", ["profile-b", "profile-a"])
+        self.tick()
+        self.assertEqual([call[2].name for call in self.runner.calls], ["profile-b", "profile-a"])
+        first, second = [event["selection"] for event in self.dispatches()]
+        self.assertEqual(first["reason"], "more verified windows")
+        self.assertEqual(first["windows"]["5h"], {"state": "renewed"})
+        self.assertEqual(second["windows"], {"5h": {"state": "unknown"}, "week": {"state": "unknown"}})
+        self.assertEqual(second["other_rejections"], ["account busy"])
+
+    def test_legacy_queue_and_default_profile_guard(self):
+        self.add("A", "legacy")
+        self.add("B", ["profile-a", "profile-b"])
+        path = self.directory / "queue.json"
+        saved = queue.read_record(path)
+        legacy = saved["tasks"]["A"]
+        del legacy["codex_homes"], legacy["cost"]
+        # Even an invalid candidate in a persisted queue must never be sampled.
+        saved["tasks"]["B"]["codex_homes"][0] = str(self.root / ".codex")
+        queue.alethe.atomic_write_json(path, saved)
+        with patch.object(queue.Path, "home", return_value=self.root):
+            with patch.object(queue, "latest_windows", wraps=queue.latest_windows) as telemetry:
+                self.tick()
+        self.assertEqual([call[2].name for call in self.runner.calls], ["legacy", "profile-b"])
+        self.assertEqual([call.args[0].name for call in telemetry.call_args_list], ["legacy", "profile-b"])
+        self.assertEqual(self.dispatches()[0]["cost"], "small")
+
+    def test_pc_limits_defer_large_work_but_allow_smaller_work(self):
+        self.cpu_count.return_value = 4
+        self.memory.return_value = 1024
+        self.add("A", ["profile-a", "profile-b"], cost="large")
+        self.add("B", "profile-c", cost="small")
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["reason"], "local memory headroom")
+        self.assertEqual(self.runner.calls[0][2].name, "profile-c")
+        self.memory.return_value = 8192
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["reason"], "local CPU slots busy")
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertEqual(self.runner.calls[1][2].name, "profile-a")
+
     def test_runner_quota_skip_keeps_attempt_available(self):
         self.add("A")
         self.tick()
         self.runner.finish(0, "skipped", "quota_low")
-        with patch.object(queue, "quota_reason", return_value="quota 5h"):
-            self.tick()
+        self.tick()
         self.assertEqual(self.tasks()["A"]["state"], "queued")
         self.assertEqual(self.tasks()["A"]["attempts"], 0)
+
+    def test_runner_quota_refusal_uses_another_candidate(self):
+        self.add("A", ["profile-a", "profile-b"])
+        self.tick()
+        self.runner.finish(0, "skipped", "quota_low")
+        self.tick()
+        self.assertEqual(self.runner.calls[1][2].name, "profile-b")
+        self.assertEqual(self.tasks()["A"]["attempts"], 1)
+
+    def test_detach_quota_refusal_tries_next_candidate_in_same_tick(self):
+        self.add("A", ["profile-a", "profile-b"])
+
+        def launch(plan, run_dir, profile):
+            if profile.name == "profile-a":
+                raise queue.alethe.PlanError("at or past the quota stop line")
+            self.runner.launch(plan, run_dir, profile)
+
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).tick(launch, self.runner.births.get)
+        self.assertEqual(self.runner.calls[0][2].name, "profile-b")
+        self.assertEqual(self.tasks()["A"]["attempts"], 1)
+        self.assertEqual([event["selection"]["candidate"] for event in self.dispatches()], [1, 2])
 
     def test_dispatch_environment_removes_key_and_preserves_worker_guard(self):
         profile = self.root / "profile-a"
@@ -265,6 +399,37 @@ class QueueTest(unittest.TestCase):
             finally:
                 if child.poll() is None:
                     child.kill()
+
+    def test_status_schedule_reads_xml_from_schtasks(self):
+        name, marker = queue.schedule_identity(self.directory)
+        task = queue.schedule_xml(self.directory, marker, "S-1-5-21-1", Path("Lia-\u00e1.exe"))
+        xml = '<?xml version="1.0" encoding="UTF-16"?>\r\n' + ET.tostring(task, encoding="unicode")
+        utf8_xml = xml.replace('encoding="UTF-16"', 'encoding="UTF-8"', 1)
+        for encoding, output in (
+            ("text", xml),
+            ("text with BOM", "\ufeff" + xml),
+            ("UTF-8", utf8_xml.encode("utf-8")),
+            ("UTF-8 declaring UTF-16", xml.encode("utf-8")),
+            ("UTF-8 with BOM declaring UTF-16", xml.encode("utf-8-sig")),
+            ("UTF-16 LE with BOM", b"\xff\xfe" + xml.encode("utf-16-le")),
+            ("UTF-16 BE with BOM", b"\xfe\xff" + xml.encode("utf-16-be")),
+            ("UTF-16 LE", xml.encode("utf-16-le")),
+            ("UTF-16 BE", xml.encode("utf-16-be")),
+            ("UTF-16 LE with BOM declaring UTF-8", b"\xff\xfe" + utf8_xml.encode("utf-16-le")),
+        ):
+            with self.subTest(encoding=encoding), ExitStack() as stack:
+                tool = stack.enter_context(patch.object(
+                    queue, "system_tool", return_value=subprocess.CompletedProcess([], 0, output),
+                ))
+                stack.enter_context(patch.object(sys, "argv", [
+                    "queue.py", "--dir", str(self.directory), "status", "--schedule",
+                ]))
+                stdout, stderr = StringIO(), StringIO()
+                stack.enter_context(redirect_stdout(stdout))
+                stack.enter_context(redirect_stderr(stderr))
+                self.assertEqual(queue.main(), 0, stderr.getvalue())
+                self.assertEqual(json.loads(stdout.getvalue())["schedule"], "installed")
+                tool.assert_called_once_with("schtasks.exe", "/Query", "/TN", name, "/XML")
 
     def test_schedule_uses_xml_and_refuses_foreign_task(self):
         name, marker = queue.schedule_identity(self.directory)

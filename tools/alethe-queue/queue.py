@@ -1,6 +1,7 @@
 """Persist and dispatch authorized plans through the existing Alethe runner."""
 
 import argparse
+from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE
 from contextlib import contextmanager
 import datetime as dt
 import hashlib
@@ -12,8 +13,10 @@ import re
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 import uuid
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 
 SCRIPT = Path(__file__).resolve()
@@ -21,6 +24,23 @@ RUNNER = SCRIPT.parents[2] / ".agents/skills/alethe/scripts/orchestrate.py"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 WINDOWS = {300: "5h", 10080: "week"}
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+
+
+class TaskCost(NamedTuple):
+    quota_percent: int
+    minutes_with_margin: int
+    cpu_slots: int
+    memory_mib: int
+
+
+# Scheduling estimates for the whole plan, independent of measured account usage.
+COSTS = {
+    "small": TaskCost(5, 20, 1, 256),
+    "medium": TaskCost(10, 50, 2, 512),
+    "large": TaskCost(20, 125, 3, 1024),
+}
+QUOTA_RESERVE = 5
+MEMORY_RESERVE_MIB = 512
 
 
 def load_alethe():
@@ -54,6 +74,28 @@ def profile_path(value):
     if profile == default or (profile.exists() and default.exists() and profile.samefile(default)):
         raise ValueError("CODEX_HOME must differ from the default .codex")
     return profile
+
+
+def available_memory_mib():
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.DWORD), ("load", wintypes.DWORD),
+            ("total_physical", ctypes.c_ulonglong), ("available_physical", ctypes.c_ulonglong),
+            ("total_page_file", ctypes.c_ulonglong), ("available_page_file", ctypes.c_ulonglong),
+            ("total_virtual", ctypes.c_ulonglong), ("available_virtual", ctypes.c_ulonglong),
+            ("available_extended_virtual", ctypes.c_ulonglong),
+        ]
+
+    status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+    query = alethe.windows_kernel().GlobalMemoryStatusEx
+    query.argtypes = [ctypes.POINTER(MemoryStatus)]
+    query.restype = wintypes.BOOL
+    return status.available_physical // (1024 ** 2) if query(ctypes.byref(status)) else None
 
 
 @contextmanager
@@ -137,8 +179,9 @@ def quota_windows(limits):
         minutes = raw.get("window_minutes")
         used = raw.get("used_percent")
         reset = alethe.timestamp(raw.get("resets_at"))
-        if (type(minutes) is int and minutes in WINDOWS
-                and type(used) in (int, float) and 0 <= used <= 100 and reset is not None):
+        if type(used) not in (int, float) or not 0 <= used <= 100:
+            used = None
+        if type(minutes) is int and minutes in WINDOWS:
             yield WINDOWS[minutes], used, reset
 
 
@@ -165,19 +208,85 @@ def latest_windows(profile):
                         continue
                     observed = alethe.timestamp(event.get("timestamp")) or modified
                     if latest is None or (observed, modified) >= latest[:2]:
-                        windows = list(quota_windows(limits))
-                        if windows:
-                            latest = observed, modified, windows
+                        latest = observed, modified, {
+                            name: (used, reset) for name, used, reset in quota_windows(limits)
+                        }
         except FileNotFoundError:
             continue  # rollout rotated during the scan
-    return latest[2] if latest else ()
+    return latest[2] if latest else {}
 
 
-def quota_reason(profile, now):
-    for name, used, reset in latest_windows(profile):
-        if used >= 90 and reset > now:
-            return f"quota {name} until {reset.isoformat()}"
-    return None
+def assess_quota(sample, now, cost):
+    windows = {}
+    remaining = []
+    renewal_opportunities = []
+    for name in WINDOWS.values():
+        used, reset = sample.get(name, (None, None))
+        if reset is not None and reset <= now:
+            windows[name] = {"state": "renewed"}
+            continue
+        if used is None or reset is None:
+            windows[name] = {"state": "unknown"}
+            continue
+        left = 100 - used
+        seconds = (reset - now).total_seconds()
+        windows[name] = {"state": "active", "remaining_percent": left,
+                         "resets_at": reset.isoformat(), "seconds_to_reset": seconds}
+        if left <= cost.quota_percent + QUOTA_RESERVE:
+            return None, f"quota {name} until {reset.isoformat()}"
+        remaining.append(left)
+        if seconds >= cost.minutes_with_margin * 60:
+            renewal_opportunities.append(seconds)
+    # Prefer verified capacity, then capacity that will renew soon and can be used in time.
+    rank = (-len(remaining), min(renewal_opportunities, default=float("inf")),
+            -min(remaining, default=0))
+    return (rank, windows), None
+
+
+def select_profile(task, cost, now, busy, quota_blocked, samples):
+    homes = task.get("codex_homes", [task["env"].get("CODEX_HOME")])
+    eligible = []
+    reasons = []
+    for index, home in enumerate(homes, start=1):
+        try:
+            profile = profile_path(home)
+        except (OSError, ValueError):
+            continue
+        if profile in busy:
+            reasons.append("account busy")
+            continue
+        if profile in quota_blocked:
+            reasons.append("runner quota")
+            continue
+        if profile not in samples:
+            try:
+                samples[profile] = latest_windows(profile)
+            except OSError:
+                samples[profile] = None
+        if samples[profile] is None:
+            reasons.append("quota sample unavailable")
+            continue
+        assessment, reason = assess_quota(samples[profile], now, cost)
+        if reason:
+            reasons.append(reason)
+            continue
+        rank, windows = assessment
+        eligible.append((rank, index, profile, windows))
+    if not eligible:
+        return None, "; ".join(dict.fromkeys(reasons)) if reasons else "invalid CODEX_HOME"
+
+    eligible.sort(key=lambda candidate: candidate[:2])
+    rank, index, profile, windows = eligible[0]
+    if len(eligible) == 1:
+        reason = "only eligible candidate"
+    else:
+        runner_up = eligible[1][0]
+        reason = next((label for value, other, label in zip(
+            rank, runner_up, ("more verified windows", "earlier renewal with time to finish",
+                              "more quota headroom"),
+        ) if value != other), "candidate order")
+    return (profile, {"candidate": index, "reason": reason, "windows": windows,
+                      "other_rejections": list(dict.fromkeys(reasons))}), None
 
 
 def prepare_plan(task, target):
@@ -284,18 +393,25 @@ class Queue:
         self.event(task, state, reason=reason)
 
     def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
-            authorized=False, max_attempts=2):
+            authorized=False, max_attempts=2, cost="small"):
         if not TASK_ID.fullmatch(task_id) or task_id in self.tasks:
             raise ValueError("invalid or duplicate task ID")
         if any(item not in self.tasks for item in depends_on):
             raise ValueError("add dependencies before their dependents")
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
-        profile = profile_path(home)
+        homes = home if isinstance(home, (list, tuple)) else [home]
+        if not homes:
+            raise ValueError("at least one CODEX_HOME is required")
+        profiles = list(dict.fromkeys(profile_path(value) for value in homes))
+        if cost not in COSTS:
+            raise ValueError("invalid task cost")
         plan = Path(plan).resolve(strict=True)
         if not plan.is_file():
             raise ValueError("plan must be a file")
-        task = dict(id=task_id, plan=str(plan), env={"CODEX_HOME": str(profile)},
+        env = {"CODEX_HOME": str(profiles[0])} if len(profiles) == 1 else {}
+        task = dict(id=task_id, plan=str(plan), env=env,
+                    codex_homes=[str(profile) for profile in profiles], cost=cost,
                     depends_on=list(depends_on), heavy=heavy, authorized=authorized,
                     max_attempts=max_attempts, checkpoint=str(Path(checkpoint).resolve()),
                     state="queued", reason=None, run_dir=None, history=[], attempt=None,
@@ -351,7 +467,7 @@ class Queue:
         else:
             self.change(task, result)
 
-    def dispatch(self, task, profile, launch, probe):
+    def dispatch(self, task, profile, selection, launch, probe):
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
         run_dir = attempt_dir / "run"
         plan = attempt_dir / "plan.json"
@@ -360,9 +476,11 @@ class Queue:
         except (OSError, ValueError, TypeError, alethe.PlanError):
             self.change(task, "failed", "invalid or unreadable plan")
             return
+        task["env"]["CODEX_HOME"] = str(profile)
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
                     attempt={"reserved_at": alethe.now_iso()}, state="running", reason=None)
-        self.event(task, "dispatch", attempt=task["attempts"], run_dir=task["run_dir"])
+        self.event(task, "dispatch", attempt=task["attempts"], run_dir=task["run_dir"],
+                   cost=task.get("cost", "small"), selection=selection)
         try:
             launch(plan, run_dir, profile)
         except (OSError, ValueError, alethe.PlanError) as error:
@@ -385,16 +503,23 @@ class Queue:
             return  # retry identity lookup on the next tick
 
     def tick(self, launch=detach, probe=windows_process_birth):
+        quota_blocked = set()
         for task in self.tasks.values():
             if task["state"] == "running":
                 try:
                     self.reconcile(task, probe)
                 except (OSError, ValueError, KeyError, TypeError):
                     self.change(task, "running", "runner state or process identity unavailable")
+                if task["reason"] == "runner quota":
+                    quota_blocked.add(Path(task["env"]["CODEX_HOME"]))
         running = [task for task in self.tasks.values() if task["state"] == "running"]
-        busy = {os.path.normcase(task["env"]["CODEX_HOME"]) for task in running}
+        busy = {Path(task["env"]["CODEX_HOME"]) for task in running}
         heavy_running = any(task["heavy"] for task in running)
-        quota = {}
+        cpu_slots = max(COSTS["large"].cpu_slots, (os.cpu_count() or 1) // 2)
+        cpu_slots -= sum(COSTS[task.get("cost", "small")].cpu_slots for task in running)
+        memory_mib = available_memory_mib()
+        samples = {}
+        now = dt.datetime.now(dt.timezone.utc)
         for task in self.tasks.values():
             if task["state"] not in ("queued", "interrupted", "blocked") or task["manual_block"]:
                 continue
@@ -410,32 +535,32 @@ class Queue:
             if not all(dep["state"] == "succeeded" for dep in deps) or task["authorized"] is not True:
                 self.change(task, pending)
                 continue
-            try:
-                profile = profile_path(task["env"]["CODEX_HOME"])
-            except (OSError, ValueError):
-                self.change(task, "failed", "invalid CODEX_HOME")
-                continue
-            account = os.path.normcase(str(profile))
-            if account in busy:
-                self.change(task, pending, "account busy")
-                continue
             if task["heavy"] and (heavy_running or os.path.lexists(self.directory / "heavy.lock")):
                 self.change(task, pending, "heavy slot busy")
                 continue
-            if account not in quota:
-                try:
-                    quota[account] = quota_reason(profile, dt.datetime.now(dt.timezone.utc))
-                except OSError:
-                    quota[account] = "quota sample unavailable"
-            if quota[account]:
-                self.change(task, pending, quota[account])
+            cost = COSTS[task.get("cost", "small")]
+            if cost.cpu_slots > cpu_slots:
+                self.change(task, pending, "local CPU slots busy")
                 continue
-            self.dispatch(task, profile, launch, probe)
-            if task["state"] == "running":
-                busy.add(account)
-                heavy_running = heavy_running or task["heavy"]
-            elif task["reason"] == "runner quota":
-                quota[account] = task["reason"]
+            if memory_mib is not None and memory_mib < cost.memory_mib + MEMORY_RESERVE_MIB:
+                self.change(task, pending, "local memory headroom")
+                continue
+            while True:
+                choice, reason = select_profile(task, cost, now, busy, quota_blocked, samples)
+                if choice is None:
+                    self.change(task, "failed" if reason == "invalid CODEX_HOME" else pending, reason)
+                    break
+                profile, selection = choice
+                self.dispatch(task, profile, selection, launch, probe)
+                if task["state"] == "running":
+                    busy.add(profile)
+                    heavy_running = heavy_running or task["heavy"]
+                    cpu_slots -= cost.cpu_slots
+                    if memory_mib is not None:
+                        memory_mib -= cost.memory_mib
+                if task["reason"] != "runner quota":
+                    break
+                quota_blocked.add(profile)
 
 
 def schedule_identity(directory):
@@ -474,11 +599,29 @@ def system_tool(name, *args):
                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
 
 
+def parse_schedule_xml(output):
+    encoding = "utf-8"
+    if isinstance(output, str):
+        # The transport has already decoded the text. Its XML declaration may be stale.
+        output = output.encode(encoding)
+    elif output.startswith((BOM_UTF16_LE, BOM_UTF16_BE, b"<\x00", b"\x00<")):
+        # A UTF-16 BOM or the byte order of the opening '<' identifies the encoding.
+        encoding = "utf-16"
+    elif not output.startswith(BOM_UTF8):
+        try:
+            return ET.fromstring(output)
+        except ET.ParseError as error:
+            if error.code != expat.errors.codes[expat.errors.XML_ERROR_INCORRECT_ENCODING]:
+                raise
+        # Redirected output can be UTF-8 even when the declaration says UTF-16.
+    return ET.fromstring(output, parser=ET.XMLParser(encoding=encoding))
+
+
 def schedule_status(name, marker):
     result = system_tool("schtasks.exe", "/Query", "/TN", name, "/XML")
     if result.returncode:
         return "absent_or_unavailable"
-    root = ET.fromstring(result.stdout)
+    root = parse_schedule_xml(result.stdout)
     description = root.findtext(f"{{{NS}}}RegistrationInfo/{{{NS}}}Description")
     return "installed" if description == marker else "foreign"
 
@@ -528,7 +671,10 @@ def main():
     add = commands.add_parser("add")
     add.add_argument("id")
     add.add_argument("--plan", required=True, type=Path)
-    add.add_argument("--codex-home", required=True)
+    add.add_argument("--codex-home", action="append", required=True,
+                     help="dedicated Codex profile, repeat to let tick choose among candidates")
+    add.add_argument("--cost", choices=COSTS, default="small",
+                     help="estimated cost of the whole plan (default: %(default)s)")
     add.add_argument("--checkpoint", required=True, type=Path)
     add.add_argument("--depends-on", action="append", default=[])
     add.add_argument("--heavy", action="store_true")
@@ -555,7 +701,7 @@ def main():
             queue = Queue(directory)
             if args.command == "add":
                 queue.add(args.id, args.plan, args.codex_home, args.checkpoint, args.depends_on,
-                          args.heavy, args.authorized, args.max_attempts)
+                          args.heavy, args.authorized, args.max_attempts, args.cost)
             elif args.command in ("block", "unblock"):
                 queue.block(args.id, args.command == "block")
             elif args.command == "tick":
