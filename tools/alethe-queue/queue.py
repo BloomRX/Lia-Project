@@ -1082,7 +1082,7 @@ class Queue:
         now = dt.datetime.now(dt.timezone.utc)
         for task in initial_tasks:
             is_gate = task.get("kind") == "gate"
-            if task["id"] in running_gates or (gates_only and not is_gate):
+            if task["id"] in running_gates or (gates_only and not is_gate) or (is_gate and gate_allowlist is None):
                 continue
             if task["state"] not in ("queued", "interrupted", "blocked") or task["manual_block"]:
                 continue
