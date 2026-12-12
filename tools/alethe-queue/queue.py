@@ -1,0 +1,577 @@
+"""Persist and dispatch authorized plans through the existing Alethe runner."""
+
+import argparse
+from contextlib import contextmanager
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+
+SCRIPT = Path(__file__).resolve()
+RUNNER = SCRIPT.parents[2] / ".agents/skills/alethe/scripts/orchestrate.py"
+TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+WINDOWS = {300: "5h", 10080: "week"}
+NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+
+
+def load_alethe():
+    spec = importlib.util.spec_from_file_location("alethe_runner", RUNNER)
+    runner = importlib.util.module_from_spec(spec)
+    # The skill checkout is read-only.
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(runner)
+    finally:
+        sys.dont_write_bytecode = previous
+    return runner
+
+
+alethe = load_alethe()
+
+
+def read_record(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def profile_path(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("CODEX_HOME must be explicit and nonempty")
+    profile = Path(value).expanduser().resolve()
+    default = (Path.home() / ".codex").resolve()
+    if profile == default or (profile.exists() and default.exists() and profile.samefile(default)):
+        raise ValueError("CODEX_HOME must differ from the default .codex")
+    return profile
+
+
+@contextmanager
+def queue_lock(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".queue.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            # Windows allows locking a byte beyond EOF. Keep the lock file in place.
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+
+def windows_process_birth(pid):
+    """Return a live process creation time as a Windows FILETIME."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = alethe.windows_kernel()
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)  # query limited information, synchronize
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 87:  # ERROR_INVALID_PARAMETER, PID no longer exists
+            return None
+        raise ctypes.WinError(error)
+    try:
+        wait = kernel.WaitForSingleObject(handle, 0)
+        if wait == 0:  # signaled, exited
+            return None
+        if wait != 258:  # WAIT_TIMEOUT, still running
+            raise ctypes.WinError(ctypes.get_last_error())
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(handle, *(ctypes.byref(item) for item in times)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        created = times[0]
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def filetime(stamp):
+    elapsed = stamp - dt.datetime(1601, 1, 1, tzinfo=dt.timezone.utc)
+    return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + elapsed.microseconds * 10
+
+
+def runner_birth(state, attempt, probe):
+    pid = state.get("runnerPid")
+    recorded_start = alethe.timestamp(state.get("startedAt"))
+    if type(pid) is not int or pid <= 0 or recorded_start is None:
+        raise ValueError("runner state lacks process identity")
+    birth = probe(pid)
+    if birth is None:
+        return None
+    if attempt.get("runner_birth") is not None:
+        return birth if attempt["runner_birth"] == birth else None
+    # Alethe records startedAt after spawning. The queue recorded its reservation before spawning.
+    reserved = alethe.timestamp(attempt["reserved_at"])
+    return birth if filetime(reserved) <= birth <= filetime(recorded_start) + 9 else None
+
+
+def quota_windows(limits):
+    for key in ("primary", "secondary"):
+        raw = limits.get(key)
+        if not isinstance(raw, dict):
+            continue
+        minutes = raw.get("window_minutes")
+        used = raw.get("used_percent")
+        reset = alethe.timestamp(raw.get("resets_at"))
+        if (type(minutes) is int and minutes in WINDOWS
+                and type(used) in (int, float) and 0 <= used <= 100 and reset is not None):
+            yield WINDOWS[minutes], used, reset
+
+
+def latest_windows(profile):
+    latest = None
+    for path in (profile / "sessions").rglob("rollout*.jsonl"):
+        try:
+            modified = alethe.timestamp(path.stat().st_mtime)
+            with path.open("rb") as handle:
+                for line in handle:
+                    if b'"rate_limits"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue  # a rollout can end in a partially written line
+                    if not isinstance(event, dict):
+                        continue
+                    payload = event.get("payload")
+                    limits = payload.get("rate_limits") if isinstance(payload, dict) else None
+                    if limits is None:
+                        limits = event.get("rate_limits")
+                    if not isinstance(limits, dict) or limits.get("limit_id", "codex") != "codex":
+                        continue
+                    observed = alethe.timestamp(event.get("timestamp")) or modified
+                    if latest is None or (observed, modified) >= latest[:2]:
+                        windows = list(quota_windows(limits))
+                        if windows:
+                            latest = observed, modified, windows
+        except FileNotFoundError:
+            continue  # rollout rotated during the scan
+    return latest[2] if latest else ()
+
+
+def quota_reason(profile, now):
+    for name, used, reset in latest_windows(profile):
+        if used >= 90 and reset > now:
+            return f"quota {name} until {reset.isoformat()}"
+    return None
+
+
+def prepare_plan(task, target):
+    source = Path(task["plan"])
+    plan = alethe.read_json(source)
+    if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list) or not plan["workers"]:
+        raise ValueError("invalid Alethe plan")
+    for worker in plan["workers"]:
+        if not isinstance(worker, dict):
+            raise ValueError("invalid Alethe worker")
+        # Preserve the meaning of relative paths when storing the attempt plan elsewhere.
+        if isinstance(worker.get("cwd"), str) and worker["cwd"].strip():
+            worker["cwd"] = str(source.parent / Path(worker["cwd"]).expanduser())
+        if task["retry_from"]:
+            if worker.get("taskFile") is not None and worker.get("task") is None:
+                task_file = source.parent / worker.pop("taskFile")
+                worker["task"] = task_file.read_text(encoding="utf-8").strip()
+            if isinstance(worker.get("task"), str) and worker["task"].strip():
+                worker["task"] += (
+                    f"\n\nRetomada após interrupção. Leia o checkpoint em {task['checkpoint']} "
+                    f"e os resultados e alterações da tentativa anterior em {task['retry_from']}. "
+                    "Preserve o que já foi feito e continue do ponto registrado, sem refazer trabalho."
+                )
+        elif isinstance(worker.get("taskFile"), str) and worker["taskFile"].strip():
+            worker["taskFile"] = str(source.parent / worker["taskFile"])
+    alethe.atomic_write_json(target, plan)
+
+
+@contextmanager
+def runner_environment(profile, runner_home, playbooks):
+    overrides = {
+        "CODEX_HOME": str(profile),
+        "GEMINI_API_KEY": None,
+        "ALETHE_ORCHESTRATE_HOME": str(runner_home),
+        "ALETHE_ORCHESTRATE_PLAYBOOKS": str(playbooks),
+    }
+    saved = {key: os.environ.get(key) for key in overrides}
+    try:
+        for key, value in overrides.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def detach(plan, run_dir, profile):
+    # The upstream usage cache is shared by policy directory. Keep samples per profile.
+    profile_key = hashlib.sha256(os.path.normcase(str(profile)).encode()).hexdigest()
+    runner_home = run_dir.parents[2] / "profiles" / profile_key
+    original = alethe.default_policy_path().expanduser().resolve()
+    policy = runner_home / original.name
+    alethe.atomic_write_json(policy, alethe.load_policy(original))
+    playbooks = alethe.effective_playbooks_path(original).resolve()
+    with runner_environment(profile, runner_home, playbooks):
+        return alethe.detach_run(plan, run_dir, policy, None)
+
+
+def finished_state(outcomes):
+    if all(item.get("failureKind") == "quota_low" for item in outcomes):
+        return "quota"
+    if any(item.get("status") in ("timeout", "timed_out") for item in outcomes):
+        return "timeout"
+    if all(item.get("status") == "skipped" for item in outcomes):
+        return "skipped"
+    if all(item.get("status") == "succeeded" and not item.get("readOnlyViolation")
+           and item.get("workerStatus") not in ("BLOCKED", "NEEDS_CONTEXT") for item in outcomes):
+        return "succeeded"
+    return "failed"
+
+
+class Queue:
+    """Access under queue_lock for the entire read, update and dispatch."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.path = directory / "queue.json"
+        try:
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.data = {"version": 1, "tasks": {}}
+        if (not isinstance(self.data, dict) or self.data.get("version") != 1
+                or not isinstance(self.data.get("tasks"), dict)):
+            raise ValueError("invalid queue format or version")
+        self.tasks = self.data["tasks"]
+
+    def event(self, task, kind, **details):
+        event = {"at": alethe.now_iso(), "id": task["id"], "event": kind, **details}
+        task["history"].append(event)
+        alethe.atomic_write_json(self.path, self.data)
+        with (self.directory / "events.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(event) + "\n")
+
+    def change(self, task, state, reason=None):
+        if (task["state"], task["reason"]) == (state, reason):
+            return
+        task.update(state=state, reason=reason)
+        self.event(task, state, reason=reason)
+
+    def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
+            authorized=False, max_attempts=2):
+        if not TASK_ID.fullmatch(task_id) or task_id in self.tasks:
+            raise ValueError("invalid or duplicate task ID")
+        if any(item not in self.tasks for item in depends_on):
+            raise ValueError("add dependencies before their dependents")
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be positive")
+        profile = profile_path(home)
+        plan = Path(plan).resolve(strict=True)
+        if not plan.is_file():
+            raise ValueError("plan must be a file")
+        task = dict(id=task_id, plan=str(plan), env={"CODEX_HOME": str(profile)},
+                    depends_on=list(depends_on), heavy=heavy, authorized=authorized,
+                    max_attempts=max_attempts, checkpoint=str(Path(checkpoint).resolve()),
+                    state="queued", reason=None, run_dir=None, history=[], attempt=None,
+                    attempts=0, retry_from=None, manual_block=False)
+        self.tasks[task_id] = task
+        self.event(task, "added")
+
+    def block(self, task_id, enabled):
+        task = self.tasks[task_id]
+        if task["state"] not in ("queued", "interrupted", "blocked"):
+            raise ValueError("only pending tasks can be blocked or unblocked")
+        if task["manual_block"] == enabled:
+            return
+        task["manual_block"] = enabled
+        state = "interrupted" if task["retry_from"] else "queued"
+        self.change(task, "blocked" if enabled else state, "manual" if enabled else None)
+
+    def reconcile(self, task, probe):
+        run_dir = Path(task["run_dir"])
+        state = read_record(run_dir / "state.json")
+        if state is None:
+            result = "interrupted"
+        else:
+            status = state["status"]
+            if status == "running":
+                birth = runner_birth(state, task["attempt"], probe)
+                if birth is not None:
+                    if task["attempt"].get("runner_birth") is None:
+                        task["attempt"]["runner_birth"] = birth
+                        alethe.atomic_write_json(self.path, self.data)
+                    return
+                # The runner could have finalized between the first read and the probe.
+                state = read_record(run_dir / "state.json")
+                status = state["status"]
+            outcomes = [read_record(run_dir / "workers" / worker_id / "outcome.json") or worker
+                        for worker_id, worker in state["workers"].items()]
+            if status == "interrupted":
+                result = "interrupted"
+            elif status == "stopped":
+                result = "skipped"
+            elif outcomes and all(item.get("status") in
+                                  ("succeeded", "failed", "timed_out", "timeout", "skipped", "stopped")
+                                  for item in outcomes):
+                result = finished_state(outcomes)
+            else:
+                result = {"done": "succeeded", "partial": "failed", "failed": "failed",
+                          "running": "interrupted"}[status]
+        if result == "interrupted":
+            task["retry_from"] = task["run_dir"]
+        if result == "quota":
+            task["attempts"] -= 1
+            self.change(task, "interrupted" if task["retry_from"] else "queued", "runner quota")
+        else:
+            self.change(task, result)
+
+    def dispatch(self, task, profile, launch, probe):
+        attempt_dir = self.directory / "runs" / uuid.uuid4().hex
+        run_dir = attempt_dir / "run"
+        plan = attempt_dir / "plan.json"
+        try:
+            prepare_plan(task, plan)
+        except (OSError, ValueError, TypeError, alethe.PlanError):
+            self.change(task, "failed", "invalid or unreadable plan")
+            return
+        task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
+                    attempt={"reserved_at": alethe.now_iso()}, state="running", reason=None)
+        self.event(task, "dispatch", attempt=task["attempts"], run_dir=task["run_dir"])
+        try:
+            launch(plan, run_dir, profile)
+        except (OSError, ValueError, alethe.PlanError) as error:
+            if (run_dir / "state.json").exists():
+                return  # reconcile the persisted runner state before releasing its slot
+            if isinstance(error, alethe.PlanError) and "at or past the" in str(error):
+                task["attempts"] -= 1
+                self.change(task, "interrupted" if task["retry_from"] else "queued", "runner quota")
+            else:
+                self.change(task, "failed", "runner did not start")
+            return
+        try:
+            state = read_record(run_dir / "state.json")
+            if state and state["status"] == "running":
+                birth = runner_birth(state, task["attempt"], probe)
+                if birth is not None:
+                    task["attempt"]["runner_birth"] = birth
+                    alethe.atomic_write_json(self.path, self.data)
+        except (OSError, ValueError, KeyError, TypeError):
+            return  # retry identity lookup on the next tick
+
+    def tick(self, launch=detach, probe=windows_process_birth):
+        for task in self.tasks.values():
+            if task["state"] == "running":
+                try:
+                    self.reconcile(task, probe)
+                except (OSError, ValueError, KeyError, TypeError):
+                    self.change(task, "running", "runner state or process identity unavailable")
+        running = [task for task in self.tasks.values() if task["state"] == "running"]
+        busy = {os.path.normcase(task["env"]["CODEX_HOME"]) for task in running}
+        heavy_running = any(task["heavy"] for task in running)
+        quota = {}
+        for task in self.tasks.values():
+            if task["state"] not in ("queued", "interrupted", "blocked") or task["manual_block"]:
+                continue
+            if task["attempts"] >= task["max_attempts"]:
+                continue
+            deps = [self.tasks[item] for item in task["depends_on"]]
+            blockers = [dep["id"] for dep in deps if dep["state"] in ("failed", "timeout", "blocked", "skipped")
+                        or dep["state"] == "interrupted" and dep["attempts"] >= dep["max_attempts"]]
+            if blockers:
+                self.change(task, "blocked", "dependencies: " + ", ".join(blockers))
+                continue
+            pending = "interrupted" if task["retry_from"] else "queued"
+            if not all(dep["state"] == "succeeded" for dep in deps) or task["authorized"] is not True:
+                self.change(task, pending)
+                continue
+            try:
+                profile = profile_path(task["env"]["CODEX_HOME"])
+            except (OSError, ValueError):
+                self.change(task, "failed", "invalid CODEX_HOME")
+                continue
+            account = os.path.normcase(str(profile))
+            if account in busy:
+                self.change(task, pending, "account busy")
+                continue
+            if task["heavy"] and (heavy_running or os.path.lexists(self.directory / "heavy.lock")):
+                self.change(task, pending, "heavy slot busy")
+                continue
+            if account not in quota:
+                try:
+                    quota[account] = quota_reason(profile, dt.datetime.now(dt.timezone.utc))
+                except OSError:
+                    quota[account] = "quota sample unavailable"
+            if quota[account]:
+                self.change(task, pending, quota[account])
+                continue
+            self.dispatch(task, profile, launch, probe)
+            if task["state"] == "running":
+                busy.add(account)
+                heavy_running = heavy_running or task["heavy"]
+            elif task["reason"] == "runner quota":
+                quota[account] = task["reason"]
+
+
+def schedule_identity(directory):
+    key = hashlib.sha256(os.path.normcase(str(directory)).encode()).hexdigest()[:24]
+    return f"Lia-Alethe-Queue-{key}", f"Lia Alethe Queue v1 {key}"
+
+
+def schedule_xml(directory, marker, sid, pythonw):
+    task = ET.Element("Task", xmlns=NS, version="1.2")
+    registration = ET.SubElement(task, "RegistrationInfo")
+    ET.SubElement(registration, "Description").text = marker
+    trigger = ET.SubElement(ET.SubElement(task, "Triggers"), "TimeTrigger")
+    ET.SubElement(trigger, "StartBoundary").text = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    ET.SubElement(ET.SubElement(trigger, "Repetition"), "Interval").text = "PT5M"
+    principal = ET.SubElement(ET.SubElement(task, "Principals"), "Principal", id="CurrentUser")
+    ET.SubElement(principal, "UserId").text = sid
+    ET.SubElement(principal, "LogonType").text = "InteractiveToken"
+    ET.SubElement(principal, "RunLevel").text = "LeastPrivilege"
+    settings = ET.SubElement(task, "Settings")
+    for key, value in (("MultipleInstancesPolicy", "IgnoreNew"), ("Hidden", "true"),
+                       ("DisallowStartIfOnBatteries", "false"), ("StopIfGoingOnBatteries", "false"),
+                       ("StartWhenAvailable", "true")):
+        ET.SubElement(settings, key).text = value
+    action = ET.SubElement(ET.SubElement(task, "Actions", Context="CurrentUser"), "Exec")
+    ET.SubElement(action, "Command").text = str(pythonw)
+    ET.SubElement(action, "Arguments").text = subprocess.list2cmdline(["-B", str(SCRIPT), "--dir", str(directory), "tick"])
+    ET.SubElement(action, "WorkingDirectory").text = str(SCRIPT.parent)
+    return task
+
+
+def system_tool(name, *args):
+    if os.name != "nt":
+        raise ValueError("Windows Task Scheduler is only available on Windows")
+    executable = Path(os.environ["SystemRoot"]) / "System32" / name
+    return subprocess.run([str(executable), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+
+
+def schedule_status(name, marker):
+    result = system_tool("schtasks.exe", "/Query", "/TN", name, "/XML")
+    if result.returncode:
+        return "absent_or_unavailable"
+    root = ET.fromstring(result.stdout)
+    description = root.findtext(f"{{{NS}}}RegistrationInfo/{{{NS}}}Description")
+    return "installed" if description == marker else "foreign"
+
+
+def schedule(directory, action, apply=False):
+    name, marker = schedule_identity(directory)
+    if action == "status":
+        return schedule_status(name, marker)
+    if action == "remove-schedule":
+        if schedule_status(name, marker) != "installed":
+            raise ValueError("no task with the queue's ownership marker was found")
+        result = system_tool("schtasks.exe", "/Delete", "/TN", name, "/F")
+        if result.returncode:
+            raise ValueError("could not remove the scheduled task")
+        return "removed"
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not apply:
+        return ET.tostring(schedule_xml(directory, marker, "CURRENT_USER_SID", pythonw), encoding="unicode")
+    status = schedule_status(name, marker)
+    if status == "foreign":
+        raise ValueError("task name is already in use without the queue's ownership marker")
+    if status == "installed":
+        return status
+    if not pythonw.is_file():
+        raise ValueError("pythonw.exe was not found next to the current interpreter")
+    identity = system_tool("whoami.exe", "/user", "/fo", "csv", "/nh")
+    sid = re.search(rb'"(S-1-[0-9-]+)"', identity.stdout)
+    if identity.returncode or sid is None:
+        raise ValueError("could not determine the current Windows user SID")
+    definition = directory / f".schedule-{uuid.uuid4().hex}.xml"
+    try:
+        root = schedule_xml(directory, marker, sid[1].decode("ascii"), pythonw)
+        ET.ElementTree(root).write(definition, encoding="utf-16", xml_declaration=True)
+        # No /F and no input, so a same-name task cannot be confirmed for replacement.
+        result = system_tool("schtasks.exe", "/Create", "/TN", name, "/XML", str(definition))
+        if result.returncode:
+            raise ValueError("could not create the scheduled task")
+        return "installed"
+    finally:
+        definition.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dir", required=True, type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add")
+    add.add_argument("id")
+    add.add_argument("--plan", required=True, type=Path)
+    add.add_argument("--codex-home", required=True)
+    add.add_argument("--checkpoint", required=True, type=Path)
+    add.add_argument("--depends-on", action="append", default=[])
+    add.add_argument("--heavy", action="store_true")
+    add.add_argument("--authorized", action="store_true")
+    add.add_argument("--max-attempts", type=int, default=2)
+    for command in ("block", "unblock"):
+        commands.add_parser(command).add_argument("id")
+    commands.add_parser("tick")
+    commands.add_parser("status").add_argument("--schedule", action="store_true")
+    commands.add_parser("install-schedule").add_argument("--apply", action="store_true")
+    commands.add_parser("remove-schedule")
+    args = parser.parse_args()
+    directory = args.dir.resolve()
+    try:
+        if args.command == "install-schedule" and not args.apply:
+            print(schedule(directory, args.command))
+            return 0
+        if args.command in ("tick", "install-schedule") and os.environ.get(alethe.WORKER_ENV_FLAG):
+            raise ValueError("an Alethe worker cannot start or schedule queue ticks")
+        with queue_lock(directory):
+            if args.command in ("install-schedule", "remove-schedule"):
+                print(schedule(directory, args.command, getattr(args, "apply", False)))
+                return 0
+            queue = Queue(directory)
+            if args.command == "add":
+                queue.add(args.id, args.plan, args.codex_home, args.checkpoint, args.depends_on,
+                          args.heavy, args.authorized, args.max_attempts)
+            elif args.command in ("block", "unblock"):
+                queue.block(args.id, args.command == "block")
+            elif args.command == "tick":
+                if os.name != "nt":
+                    raise ValueError("tick requires Windows")
+                queue.tick()
+            else:
+                output = queue.data
+                if args.schedule:
+                    output = {**output, "schedule": schedule(directory, "status")}
+                print(json.dumps(output, indent=2))
+    except (OSError, ValueError, KeyError, ET.ParseError, subprocess.SubprocessError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
