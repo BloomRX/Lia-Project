@@ -42,6 +42,8 @@ class FakeRunner:
         })
         state = queue.read_record(run_dir / "state.json")
         state["status"] = "done" if status == "succeeded" else "failed"
+        started = queue.alethe.timestamp(state["startedAt"])
+        state["finishedAt"] = (started + dt.timedelta(seconds=2.5)).isoformat()
         queue.alethe.atomic_write_json(run_dir / "state.json", state)
 
 
@@ -128,6 +130,13 @@ class QueueTest(unittest.TestCase):
         self.assertIn("gate stderr", log)
         self.assertFalse(heavy_lock.exists())
         self.assertEqual(len(self.runner.calls), 1)
+        receipt, = self.receipts("G")
+        self.assertEqual(receipt["result"], "succeeded")
+        self.assertGreater(receipt["duration_seconds"], 0)
+        self.assertIsNone(receipt["profile"])
+        self.assertIsNone(receipt["workers"])
+        self.assertEqual(receipt["quota_before"], {"5h": None, "week": None})
+        self.assertEqual(receipt["quota_after"], receipt["quota_before"])
 
     def test_gate_failure_records_exit_and_blocks_dependent(self):
         policy = self.gate_policy("raise SystemExit(7)")
@@ -264,9 +273,86 @@ class QueueTest(unittest.TestCase):
         with (sessions / "rollout-fake.jsonl").open("a", encoding="utf-8") as output:
             output.write(json.dumps(event) + "\n")
 
-    def dispatches(self):
+    def events(self):
         events = (self.directory / "events.jsonl").read_text(encoding="utf-8").splitlines()
-        return [event for event in map(json.loads, events) if event["event"] == "dispatch"]
+        return list(map(json.loads, events))
+
+    def dispatches(self):
+        return [event for event in self.events() if event["event"] == "dispatch"]
+
+    def receipts(self, task_id):
+        return [event for event in self.events() if event["id"] == task_id and "result" in event]
+
+    def test_receipt_records_selected_profile_quota_and_resolved_workers(self):
+        self.quota_sample("profile-a", short=(85, 150), weekly=(20, 240))
+        self.quota_sample("profile-b", short=(35, 75), weekly=(40, 240))
+        self.add("A", ["profile-a", "profile-b"], cost="medium")
+        self.tick()
+        _, run_dir, profile, _ = self.runner.calls[0]
+        self.assertEqual(profile, self.root / "profile-b")
+        queue.alethe.atomic_write_json(run_dir / "plan.json", {"workers": [
+            {"id": "worker", "provider": "codex", "model": "gpt-example", "effort": "high",
+             "cwd": str(self.root), "estimatedPromptTokens": 123, "why": "private-prompt"},
+            {"id": "review", "provider": "claude", "model": "sk-fake-secret", "effort": str(self.root)},
+            {"id": "default", "provider": "codex", "model": str(self.root / "private-model")},
+        ]})
+        self.quota_sample("profile-a", short=(99, 150), weekly=(99, 240))
+        self.quota_sample("profile-b", short=(52, 75), weekly=(44, 240))
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.tick()
+
+        receipt, = self.receipts("A")
+        dispatch, = self.dispatches()
+        self.assertEqual(receipt["attempt_id"], dispatch["attempt_id"])
+        self.assertEqual(receipt["profile"], dispatch["profile"])
+        self.assertRegex(receipt["profile"], r"^codex-[0-9a-f]{16}$")
+        self.assertEqual(receipt["quota_before"], dispatch["quota_before"])
+        self.assertEqual(receipt["quota_before"]["5h"]["remaining_percent"], 65)
+        self.assertEqual(receipt["quota_before"]["week"]["remaining_percent"], 60)
+        self.assertEqual(receipt["quota_after"]["5h"]["remaining_percent"], 48)
+        self.assertEqual(receipt["quota_after"]["week"]["remaining_percent"], 56)
+        self.assertEqual(receipt["duration_seconds"], 2.5)
+        self.assertEqual(receipt["workers"], [
+            {"id": "worker", "provider": "codex", "model": "gpt-example", "effort": "high"},
+            {"id": "review", "provider": "claude", "model": None, "effort": None},
+            {"id": "default", "provider": "codex", "model": None, "effort": None},
+        ])
+        self.assertEqual(receipt["result"], "succeeded")
+        log = (self.directory / "events.jsonl").read_text(encoding="utf-8")
+        for private in ("profile-b", "private-model", "private-prompt", "fake-secret", "Tokens", "run_dir"):
+            self.assertNotIn(private, log)
+
+    def test_receipt_does_not_reuse_old_quota_or_guess_interrupted_duration(self):
+        self.quota_sample("profile-a", short=(10, 150), weekly=(20, 240))
+        self.add("A", max_attempts=1)
+        self.tick()
+        self.runner.births.clear()
+        # A new write without its own timestamp cannot prove a new observation.
+        rollout = self.root / "profile-a/sessions/rollout-fake.jsonl"
+        event = json.loads(rollout.read_text(encoding="utf-8"))
+        del event["timestamp"]
+        with rollout.open("a", encoding="utf-8") as output:
+            output.write(json.dumps(event) + "\n")
+        self.tick()
+        receipt, = self.receipts("A")
+        self.assertEqual(receipt["quota_before"]["5h"]["remaining_percent"], 90)
+        self.assertEqual(receipt["quota_after"], {"5h": None, "week": None})
+        self.assertIsNone(receipt["duration_seconds"])
+        self.assertIsNone(receipt["workers"])
+        self.assertEqual(receipt["result"], "interrupted")
+
+    def test_unreadable_quota_does_not_prevent_completion(self):
+        self.add("A")
+        self.tick()
+        self.runner.finish(0, "timed_out")
+        with patch.object(queue, "latest_windows", side_effect=PermissionError("private path")):
+            self.tick()
+        receipt, = self.receipts("A")
+        self.assertEqual(receipt["quota_after"], {"5h": None, "week": None})
+        self.assertEqual(receipt["result"], "timeout")
+        self.assertEqual(self.tasks()["A"]["state"], "timeout")
+        self.assertNotIn("private path", json.dumps(receipt))
 
     def test_chain_and_idempotent_ticks(self):
         self.add("A")
@@ -535,7 +621,13 @@ class QueueTest(unittest.TestCase):
             queue.Queue(self.directory).tick(launch, self.runner.births.get)
         self.assertEqual(self.runner.calls[0][2].name, "profile-b")
         self.assertEqual(self.tasks()["A"]["attempts"], 1)
-        self.assertEqual([event["selection"]["candidate"] for event in self.dispatches()], [1, 2])
+        first, second = self.dispatches()
+        self.assertEqual([event["selection"]["candidate"] for event in [first, second]], [1, 2])
+        receipt, = self.receipts("A")
+        self.assertEqual(receipt["result"], "quota")
+        self.assertEqual(receipt["attempt_id"], first["attempt_id"])
+        self.assertNotEqual(receipt["attempt_id"], second["attempt_id"])
+        self.assertNotEqual(receipt["profile"], second["profile"])
 
     def test_dispatch_environment_removes_key_and_preserves_worker_guard(self):
         profile = self.root / "profile-a"

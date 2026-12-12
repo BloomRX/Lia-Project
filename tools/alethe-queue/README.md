@@ -9,6 +9,14 @@ Use Python com `pythonw.exe` na mesma instalação. Na raiz do repositório, use
 
 Use um diretório local privado fora do Git para `queue.json`, `events.jsonl` e os artefatos de execução. Use planos e checkpoints de confiança, mantenha o checkout disponível para o agendador e rode o tick fora de um worker Alethe.
 
+## Registro de tentativas
+
+O `events.jsonl` e o histórico do `status` ligam o despacho ao resultado pelo `attempt_id`, inclusive quando uma recusa de franquia permite tentar outro perfil sem consumir uma tentativa do limite. `profile` é o rótulo opaco e estável do perfil Codex entregue ao runner. Em planos com outros provedores, esse rótulo identifica apenas o contexto Codex da fila. A lista `workers` traz o provedor, o modelo e o esforço resolvidos no plano gravado pelo Alethe. Valores padrão que o runner delega ao CLI ficam `null`.
+
+`quota_before` e `quota_after` trazem `5h` e `week`, com percentual restante e data de renovação das janelas ativas observadas. A leitura posterior usa o mesmo perfil e exige uma observação com data própria após a reserva, disponível na reconciliação. Os percentuais são leituras da conta e podem refletir uso simultâneo fora da fila. Janelas sem leitura válida ficam `null`. `duration_seconds` vem dos horários registrados pelo runner ou do tempo decorrido medido no tick para gates e falhas de lançamento. Sem medida disponível, fica `null`.
+
+O registro de tentativas usa rótulos, estados e valores numéricos sem copiar caminhos, métricas de tokens, prompts ou saída dos workers. Escolha IDs e nomes de modelo que possam aparecer no log. O estado privado da fila mantém os caminhos necessários para executar e retomar as tarefas. Gates locais têm duração e resultado, com campos de perfil, franquia e workers em `null`.
+
 ## Gates locais
 
 O operador mantém a allowlist em um arquivo JSON privado fora da fila, em um diretório que os workers não possam alterar. Cada entrada fixa o executável, os argumentos, o diretório de trabalho, o uso do slot pesado e o timeout. Use caminhos absolutos e um executável `.exe` no Windows. Mantenha o executável, os scripts e o checkout sob controle do operador. Autorize somente comandos de validação local e mantenha segredos fora dos argumentos e da saída.

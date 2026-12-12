@@ -22,6 +22,8 @@ from xml.parsers import expat
 SCRIPT = Path(__file__).resolve()
 RUNNER = SCRIPT.parents[2] / ".agents/skills/alethe/scripts/orchestrate.py"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+EFFORT_LABELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 WINDOWS = {300: "5h", 10080: "week"}
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATE_ALLOWLIST_ENV = "ALETHE_QUEUE_GATE_ALLOWLIST"
@@ -261,8 +263,9 @@ def quota_windows(limits):
             yield WINDOWS[minutes], used, reset
 
 
-def latest_windows(profile):
+def latest_windows(profile, *, after=None):
     latest = None
+    now = dt.datetime.now(dt.timezone.utc) if after is not None else None
     for path in (profile / "sessions").rglob("rollout*.jsonl"):
         try:
             modified = alethe.timestamp(path.stat().st_mtime)
@@ -282,7 +285,10 @@ def latest_windows(profile):
                         limits = event.get("rate_limits")
                     if not isinstance(limits, dict) or limits.get("limit_id", "codex") != "codex":
                         continue
-                    observed = alethe.timestamp(event.get("timestamp")) or modified
+                    observed = alethe.timestamp(event.get("timestamp"))
+                    if after is not None and (observed is None or not after < observed <= now):
+                        continue
+                    observed = observed or modified
                     if latest is None or (observed, modified) >= latest[:2]:
                         latest = observed, modified, {
                             name: (used, reset) for name, used, reset in quota_windows(limits)
@@ -290,6 +296,26 @@ def latest_windows(profile):
         except FileNotFoundError:
             continue  # rollout rotated during the scan
     return latest[2] if latest else {}
+
+
+def quota_snapshot(windows):
+    return {name: windows.get(name) for name in WINDOWS.values()}
+
+
+def quota_after(profile, reserved_at):
+    reserved = alethe.timestamp(reserved_at)
+    if reserved is None:
+        return quota_snapshot({})
+    try:
+        sample = latest_windows(profile, after=reserved)
+    except OSError:
+        return quota_snapshot({})
+    now = dt.datetime.now(dt.timezone.utc)
+    return quota_snapshot({
+        name: {"remaining_percent": 100 - used, "resets_at": reset.isoformat()}
+        for name, (used, reset) in sample.items()
+        if used is not None and reset is not None and reset > now
+    })
 
 
 def assess_quota(sample, now, cost):
@@ -418,10 +444,13 @@ def runner_environment(profile, runner_home, playbooks):
                 os.environ[key] = value
 
 
+def profile_key(profile):
+    return hashlib.sha256(os.path.normcase(str(profile)).encode()).hexdigest()
+
+
 def detach(plan, run_dir, profile):
     # The upstream usage cache is shared by policy directory. Keep samples per profile.
-    profile_key = hashlib.sha256(os.path.normcase(str(profile)).encode()).hexdigest()
-    runner_home = run_dir.parents[2] / "profiles" / profile_key
+    runner_home = run_dir.parents[2] / "profiles" / profile_key(profile)
     original = alethe.default_policy_path().expanduser().resolve()
     policy = runner_home / original.name
     alethe.atomic_write_json(policy, alethe.load_policy(original))
@@ -441,6 +470,33 @@ def finished_state(outcomes):
            and item.get("workerStatus") not in ("BLOCKED", "NEEDS_CONTEXT") for item in outcomes):
         return "succeeded"
     return "failed"
+
+
+def resolved_workers(run_dir):
+    try:
+        plan = read_record(run_dir / "plan.json")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list):
+        return None
+    workers = []
+    for entry in plan["workers"]:
+        if not isinstance(entry, dict):
+            continue
+        model = entry.get("model")
+        if (not isinstance(model, str) or not MODEL_LABEL.fullmatch(model)
+                or model.lower().startswith(("sk-", "sk_", "ghp_", "github_pat_", "akia", "aiza"))):
+            model = None
+        provider = entry.get("provider")
+        effort = entry.get("effort")
+        worker_id = entry.get("id")
+        workers.append({
+            "id": worker_id if isinstance(worker_id, str) and alethe.ID_PATTERN.fullmatch(worker_id) else None,
+            "provider": provider if provider in alethe.BUILTIN_PROVIDERS else None,
+            "model": model,
+            "effort": effort if provider in ("codex", "claude", "agy") and effort in EFFORT_LABELS else None,
+        })
+    return workers or None
 
 
 class Queue:
@@ -465,11 +521,32 @@ class Queue:
         with (self.directory / "events.jsonl").open("a", encoding="utf-8") as log:
             log.write(json.dumps(event) + "\n")
 
-    def change(self, task, state, reason=None):
-        if (task["state"], task["reason"]) == (state, reason):
+    def change(self, task, state, reason=None, **details):
+        if not details and (task["state"], task["reason"]) == (state, reason):
             return
         task.update(state=state, reason=reason)
-        self.event(task, state, reason=reason)
+        self.event(task, state, reason=reason, **details)
+
+    def finish_attempt(self, task, result, *, run_state=None, duration=None, reason=None):
+        run_dir = Path(task["run_dir"])
+        attempt = task.get("attempt") or {}
+        gate = task.get("kind") == "gate"
+        profile = attempt.get("profile")
+        after = quota_snapshot({})
+        if run_state is not None:
+            duration = alethe.seconds_between(run_state.get("startedAt"), run_state.get("finishedAt"))
+        if profile is not None:
+            after = quota_after(Path(task["env"]["CODEX_HOME"]), attempt.get("reserved_at"))
+        state = result
+        if result == "quota":
+            task["attempts"] -= 1
+            state = "interrupted" if task["retry_from"] else "queued"
+            reason = "runner quota"
+        self.change(task, state, reason, attempt_id=run_dir.name if gate else run_dir.parent.name,
+                    profile=profile, quota_before=attempt.get("quota_before", quota_snapshot({})),
+                    quota_after=after, workers=None if gate else resolved_workers(run_dir),
+                    duration_seconds=duration if duration is not None and duration >= 0 else None,
+                    result=result)
 
     def validate_new_task(self, task_id, depends_on):
         if not TASK_ID.fullmatch(task_id) or task_id in self.tasks:
@@ -536,19 +613,22 @@ class Queue:
                     lock_handle.write(str(run_dir) + "\n")
             task.update(run_dir=str(run_dir), log=str(log), attempts=1, state="running", reason=None)
             self.event(task, "dispatch", attempt=1, gate_id=task["gate_id"],
-                       gate_digest=task["gate_digest"], run_dir=str(run_dir))
+                       gate_digest=task["gate_digest"], attempt_id=run_dir.name)
+            started = time.monotonic()
             try:
                 run_dir.mkdir(parents=True)
                 with log.open("xb") as output:
                     task["exit_code"], timed_out = run_gate(gate, output)
             except KeyboardInterrupt:
-                self.change(task, "interrupted", "gate cancelled")
+                self.finish_attempt(task, "interrupted", duration=time.monotonic() - started,
+                                    reason="gate cancelled")
                 raise
             except (OSError, ValueError, subprocess.SubprocessError):
-                self.change(task, "failed", "gate could not run or record its log")
+                self.finish_attempt(task, "failed", duration=time.monotonic() - started,
+                                    reason="gate could not run or record its log")
             else:
                 state = "timeout" if timed_out else "failed" if task["exit_code"] else "succeeded"
-                self.change(task, state)
+                self.finish_attempt(task, state, duration=time.monotonic() - started)
         finally:
             if gate["heavy"]:
                 lock.unlink(missing_ok=True)
@@ -596,11 +676,7 @@ class Queue:
                           "running": "interrupted"}[status]
         if result == "interrupted":
             task["retry_from"] = task["run_dir"]
-        if result == "quota":
-            task["attempts"] -= 1
-            self.change(task, "interrupted" if task["retry_from"] else "queued", "runner quota")
-        else:
-            self.change(task, result)
+        self.finish_attempt(task, result, run_state=state)
 
     def dispatch(self, task, profile, selection, launch, probe):
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
@@ -612,20 +688,27 @@ class Queue:
             self.change(task, "failed", "invalid or unreadable plan")
             return
         task["env"]["CODEX_HOME"] = str(profile)
+        before = quota_snapshot({
+            name: {"remaining_percent": window["remaining_percent"], "resets_at": window["resets_at"]}
+            for name, window in selection["windows"].items() if window["state"] == "active"
+        })
+        label = "codex-" + profile_key(profile)[:16]
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
-                    attempt={"reserved_at": alethe.now_iso()}, state="running", reason=None)
-        self.event(task, "dispatch", attempt=task["attempts"], run_dir=task["run_dir"],
-                   cost=task.get("cost", "small"), selection=selection)
+                    attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before},
+                    state="running", reason=None)
+        self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
+                   profile=label, quota_before=before, cost=task.get("cost", "small"), selection=selection)
+        started = time.monotonic()
         try:
             launch(plan, run_dir, profile)
         except (OSError, ValueError, alethe.PlanError) as error:
             if (run_dir / "state.json").exists():
                 return  # reconcile the persisted runner state before releasing its slot
             if isinstance(error, alethe.PlanError) and "at or past the" in str(error):
-                task["attempts"] -= 1
-                self.change(task, "interrupted" if task["retry_from"] else "queued", "runner quota")
+                self.finish_attempt(task, "quota", duration=time.monotonic() - started)
             else:
-                self.change(task, "failed", "runner did not start")
+                self.finish_attempt(task, "failed", duration=time.monotonic() - started,
+                                    reason="runner did not start")
             return
         try:
             state = read_record(run_dir / "state.json")
@@ -643,7 +726,10 @@ class Queue:
             if task["state"] == "running":
                 if task.get("kind") == "gate":
                     # A running gate owns the queue lock. Reaching it here means the prior tick died.
-                    self.change(task, "interrupted", "gate tick ended without a result")
+                    if task["run_dir"]:
+                        self.finish_attempt(task, "interrupted", reason="gate tick ended without a result")
+                    else:
+                        self.change(task, "interrupted", "gate tick ended without a result")
                     continue
                 try:
                     self.reconcile(task, probe)
