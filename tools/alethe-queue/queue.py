@@ -1,4 +1,4 @@
-"""Persist and dispatch authorized plans through the existing Alethe runner."""
+"""Dispatch authorized Alethe plans and operator-approved local gates."""
 
 import argparse
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE
@@ -24,6 +24,7 @@ RUNNER = SCRIPT.parents[2] / ".agents/skills/alethe/scripts/orchestrate.py"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 WINDOWS = {300: "5h", 10080: "week"}
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+GATE_ALLOWLIST_ENV = "ALETHE_QUEUE_GATE_ALLOWLIST"
 
 
 class TaskCost(NamedTuple):
@@ -64,6 +65,81 @@ def read_record(path):
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
+
+
+def gate_definition(directory, allowlist, gate_id):
+    if allowlist is None:
+        raise ValueError("operator gate allowlist required")
+    specified = Path(allowlist)
+    if not specified.is_absolute():
+        raise ValueError("gate allowlist path must be absolute")
+    path = specified.resolve(strict=True)
+    queue_root = directory.resolve()
+    if (Path(os.path.abspath(specified)).is_relative_to(queue_root)
+            or path.is_relative_to(queue_root) or not path.is_file()):
+        raise ValueError("gate allowlist must be a file outside the queue")
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if (not isinstance(data, dict) or type(data.get("version")) is not int
+            or data["version"] != 1 or not isinstance(data.get("gates"), dict)):
+        raise ValueError("invalid gate allowlist")
+    if not isinstance(gate_id, str) or not TASK_ID.fullmatch(gate_id):
+        raise ValueError("invalid gate ID")
+    gate = data["gates"].get(gate_id)
+    if not isinstance(gate, dict) or gate.keys() != {"argv", "cwd", "heavy", "timeout_seconds"}:
+        raise ValueError("unknown gate or invalid gate definition")
+    argv = gate["argv"]
+    cwd = gate["cwd"]
+    timeout = gate["timeout_seconds"]
+    if (not isinstance(argv, list) or not argv or not argv[0]
+            or any(not isinstance(arg, str) or "\x00" in arg for arg in argv)
+            or not isinstance(cwd, str) or "\x00" in cwd
+            or not Path(argv[0]).is_absolute() or not Path(cwd).is_absolute()
+            or type(gate["heavy"]) is not bool or type(timeout) is not int or timeout <= 0):
+        raise ValueError("invalid gate command, cwd, heavy flag or timeout")
+    executable = Path(argv[0]).resolve(strict=True)
+    workdir = Path(cwd).resolve(strict=True)
+    if not executable.is_file() or not workdir.is_dir() or (os.name == "nt" and executable.suffix.lower() != ".exe"):
+        raise ValueError("gate requires a native executable and an existing cwd")
+    return {**gate, "argv": [str(executable), *argv[1:]], "cwd": str(workdir)}
+
+
+def gate_digest(gate):
+    return hashlib.sha256(json.dumps(gate, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def run_gate(gate, output):
+    args, cwd = gate["argv"], Path(gate["cwd"])
+    timeout = gate["timeout_seconds"]
+    if os.name == "nt":
+        # Require a kill-on-close job before resuming the executable or any descendants.
+        job = alethe.WindowsJob()
+        try:
+            process = subprocess.Popen(args, executable=args[0], cwd=cwd, stdin=subprocess.DEVNULL,
+                                       stdout=output, stderr=subprocess.STDOUT, shell=False,
+                                       creationflags=subprocess.CREATE_NO_WINDOW | alethe.WINDOWS_CREATE_SUSPENDED)
+            try:
+                job.assign(process)
+                alethe.resume_windows_process(process)
+                return process.wait(timeout=timeout), False
+            except subprocess.TimeoutExpired:
+                job.close()
+                return process.wait(), True
+            finally:
+                job.close()
+                if process.poll() is None:
+                    process.kill()  # also handles assignment failing while still suspended
+                    process.wait()
+        finally:
+            job.close()
+    process = alethe.start_process(args, cwd, subprocess.DEVNULL, output, subprocess.STDOUT)
+    try:
+        return process.wait(timeout=timeout), False
+    except subprocess.TimeoutExpired:
+        alethe.stop_process_tree(process)
+        return process.returncode, True
+    except BaseException:
+        alethe.stop_process_tree(process)
+        raise
 
 
 def profile_path(value):
@@ -297,6 +373,9 @@ def prepare_plan(task, target):
     for worker in plan["workers"]:
         if not isinstance(worker, dict):
             raise ValueError("invalid Alethe worker")
+        provider = worker.get("provider")
+        if isinstance(provider, str) and provider.strip().lower() == "custom":
+            raise ValueError("queued plans cannot choose a custom executable")
         # Preserve the meaning of relative paths when storing the attempt plan elsewhere.
         if isinstance(worker.get("cwd"), str) and worker["cwd"].strip():
             worker["cwd"] = str(source.parent / Path(worker["cwd"]).expanduser())
@@ -392,12 +471,15 @@ class Queue:
         task.update(state=state, reason=reason)
         self.event(task, state, reason=reason)
 
-    def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
-            authorized=False, max_attempts=2, cost="small"):
+    def validate_new_task(self, task_id, depends_on):
         if not TASK_ID.fullmatch(task_id) or task_id in self.tasks:
             raise ValueError("invalid or duplicate task ID")
         if any(item not in self.tasks for item in depends_on):
             raise ValueError("add dependencies before their dependents")
+
+    def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
+            authorized=False, max_attempts=2, cost="small"):
+        self.validate_new_task(task_id, depends_on)
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
         homes = home if isinstance(home, (list, tuple)) else [home]
@@ -419,9 +501,62 @@ class Queue:
         self.tasks[task_id] = task
         self.event(task, "added")
 
+    def add_gate(self, task_id, gate_id, allowlist, depends_on=(), authorized=False):
+        self.validate_new_task(task_id, depends_on)
+        gate = gate_definition(self.directory, allowlist, gate_id)
+        task = dict(id=task_id, kind="gate", gate_id=gate_id, gate_digest=gate_digest(gate),
+                    depends_on=list(depends_on), heavy=gate["heavy"], authorized=authorized,
+                    max_attempts=1, state="queued", reason=None, history=[], attempts=0,
+                    retry_from=None, manual_block=False, run_dir=None, log=None, exit_code=None)
+        self.tasks[task_id] = task
+        self.event(task, "added", gate_id=gate_id, gate_digest=task["gate_digest"])
+
+    def dispatch_gate(self, task, allowlist):
+        try:
+            gate = gate_definition(self.directory, allowlist, task["gate_id"])
+        except (OSError, ValueError, RuntimeError):
+            self.change(task, "blocked", "operator gate definition unavailable or invalid")
+            return
+        if gate_digest(gate) != task["gate_digest"] or gate["heavy"] is not task["heavy"]:
+            self.change(task, "blocked", "operator gate definition changed")
+            return
+
+        run_dir = self.directory / "runs" / uuid.uuid4().hex
+        log = run_dir / "gate.log"
+        lock = self.directory / "heavy.lock"
+        if gate["heavy"]:
+            try:
+                lock_handle = lock.open("x", encoding="utf-8")
+            except FileExistsError:
+                self.change(task, "queued", "heavy slot busy")
+                return
+        try:
+            if gate["heavy"]:
+                with lock_handle:
+                    lock_handle.write(str(run_dir) + "\n")
+            task.update(run_dir=str(run_dir), log=str(log), attempts=1, state="running", reason=None)
+            self.event(task, "dispatch", attempt=1, gate_id=task["gate_id"],
+                       gate_digest=task["gate_digest"], run_dir=str(run_dir))
+            try:
+                run_dir.mkdir(parents=True)
+                with log.open("xb") as output:
+                    task["exit_code"], timed_out = run_gate(gate, output)
+            except KeyboardInterrupt:
+                self.change(task, "interrupted", "gate cancelled")
+                raise
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.change(task, "failed", "gate could not run or record its log")
+            else:
+                state = "timeout" if timed_out else "failed" if task["exit_code"] else "succeeded"
+                self.change(task, state)
+        finally:
+            if gate["heavy"]:
+                lock.unlink(missing_ok=True)
+
     def block(self, task_id, enabled):
         task = self.tasks[task_id]
-        if task["state"] not in ("queued", "interrupted", "blocked"):
+        if (task["state"] not in ("queued", "interrupted", "blocked")
+                or task.get("kind") == "gate" and task["attempts"] >= task["max_attempts"]):
             raise ValueError("only pending tasks can be blocked or unblocked")
         if task["manual_block"] == enabled:
             return
@@ -502,10 +637,14 @@ class Queue:
         except (OSError, ValueError, KeyError, TypeError):
             return  # retry identity lookup on the next tick
 
-    def tick(self, launch=detach, probe=windows_process_birth):
+    def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None):
         quota_blocked = set()
         for task in self.tasks.values():
             if task["state"] == "running":
+                if task.get("kind") == "gate":
+                    # A running gate owns the queue lock. Reaching it here means the prior tick died.
+                    self.change(task, "interrupted", "gate tick ended without a result")
+                    continue
                 try:
                     self.reconcile(task, probe)
                 except (OSError, ValueError, KeyError, TypeError):
@@ -537,6 +676,9 @@ class Queue:
                 continue
             if task["heavy"] and (heavy_running or os.path.lexists(self.directory / "heavy.lock")):
                 self.change(task, pending, "heavy slot busy")
+                continue
+            if task.get("kind") == "gate":
+                self.dispatch_gate(task, gate_allowlist)
                 continue
             cost = COSTS[task.get("cost", "small")]
             if cost.cpu_slots > cpu_slots:
@@ -667,6 +809,8 @@ def schedule(directory, action, apply=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dir", required=True, type=Path)
+    parser.add_argument("--gate-allowlist", type=Path, default=os.environ.get(GATE_ALLOWLIST_ENV) or None,
+                        help="absolute path to the operator's gate allowlist")
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add")
     add.add_argument("id")
@@ -680,6 +824,11 @@ def main():
     add.add_argument("--heavy", action="store_true")
     add.add_argument("--authorized", action="store_true")
     add.add_argument("--max-attempts", type=int, default=2)
+    add_gate = commands.add_parser("add-gate")
+    add_gate.add_argument("id")
+    add_gate.add_argument("--gate", required=True, help="ID from the operator's allowlist")
+    add_gate.add_argument("--depends-on", action="append", default=[])
+    add_gate.add_argument("--authorized", action="store_true")
     for command in ("block", "unblock"):
         commands.add_parser(command).add_argument("id")
     commands.add_parser("tick")
@@ -692,8 +841,8 @@ def main():
         if args.command == "install-schedule" and not args.apply:
             print(schedule(directory, args.command))
             return 0
-        if args.command in ("tick", "install-schedule") and os.environ.get(alethe.WORKER_ENV_FLAG):
-            raise ValueError("an Alethe worker cannot start or schedule queue ticks")
+        if args.command in ("tick", "install-schedule", "add-gate") and os.environ.get(alethe.WORKER_ENV_FLAG):
+            raise ValueError("an Alethe worker cannot start or schedule ticks or add gates")
         with queue_lock(directory):
             if args.command in ("install-schedule", "remove-schedule"):
                 print(schedule(directory, args.command, getattr(args, "apply", False)))
@@ -702,18 +851,22 @@ def main():
             if args.command == "add":
                 queue.add(args.id, args.plan, args.codex_home, args.checkpoint, args.depends_on,
                           args.heavy, args.authorized, args.max_attempts, args.cost)
+            elif args.command == "add-gate":
+                queue.add_gate(args.id, args.gate, args.gate_allowlist, args.depends_on, args.authorized)
             elif args.command in ("block", "unblock"):
                 queue.block(args.id, args.command == "block")
             elif args.command == "tick":
                 if os.name != "nt":
                     raise ValueError("tick requires Windows")
-                queue.tick()
+                queue.tick(gate_allowlist=args.gate_allowlist)
             else:
                 output = queue.data
                 if args.schedule:
                     output = {**output, "schedule": schedule(directory, "status")}
                 print(json.dumps(output, indent=2))
-    except (OSError, ValueError, KeyError, ET.ParseError, subprocess.SubprocessError) as error:
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, KeyError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     return 0

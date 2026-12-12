@@ -73,9 +73,177 @@ class QueueTest(unittest.TestCase):
             queue.Queue(self.directory).add(name, self.plan, homes,
                                             self.checkpoint, authorized=authorized, **kwargs)
 
-    def tick(self):
+    def tick(self, **kwargs):
         with queue.queue_lock(self.directory):
-            queue.Queue(self.directory).tick(self.runner.launch, self.runner.births.get)
+            queue.Queue(self.directory).tick(self.runner.launch, self.runner.births.get, **kwargs)
+
+    def gate_policy(self, script, *, heavy=False, timeout=30):
+        self.cwd = self.root / "gate cwd"
+        self.cwd.mkdir(exist_ok=True)
+        policy = self.root / "gates.json"
+        policy.write_text(json.dumps({"version": 1, "gates": {"check": {
+            "argv": [sys.executable, "-I", "-B", "-c", script],
+            "cwd": str(self.cwd), "heavy": heavy, "timeout_seconds": timeout,
+        }}}), encoding="utf-8")
+        return policy
+
+    def add_gate(self, policy, *, authorized=True):
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).add_gate("G", "check", policy, authorized=authorized)
+
+    def test_gate_runs_real_process_and_releases_dependent(self):
+        heavy_lock = self.directory / "heavy.lock"
+        script = (
+            "from pathlib import Path; import sys; "
+            f"assert Path({str(heavy_lock)!r}).is_file(); "
+            "assert Path.cwd().name == 'gate cwd'; "
+            "print('gate stdout'); print('gate stderr', file=sys.stderr); "
+            "with_marker = Path('ran'); assert not with_marker.exists(); with_marker.touch()"
+        )
+        policy = self.gate_policy(script, heavy=True)
+        cli = [str(SCRIPT), "--dir", str(self.directory), "--gate-allowlist", str(policy),
+               "add-gate", "G", "--gate", "check", "--authorized"]
+        with patch.object(sys, "argv", cli), patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: "1"}):
+            with redirect_stderr(StringIO()):
+                self.assertEqual(queue.main(), 2)
+            self.assertFalse(self.tasks())
+            os.environ.pop(queue.alethe.WORKER_ENV_FLAG)
+            self.assertEqual(queue.main(), 0)
+        self.add("A", depends_on=["G"])
+        heavy_lock.write_text("external", encoding="utf-8")
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["reason"], "heavy slot busy")
+        self.assertEqual(heavy_lock.read_text(encoding="utf-8"), "external")
+        self.assertFalse(self.runner.calls)
+        heavy_lock.unlink()
+        self.tick(gate_allowlist=policy)
+        self.tick(gate_allowlist=policy)
+        gate = self.tasks()["G"]
+        self.assertEqual((gate["state"], gate["exit_code"], gate["attempts"]), ("succeeded", 0, 1))
+        self.assertEqual(gate["kind"], "gate")
+        self.assertNotIn("plan", gate)
+        self.assertNotIn("env", gate)
+        log = Path(gate["log"]).read_text(encoding="utf-8")
+        self.assertIn("gate stdout", log)
+        self.assertIn("gate stderr", log)
+        self.assertFalse(heavy_lock.exists())
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_gate_failure_records_exit_and_blocks_dependent(self):
+        policy = self.gate_policy("raise SystemExit(7)")
+        self.add_gate(policy)
+        self.add("A", depends_on=["G"])
+        self.tick(gate_allowlist=policy)
+        gate = self.tasks()["G"]
+        self.assertEqual((gate["state"], gate["exit_code"]), ("failed", 7))
+        self.assertEqual(self.tasks()["A"]["reason"], "dependencies: G")
+        self.assertFalse(self.runner.calls)
+
+    @unittest.skipUnless(os.name == "nt", "the tick CLI requires Windows")
+    def test_tick_cli_reads_operator_allowlist_from_environment(self):
+        policy = self.gate_policy("print('from operator allowlist')")
+        self.add_gate(policy)
+        cli = [str(SCRIPT), "--dir", str(self.directory), "tick"]
+        with patch.object(sys, "argv", cli), patch.dict(os.environ, {queue.GATE_ALLOWLIST_ENV: str(policy)}):
+            os.environ.pop(queue.alethe.WORKER_ENV_FLAG, None)
+            self.assertEqual(queue.main(), 0)
+        gate = self.tasks()["G"]
+        self.assertEqual((gate["state"], gate["exit_code"]), ("succeeded", 0))
+        self.assertIn("from operator allowlist", Path(gate["log"]).read_text(encoding="utf-8"))
+
+    def test_gate_needs_authorization_and_original_operator_definition(self):
+        policy = self.gate_policy("from pathlib import Path; Path('ran').touch()")
+        self.add_gate(policy, authorized=False)
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["attempts"], 0)
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).add_gate("H", "check", policy, authorized=True)
+        self.tick()
+        self.assertEqual(self.tasks()["H"]["attempts"], 0)
+        self.gate_policy("from pathlib import Path; Path('ran').touch()", heavy=True)
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["H"]["state"], "blocked")
+        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_gate_has_no_plan_option(self):
+        cli = [str(SCRIPT), "--dir", str(self.directory), "add-gate", "G", "--gate", "check",
+               "--authorized", "--plan", str(self.plan)]
+        with patch.object(sys, "argv", cli), redirect_stderr(StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                queue.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.tasks())
+
+    def test_queued_plan_cannot_supply_a_custom_executable(self):
+        plan = json.loads(self.plan.read_text(encoding="utf-8"))
+        plan["workers"][0].update(provider=" CuStOm ", command=sys.executable, args=["-V"])
+        self.plan.write_text(json.dumps(plan), encoding="utf-8")
+        self.add("A")
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "failed")
+        self.assertFalse(self.runner.calls)
+
+    def test_gate_rejects_unknown_id_internal_policy_and_relative_executable(self):
+        policy = self.gate_policy("raise SystemExit(0)")
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            with self.assertRaises(ValueError):
+                instance.add_gate("G", "missing", policy, authorized=True)
+            internal = self.directory / policy.name
+            shutil.copyfile(policy, internal)
+            with self.assertRaises(ValueError):
+                instance.add_gate("G", "check", internal, authorized=True)
+            data = json.loads(policy.read_text(encoding="utf-8"))
+            data["gates"]["check"]["argv"][0] = "python"
+            policy.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                instance.add_gate("G", "check", policy, authorized=True)
+        self.assertFalse(self.tasks())
+
+    def test_gate_timeout_clears_heavy_lock_and_blocks_dependent(self):
+        policy = self.gate_policy("from threading import Event; Event().wait()", heavy=True, timeout=1)
+        self.add_gate(policy)
+        self.add("A", depends_on=["G"])
+        self.tick(gate_allowlist=policy)
+        gate = self.tasks()["G"]
+        self.assertEqual(gate["state"], "timeout")
+        self.assertIsInstance(gate["exit_code"], int)
+        self.assertFalse((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["A"]["reason"], "dependencies: G")
+        self.assertFalse(self.runner.calls)
+
+    def test_cancelled_gate_clears_lock_and_is_not_retried(self):
+        policy = self.gate_policy("raise SystemExit(0)", heavy=True)
+        self.add_gate(policy)
+        self.add("A", depends_on=["G"])
+        with patch.object(queue, "run_gate", side_effect=KeyboardInterrupt) as run:
+            with self.assertRaises(KeyboardInterrupt):
+                self.tick(gate_allowlist=policy)
+            self.tick(gate_allowlist=policy)
+            run.assert_called_once()
+        self.assertEqual(self.tasks()["G"]["state"], "interrupted")
+        self.assertEqual(self.tasks()["A"]["reason"], "dependencies: G")
+        self.assertFalse((self.directory / "heavy.lock").exists())
+        self.assertFalse(self.runner.calls)
+        with queue.queue_lock(self.directory), self.assertRaises(ValueError):
+            queue.Queue(self.directory).block("G", True)
+
+    def test_gate_reconciles_abandoned_tick_without_releasing_external_lock(self):
+        policy = self.gate_policy("raise SystemExit(0)", heavy=True)
+        self.add_gate(policy)
+        self.add("A", depends_on=["G"])
+        lock = self.directory / "heavy.lock"
+        lock.write_text("requires operator review", encoding="utf-8")
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            gate = instance.tasks["G"]
+            gate["attempts"] = 1
+            instance.change(gate, "running")
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "interrupted")
+        self.assertEqual(self.tasks()["A"]["reason"], "dependencies: G")
+        self.assertEqual(lock.read_text(encoding="utf-8"), "requires operator review")
+        self.assertFalse(self.runner.calls)
 
     def tasks(self):
         return queue.Queue(self.directory).tasks

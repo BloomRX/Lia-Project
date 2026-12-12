@@ -9,4 +9,33 @@ Use Python com `pythonw.exe` na mesma instalação. Na raiz do repositório, use
 
 Use um diretório local privado fora do Git para `queue.json`, `events.jsonl` e os artefatos de execução. Use planos e checkpoints de confiança, mantenha o checkout disponível para o agendador e rode o tick fora de um worker Alethe.
 
-Testes locais com runner falso: `python -B -m unittest discover -s tools/alethe-queue -p test_queue.py -v`.
+## Gates locais
+
+O operador mantém a allowlist em um arquivo JSON privado fora da fila, em um diretório que os workers não possam alterar. Cada entrada fixa o executável, os argumentos, o diretório de trabalho, o uso do slot pesado e o timeout. Use caminhos absolutos e um executável `.exe` no Windows. Mantenha o executável, os scripts e o checkout sob controle do operador. Autorize somente comandos de validação local e mantenha segredos fora dos argumentos e da saída.
+
+```json
+{
+  "version": 1,
+  "gates": {
+    "test-queue": {
+      "argv": ["C:/Python314/python.exe", "-B", "-m", "unittest", "discover", "-s", "tools/alethe-queue", "-p", "test_queue.py"],
+      "cwd": "J:/Lia/Lia-Project",
+      "heavy": false,
+      "timeout_seconds": 120
+    }
+  }
+}
+```
+
+```powershell
+python tools/alethe-queue/queue.py --dir J:/Lia/fila-privada --gate-allowlist J:/Lia/config/gates.json add-gate verifique-fila --gate test-queue --authorized
+python tools/alethe-queue/queue.py --dir J:/Lia/fila-privada --gate-allowlist J:/Lia/config/gates.json tick
+```
+
+O operador pode fornecer o caminho também com `ALETHE_QUEUE_GATE_ALLOWLIST` no ambiente do tick, inclusive quando ele já é chamado pelo agendador. A tarefa guarda o ID e a impressão digital da entrada aprovada. Alterar a entrada bloqueia seu despacho até restaurar a definição original ou cadastrar um novo ID de tarefa com a nova aprovação. `--depends-on ID` funciona tanto no gate quanto nas tarefas que precisam aguardar seu resultado.
+
+O tick chama o executável diretamente, sem shell, com o ambiente do operador e a entrada padrão fechada. O gate roda no próprio tick, sem perfil, cota ou agente. Planos da fila usam os provedores do Alethe e o tick recusa `provider: custom`. A fila mantém seu lock até o gate terminar. Um gate pesado também ocupa `heavy.lock`. Ferramentas externas que compartilham o slot devem criar esse arquivo de forma exclusiva e remover apenas o próprio lock.
+
+Consulte `status` para ver estado, código de saída e caminho do `gate.log`, que reúne stdout e stderr. Só código zero no prazo libera dependentes. Em timeout ou cancelamento, o Job Object do Windows encerra a árvore do gate. Um tick encerrado à força deixa o gate interrompido para reconciliação no próximo tick e pode deixar `heavy.lock` para revisão do operador. Confira se o lock pertence à execução encerrada e se nenhum processo continua ativo antes de removê-lo. Gates interrompidos, vencidos ou reprovados não são repetidos automaticamente.
+
+Testes locais com runner falso para planos e subprocessos reais para gates: `python -B -m unittest discover -s tools/alethe-queue -p test_queue.py -v`.
