@@ -110,6 +110,10 @@ def load_gate_policy(directory, allowlist):
 
 def gate_definition(directory, allowlist, gate_id):
     data, lock = load_gate_policy(directory, allowlist)
+    return validate_gate(data, gate_id, lock)
+
+
+def validate_gate(data, gate_id, lock):
     gate = parse_gate(data, gate_id, lock)
     correction_id = gate["correction_gate"]
     if correction_id is not None:
@@ -311,6 +315,40 @@ def gate_child_created(pid):
     """Called as soon as the child exists; the orphan test kills the parent here."""
 
 
+class GateCleanupError(RuntimeError):
+    pass
+
+
+def drain_windows_gate_job(job):
+    import ctypes
+    from ctypes import wintypes as win
+
+    class BasicAccounting(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_longlong), ("TotalKernelTime", ctypes.c_longlong),
+            ("ThisPeriodTotalUserTime", ctypes.c_longlong), ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+            ("TotalPageFaultCount", win.DWORD), ("TotalProcesses", win.DWORD),
+            ("ActiveProcesses", win.DWORD), ("TotalTerminatedProcesses", win.DWORD),
+        ]
+
+    terminate = job.kernel.TerminateJobObject
+    terminate.argtypes, terminate.restype = [win.HANDLE, win.UINT], win.BOOL
+    query = job.kernel.QueryInformationJobObject
+    query.argtypes = [win.HANDLE, ctypes.c_int, ctypes.c_void_p, win.DWORD, ctypes.c_void_p]
+    query.restype = win.BOOL
+    if not terminate(job.handle, 1):
+        raise ctypes.WinError(ctypes.get_last_error())
+    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
+    accounting = BasicAccounting()
+    while True:
+        if not query(job.handle, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                     ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if accounting.ActiveProcesses == 0:
+            return
+        time.sleep(0.01)
+
+
 def run_gate(gate, output, record_child):
     args, cwd = gate["argv"], Path(gate["cwd"])
     timeout = gate["timeout_seconds"]
@@ -321,9 +359,10 @@ def run_gate(gate, output, record_child):
 
         # The kernel attaches the suspended child before making it visible to the tick.
         job = alethe.WindowsJob()
+        process = None
         try:
-            process = create_windows_gate_process(job, args, cwd, output)
             try:
+                process = create_windows_gate_process(job, args, cwd, output)
                 record_child(process.pid)
                 resume = job.kernel.ResumeThread
                 resume.argtypes, resume.restype = [wintypes.HANDLE], wintypes.DWORD
@@ -333,20 +372,20 @@ def run_gate(gate, output, record_child):
                 while remaining:
                     interval = min(remaining, _winapi.INFINITE - 1)
                     if _winapi.WaitForSingleObject(process.handle, interval) == _winapi.WAIT_OBJECT_0:
-                        return _winapi.GetExitCodeProcess(process.handle), False
+                        break
                     remaining -= interval
-                job.close()
-                _winapi.WaitForSingleObject(process.handle, _winapi.INFINITE)
-                return _winapi.GetExitCodeProcess(process.handle), True
             finally:
-                job.close()
                 try:
-                    _winapi.WaitForSingleObject(process.handle, _winapi.INFINITE)
-                finally:
-                    _winapi.CloseHandle(process.thread)
-                    _winapi.CloseHandle(process.handle)
+                    drain_windows_gate_job(job)
+                except (OSError, KeyboardInterrupt) as error:
+                    raise GateCleanupError("gate Job could not be confirmed empty. Heavy lock retained.") from error
+            _winapi.WaitForSingleObject(process.handle, _winapi.INFINITE)
+            return _winapi.GetExitCodeProcess(process.handle), remaining == 0
         finally:
             job.close()
+            if process is not None:
+                _winapi.CloseHandle(process.thread)
+                _winapi.CloseHandle(process.handle)
     process = alethe.start_process(args, cwd, subprocess.DEVNULL, output, subprocess.STDOUT)
     try:
         record_child(process.pid)
@@ -639,11 +678,17 @@ def runner_birth(state, attempt, probe):
     birth = probe(pid)
     if birth is None:
         return None
-    if attempt.get("runner_birth") is not None:
-        return birth if attempt["runner_birth"] == birth else None
+    expected = attempt.get("runner_birth")
+    if birth == expected:
+        return birth
     # Alethe records startedAt after spawning. The queue recorded its reservation before spawning.
     reserved = alethe.timestamp(attempt["reserved_at"])
-    return birth if filetime(reserved) <= birth <= filetime(recorded_start) + 9 else None
+    if not filetime(reserved) <= birth <= filetime(recorded_start) + 9:
+        return None
+    if expected is not None:
+        # An older tick may have pinned the venv redirector before state.json switched to the real PID.
+        raise ValueError("runner creation time disagrees with the recorded identity")
+    return birth
 
 
 def quota_windows(limits):
@@ -1061,7 +1106,7 @@ class Queue:
 
     def recover_gate_lease(self):
         lease = self.data.get("gate_lease")
-        if lease is None:
+        if lease is None or lease.get("cleanup_unconfirmed"):
             return
         child = lease.get("child")
         if process_is_gone(lease.get("owner")) and (child is None or process_is_gone(child)):
@@ -1110,7 +1155,7 @@ class Queue:
         if gate is None:
             return
 
-        if self.data.get("heavy_lock", gate["heavy_lock"]) != gate["heavy_lock"]:
+        if self.data.get("heavy_lock", str(self.directory.resolve() / "heavy.lock")) != gate["heavy_lock"]:
             self.change(task, "blocked", "gate heavy lock differs from the queue's")
             return
 
@@ -1169,6 +1214,10 @@ class Queue:
                 run_dir.mkdir(parents=True)
                 with log.open("xb") as output:
                     task["exit_code"], timed_out = run_gate(gate, output, record_child)
+            except GateCleanupError:
+                lease["cleanup_unconfirmed"] = True
+                self.save()
+                raise
             except KeyboardInterrupt:
                 task["max_attempts"] = task["attempts"]
                 self.finish_attempt(task, "interrupted", duration=time.monotonic() - started,
@@ -1187,7 +1236,8 @@ class Queue:
                                 exit_code=task["exit_code"],
                                 correction_task=task.get("correction_task"))
         finally:
-            self.clear_gate_lease()
+            if not lease.get("cleanup_unconfirmed"):
+                self.clear_gate_lease()
 
     def enqueue_correction(self, task, gate, allowlist):
         remaining = task["max_attempts"] - task["attempts"]
@@ -1215,6 +1265,10 @@ class Queue:
         task["correction_task"] = task_id
 
     def reconcile_gate(self, task):
+        lease = self.data.get("gate_lease") or {}
+        if lease.get("cleanup_unconfirmed") and Path(task["run_dir"]).name == lease["token"]:
+            self.change(task, "running", "gate Job cleanup requires operator review")
+            return
         attempt = task.get("attempt") or {}
         if not process_is_gone(attempt.get("owner")) or (
                 attempt.get("child") is not None and not process_is_gone(attempt["child"])):
@@ -1350,6 +1404,8 @@ class Queue:
             data, lock = load_gate_policy(self.directory, allowlist)
             if "heavy_lock" not in data:
                 return  # an omitted lock is only the default; do not pin it
+            for gate_id in data["gates"]:
+                validate_gate(data, gate_id, lock)
             lock = str(lock)
         except (OSError, ValueError, TypeError, RuntimeError):
             return  # gate dispatch reports an invalid allowlist
@@ -1614,6 +1670,9 @@ def main():
                     raise ValueError("tick requires Windows")
                 if args.gates_only and not args.gate_allowlist:
                     raise ValueError("operator gate allowlist required")
+                if args.gate_allowlist is None and sys.prefix != sys.base_prefix:
+                    raise ValueError("plan tick requires the base Python executable on Windows because "
+                                     "a venv redirector can report a different runner PID")
                 queue.tick(gate_allowlist=args.gate_allowlist,
                            gates_only=args.gates_only or args.gate_allowlist is not None)
             else:

@@ -323,6 +323,51 @@ class QueueTest(unittest.TestCase):
             instance.remember_heavy_lock(str(allowlist))
             self.assertEqual(instance.data["heavy_lock"], str(self.root.resolve() / "shared.lock"))
 
+    def test_gate_cannot_use_external_lock_until_it_is_persisted(self):
+        lock = self.root / "shared.lock"
+        policy = self.gate_policy("unused", lock=lock)
+        self.add_gate(policy)
+        load = queue.load_gate_policy
+
+        def run_with_lock(*args):
+            self.assertTrue(lock.is_file())
+            return 0, False
+
+        with (patch.object(queue, "load_gate_policy", side_effect=[
+                  OSError("policy temporarily unavailable"), load(self.directory, policy),
+                  load(self.directory, policy),
+              ]), patch.object(queue, "gate_revision", return_value=(None, None)),
+              patch.object(queue, "run_gate", side_effect=run_with_lock) as run):
+            self.tick(gate_allowlist=policy)
+            task = self.tasks()["G"]
+            self.assertEqual((task["state"], task["attempts"]), ("blocked", 0))
+            self.assertIn("heavy lock differs", task["reason"])
+            self.assertNotIn("heavy_lock", queue.read_record(self.directory / "queue.json"))
+            run.assert_not_called()
+
+        with (patch.object(queue, "gate_revision", return_value=(None, None)),
+              patch.object(queue, "run_gate", side_effect=run_with_lock)):
+            self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "succeeded")
+        self.assertEqual(queue.read_record(self.directory / "queue.json")["heavy_lock"], str(lock))
+
+    def test_invalid_allowlist_entries_cannot_pin_the_lock(self):
+        lock = self.root / "shared.lock"
+        policy = self.gate_policy("unused", lock=lock)
+        data = queue.read_record(policy)
+        gate = data["gates"]["check"]
+        invalid_entries = [
+            {"bad ID": gate},
+            {"other": {**gate, "argv": ["relative.exe"]}},
+            {"other": {**gate, "correction_gate": "missing"}},
+        ]
+        for index, entries in enumerate(invalid_entries):
+            directory = self.directory / str(index)
+            with self.subTest(case=index), queue.queue_lock(directory):
+                queue.alethe.atomic_write_json(policy, {**data, "gates": {"check": gate, **entries}})
+                queue.Queue(directory).remember_heavy_lock(policy)
+                self.assertNotIn("heavy_lock", queue.Queue(directory).data)
+
     def test_queued_plan_cannot_supply_a_custom_executable(self):
         plan = json.loads(self.plan.read_text(encoding="utf-8"))
         plan["workers"][0].update(provider=" CuStOm ", command=sys.executable, args=["-V"])
@@ -370,6 +415,42 @@ class QueueTest(unittest.TestCase):
         self.assertFalse((self.directory / "heavy.lock").exists())
         self.assertEqual(self.tasks()["A"]["reason"], "dependencies: G")
         self.assertFalse(self.runner.calls)
+
+    @unittest.skipUnless(os.name == "nt", "native Windows Job Object")
+    def test_gate_drains_descendants_before_publishing_result_and_releasing_lock(self):
+        import _winapi
+
+        script = (
+            "import subprocess, sys; "
+            "child = subprocess.Popen([sys.executable, '-B', '-c', "
+            "'from threading import Event; Event().wait()']); "
+            "print(child.pid, flush=True)"
+        )
+        policy = self.gate_policy(script, timeout=5)
+        self.add_gate(policy)
+        lock = self.directory / "heavy.lock"
+        create = queue.create_windows_gate_process
+        finish = queue.Queue.finish_attempt
+        observed = []
+        with ExitStack() as handles:
+            def retain_job(job, *args):
+                current = _winapi.GetCurrentProcess()
+                duplicate = _winapi.DuplicateHandle(current, job.handle, current, 0, False,
+                                                   _winapi.DUPLICATE_SAME_ACCESS)
+                handles.callback(_winapi.CloseHandle, duplicate)
+                return create(job, *args)
+
+            def observe_result(instance, task, state, **kwargs):
+                pid = int(Path(task["log"]).read_text(encoding="utf-8").strip())
+                observed.append((state, lock.is_file(), queue.windows_process_birth(pid)))
+                return finish(instance, task, state, **kwargs)
+
+            with (patch.object(queue, "create_windows_gate_process", side_effect=retain_job),
+                  patch.object(queue.Queue, "finish_attempt", new=observe_result),
+                  patch.object(queue, "gate_revision", return_value=(None, None))):
+                self.tick(gate_allowlist=policy)
+            self.assertEqual(observed, [("succeeded", True, None)])
+            self.assertFalse(lock.exists())
 
     @unittest.skipUnless(os.name == "nt", "native Windows process creation and Job Object")
     def test_windows_gate_child_dies_if_parent_is_killed_on_creation(self):
@@ -841,6 +922,45 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual(len(self.runner.calls), 2)
         self.assertEqual(self.tasks()["A"]["state"], "interrupted")
         self.assertEqual(self.tasks()["B"]["state"], "blocked")
+
+    @unittest.skipUnless(os.name == "nt", "Windows venv redirector")
+    def test_plan_tick_refuses_windows_venv_before_dispatch(self):
+        self.add("A")
+        cli = [str(SCRIPT), "--dir", str(self.directory), "tick"]
+        with (patch.object(sys, "argv", cli), patch.object(sys, "prefix", str(self.root / "venv")),
+              patch.dict(os.environ),
+              patch.object(queue.alethe, "detach_run",
+                           side_effect=lambda plan, run_dir, *_: self.runner.launch(plan, run_dir, None)) as launch,
+              redirect_stderr(StringIO()) as errors):
+            os.environ.pop(queue.alethe.WORKER_ENV_FLAG, None)
+            os.environ.pop(queue.GATE_ALLOWLIST_ENV, None)
+            self.assertEqual(queue.main(), 2)
+        self.assertIn("base Python", errors.getvalue())
+        self.assertEqual(self.tasks()["A"]["attempts"], 0)
+        launch.assert_not_called()
+
+    def test_legacy_launcher_birth_cannot_release_a_live_runner_slot(self):
+        self.add("A", heavy=True)
+        self.tick()
+        _, run_dir, _, launcher_pid = self.runner.calls[0]
+        birth = self.tasks()["A"]["attempt"]["runner_birth"]
+        state = queue.read_record(run_dir / "state.json")
+        runner_pid = launcher_pid + 100
+        runner_birth = birth + 10_000
+        state.update(runnerPid=runner_pid, startedAt=(
+            queue.alethe.timestamp(state["startedAt"]) + dt.timedelta(milliseconds=10)).isoformat())
+        queue.alethe.atomic_write_json(run_dir / "state.json", state)
+        self.runner.births[runner_pid] = runner_birth
+
+        self.tick()
+        task = self.tasks()["A"]
+        self.assertEqual((task["state"], task["attempts"], len(self.runner.calls)), ("running", 1, 1))
+        self.assertEqual(task["attempt"]["runner_birth"], birth)
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+
+        self.runner.births[runner_pid] = runner_birth + 10_000_000
+        self.tick()
+        self.assertEqual((self.tasks()["A"]["attempts"], len(self.runner.calls)), (2, 2))
 
     def test_recovers_reservation_when_tick_dies_before_recording_birth(self):
         self.add("A")
@@ -1351,6 +1471,7 @@ with (cwd / "child.log").open("wb") as output:
         with (patch.object(sys, "argv", cli),
               patch.dict(os.environ, {queue.GATE_ALLOWLIST_ENV: str(self.root / "later.json"),
                                       queue.alethe.WORKER_ENV_FLAG: ""}),
+              patch.object(sys, "prefix", sys.base_prefix),
               patch.object(queue.Queue, "tick") as tick, redirect_stderr(StringIO())):
             self.assertEqual(queue.main(), 0)
             tick.assert_called_once_with(gate_allowlist=None, gates_only=False)
