@@ -937,6 +937,94 @@ with (cwd / "child.log").open("wb") as output:
     def receipts(self, task_id):
         return [event for event in self.events() if event["id"] == task_id and "result" in event]
 
+    def accounts(self, **labels):
+        queue.alethe.atomic_write_json(self.directory / "accounts.json",
+                                       {label: str(self.root / name) for label, name in labels.items()})
+
+    def finish_worker(self, **fields):
+        self.runner.finish(0, "succeeded")
+        run = self.runner.calls[0][1]
+        path = run / "workers/worker/outcome.json"
+        queue.alethe.atomic_write_json(path, {**queue.read_record(path), **fields})
+        return run
+
+    def test_worker_receipt_uses_session_and_pins_account_and_checkout(self):
+        self.quota_sample("profile-b", short=(20, 120))
+        self.add("A", ["profile-a", "profile-b"])
+        self.accounts(P3="profile-b")
+        with patch.object(queue, "gate_revision", return_value=("a" * 40, False)) as git:
+            self.tick()
+            git.assert_called_once_with(str(self.root))
+        self.assertEqual(self.runner.calls[0][2], self.root / "profile-b")
+        self.accounts(P1="profile-b")
+        self.quota_sample("profile-b", short=(23, 120))
+        sessions = self.root / "profile-b/sessions/nested"
+        sessions.mkdir()
+        events = [{"type": "session_meta", "payload": {"id": "synthetic", "private": "private-data"}},
+                  {"type": "turn_context", "payload": {"model": "first", "effort": "low"}},
+                  {"type": "turn_context", "payload": {"model": "effective", "effort": "high"}}]
+        (sessions / "rollout-example-synthetic.jsonl").write_text(
+            "\n".join(map(json.dumps, events)), encoding="utf-8")
+        (sessions / "rollout-example-other.jsonl").write_text(json.dumps(events[1]), encoding="utf-8")
+        run = self.finish_worker(sessionId="synthetic", durationSeconds=1.25, cwd=str(self.root / "isolated"),
+                                 metrics={"usage": {"inputTokens": 7, "cacheReadTokens": 5, "outputTokens": 4}})
+        queue.alethe.atomic_write_json(run / "plan.json", {"workers": [
+            {"id": "worker", "provider": "codex", "model": "requested", "effort": "low"}]})
+        state = queue.read_record(run / "state.json")
+        state["runId"] = "run-test"
+        queue.alethe.atomic_write_json(run / "state.json", state)
+        with patch.object(queue, "gate_revision", return_value=("b" * 40, True)) as git:
+            self.tick()
+            git.assert_called_once_with(str(self.root / "isolated"))
+        receipt, = self.receipts("A")[0]["worker_receipts"]
+        self.assertEqual(receipt["attempt_id"], self.dispatches()[0]["attempt_id"])
+        self.assertEqual(receipt["run_id"], "run-test")
+        self.assertEqual(receipt["profile"], "P3")
+        self.assertEqual((receipt["model"], receipt["effort"]), ("effective", "high"))
+        self.assertEqual((receipt["duration_seconds"], receipt["tokens"]), (1.25, 11))
+        self.assertEqual(receipt["result"], "succeeded")
+        self.assertEqual(receipt["quota_before"]["5h"]["remaining_percent"], 80)
+        self.assertEqual(receipt["quota_after"]["5h"]["remaining_percent"], 77)
+        self.assertEqual(receipt["quota_after"]["week"], "not_reported")
+        self.assertEqual(receipt["git_before"], {"head": "a" * 40, "dirty": False})
+        self.assertEqual(receipt["git_after"], {"head": "b" * 40, "dirty": True})
+        for private in ("private-data", "profile-b", "isolated", "synthetic", "requested"):
+            self.assertNotIn(private, json.dumps(receipt))
+
+    def test_accounts_block_before_sampling_and_recheck_after_correction(self):
+        self.add("A")
+        self.accounts(P2="other")
+        with patch.object(queue, "latest_windows") as sample:
+            self.tick()
+            task = self.tasks()["A"]
+            self.assertEqual((task["state"], task["attempts"]), ("blocked", 0))
+            self.assertIn("accounts.json", task["reason"])
+            for invalid in ("{", "null", '{"P5":"x"}', '{"P1":"x","P2":"x"}', '{"P1":"x","P1":"y"}'):
+                (self.directory / "accounts.json").write_text(invalid, encoding="utf-8")
+                self.tick()
+                self.assertEqual(self.tasks()["A"]["state"], "blocked")
+            self.accounts(P1=".codex")
+            with patch.object(queue.Path, "home", return_value=self.root):
+                self.tick()
+            self.assertFalse(self.runner.calls)
+            sample.assert_not_called()
+        self.accounts(P4="profile-a")
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_receipt_missing_sources_do_not_invent_metrics(self):
+        self.add("A")
+        self.tick()
+        self.finish_worker(metrics={"usage": {"inputTokens": 8}})
+        self.tick()
+        receipt, = self.receipts("A")[0]["worker_receipts"]
+        self.assertEqual(receipt["profile"]["status"], "collection_failed")
+        self.assertIn("accounts.json", receipt["profile"]["reason"])
+        for field in ("model", "effort", "tokens", "duration_seconds", "run_id"):
+            self.assertEqual(receipt[field], "not_reported")
+        self.assertEqual(receipt["git_after"]["head"], subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip())
+
     def test_receipt_records_selected_profile_quota_and_resolved_workers(self):
         self.quota_sample("profile-a", short=(85, 150), weekly=(20, 240))
         self.quota_sample("profile-b", short=(35, 75), weekly=(40, 240))
@@ -977,6 +1065,90 @@ with (cwd / "child.log").open("wb") as output:
         for private in ("profile-b", "private-model", "private-prompt", "fake-secret", "Tokens", "run_dir"):
             self.assertNotIn(private, log)
 
+    def test_collection_failures_preserve_success_and_never_redispatch(self):
+        self.add("A")
+        with patch.object(queue, "gate_revision", side_effect=PermissionError("private-data")):
+            self.tick()
+        run = self.finish_worker(sessionId="invalid", metrics={"usage": {"total_tokens": 0}})
+        sessions = self.root / "profile-a/sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "rollout-invalid.jsonl").write_text('{"private-data":', encoding="utf-8")
+        (sessions / "rollout-unreadable.jsonl").mkdir()
+        state = queue.read_record(run / "state.json")
+        for key in ("absent", "unreadable", "broken"):
+            state["workers"][key] = {"status": "succeeded", "sessionId": key}
+        del state["workers"]["broken"]["sessionId"]
+        state["workers"]["broken"]["status"] = "running"
+        bad = run / "workers/broken/outcome.json"
+        bad.parent.mkdir()
+        bad.write_text("{", encoding="utf-8")
+        queue.alethe.atomic_write_json(run / "state.json", state)
+        with (patch.object(queue, "gate_revision", side_effect=subprocess.TimeoutExpired("private-data", 1)),
+              patch.object(queue, "latest_windows", side_effect=OSError("private-data"))):
+            self.tick()
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+        self.assertEqual(len(self.runner.calls), 1)
+        event, = self.receipts("A")
+        rows = {row["worker_id"]: row for row in event["worker_receipts"]}
+        self.assertEqual(len(rows), 4)
+        for row in rows.values():
+            for metric in ("model", "effort", "git_before", "git_after"):
+                self.assertEqual(row[metric]["status"], "collection_failed")
+                self.assertTrue(row[metric]["reason"])
+            self.assertEqual(row["quota_after"]["5h"]["status"], "collection_failed")
+        self.assertEqual(rows["worker"]["tokens"], 0)
+        self.assertIn("JSON", rows["worker"]["model"]["reason"])
+        self.assertIn("not found", rows["absent"]["model"]["reason"])
+        self.assertIn("unreadable", rows["unreadable"]["model"]["reason"])
+        self.assertEqual(rows["broken"]["tokens"]["status"], "collection_failed")
+        self.assertNotIn("private-data", json.dumps(event))
+
+    def test_report_only_uses_durable_receipts_with_partial_totals_and_legacy_attempt(self):
+        self.add("A")
+        self.tick()
+        run = self.finish_worker(sessionId="one", durationSeconds=1, metrics={"usage": {"total_tokens": 5}})
+        state = queue.read_record(run / "state.json")
+        state["workers"].update({
+            "second": {"status": "succeeded", "sessionId": "two", "durationSeconds": 2,
+                       "metrics": {"usage": {"totalTokens": 7}}},
+            "third": {"status": "failed", "sessionId": "three"},
+        })
+        queue.alethe.atomic_write_json(run / "state.json", state)
+        sessions = self.root / "profile-a/sessions"
+        sessions.mkdir(parents=True)
+        for key, effort in [("one", "high"), ("two", "high"), ("three", "low")]:
+            event = {"type": "turn_context", "payload": {"model": "actual", "effort": effort}}
+            (sessions / f"rollout-{key}.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "failed")
+        self.assertEqual(self.receipts("A")[0]["worker_receipts"][2]["result"], "failed")
+        saved = queue.read_record(self.directory / "queue.json")
+        saved["tasks"]["A"]["history"].append({
+            "id": "A", "event": "succeeded", "attempt_id": "old", "result": "succeeded",
+            "duration_seconds": 888, "workers": [{"model": "private-legacy"}],
+        })
+        queue.alethe.atomic_write_json(self.directory / "queue.json", saved)
+        (self.directory / "events.jsonl").unlink()
+        shutil.rmtree(run)
+        shutil.rmtree(sessions)
+        with (patch.object(sys, "argv", [str(SCRIPT), "--dir", str(self.directory), "report"]),
+              patch.object(queue, "session_context", side_effect=AssertionError),
+              patch.object(queue, "gate_revision", side_effect=AssertionError),
+              patch.object(queue, "account_labels", side_effect=AssertionError),
+              redirect_stdout(StringIO()) as output):
+            self.assertEqual(queue.main(), 0)
+        markdown = output.getvalue()
+        self.assertIn("| actual / high | 2 | 12 (2/2) | 3 (2/2) |", markdown)
+        self.assertIn("| actual / low | 1 | — (0/1) | — (0/1) |", markdown)
+        self.assertIn("| A | 3 | 12 (2/3) | 3 (2/3) |", markdown)
+        self.assertIn("A / old — sem recibo", markdown)
+        self.assertIn("collection_failed", markdown)
+        self.assertIn("not_reported", markdown)
+        self.assertNotIn("private-legacy", markdown)
+        self.assertFalse((self.directory / "events.jsonl").exists())
+        self.assertEqual(queue.read_record(self.directory / "queue.json"), saved)
+
     def test_receipt_does_not_reuse_old_quota_or_guess_interrupted_duration(self):
         self.quota_sample("profile-a", short=(10, 150), weekly=(20, 240))
         self.add("A", max_attempts=1)
@@ -996,6 +1168,8 @@ with (cwd / "child.log").open("wb") as output:
         self.assertIsNone(receipt["duration_seconds"])
         self.assertIsNone(receipt["workers"])
         self.assertEqual(receipt["result"], "interrupted")
+        self.assertEqual(receipt["worker_receipts"][0]["result"], "interrupted")
+        self.assertEqual(receipt["worker_receipts"][0]["duration_seconds"], "not_reported")
 
     def test_unreadable_quota_does_not_prevent_completion(self):
         self.add("A")
@@ -1006,6 +1180,7 @@ with (cwd / "child.log").open("wb") as output:
         receipt, = self.receipts("A")
         self.assertEqual(receipt["quota_after"], {"5h": None, "week": None})
         self.assertEqual(receipt["result"], "timeout")
+        self.assertEqual(receipt["worker_receipts"][0]["result"], "timed_out")
         self.assertEqual(self.tasks()["A"]["state"], "timeout")
         self.assertNotIn("private path", json.dumps(receipt))
 
@@ -1679,6 +1854,7 @@ with (cwd / "child.log").open("wb") as output:
 
     def test_detach_quota_refusal_tries_next_candidate_in_same_tick(self):
         self.add("A", ["profile-a", "profile-b"])
+        self.accounts(P1="profile-a", P2="profile-b")
 
         def launch(plan, run_dir, profile):
             if profile.name == "profile-a":
@@ -1693,9 +1869,15 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual([event["selection"]["candidate"] for event in [first, second]], [1, 2])
         receipt, = self.receipts("A")
         self.assertEqual(receipt["result"], "quota")
+        self.assertEqual(receipt["worker_receipts"][0]["result"], "quota")
         self.assertEqual(receipt["attempt_id"], first["attempt_id"])
         self.assertNotEqual(receipt["attempt_id"], second["attempt_id"])
         self.assertNotEqual(receipt["profile"], second["profile"])
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        workers = [event["worker_receipts"][0] for event in self.receipts("A")]
+        self.assertEqual([item["profile"] for item in workers], ["P1", "P2"])
+        self.assertEqual([item["attempt_id"] for item in workers], [first["attempt_id"], second["attempt_id"]])
 
     def test_dispatch_environment_removes_key_and_preserves_worker_guard(self):
         profile = self.root / "profile-a"
@@ -1734,8 +1916,10 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
         popen = subprocess.Popen
 
         def capture(*args, **kwargs):
-            launched.append(popen(*args, **kwargs))
-            return launched[-1]
+            process = popen(*args, **kwargs)
+            if "_supervise" in args[0]:
+                launched.append(process)
+            return process
 
         with (patch.object(queue, "SCRIPT", script), patch.object(sys, "executable", sys._base_executable),
               patch.object(subprocess, "Popen", side_effect=capture),
@@ -1754,9 +1938,13 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
         self.assertEqual(identity["pid"], queue.read_record(run_dir / "state.json")["runnerPid"])
         self.assertGreater(identity["birth"], 0)
         self.assertIs(identity["job_empty"], True)
+        final = identity["git_after"]["worker"]
+        self.assertEqual(final["head"], subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip())
         self.assertIsNone(queue.windows_process_birth(int((run_dir / "child").read_text())))
-        with queue.queue_lock(self.directory):
+        with queue.queue_lock(self.directory), patch.object(queue, "gate_revision", side_effect=AssertionError):
             queue.Queue(self.directory).tick(gates_only=True)
+        self.assertEqual(self.receipts("A")[0]["worker_receipts"][0]["git_after"], final)
         self.assertEqual(self.tasks()["A"]["state"], "succeeded")
         self.assertFalse((self.directory / "heavy.lock").exists())
         with (patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),

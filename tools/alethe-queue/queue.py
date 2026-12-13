@@ -8,6 +8,7 @@ import errno
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -55,6 +56,9 @@ COSTS = {
 }
 QUOTA_RESERVE = 5
 MEMORY_RESERVE_MIB = 512
+NOT_REPORTED = "not_reported"
+UNMAPPED = "CODEX_HOME not mapped in accounts.json"
+TERMINAL_WORKER = ("succeeded", "failed", "timed_out", "timeout", "skipped", "stopped")
 
 
 def load_alethe():
@@ -416,6 +420,32 @@ def profile_path(value):
     return profile
 
 
+def account_labels(directory):
+    path = directory / "accounts.json"
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate label")
+        return dict(pairs)
+
+    accounts = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    if not isinstance(accounts, dict):
+        raise ValueError("invalid accounts")
+    labels = {}
+    for label, home in accounts.items():
+        if not re.fullmatch(r"P[1-4]", label):
+            raise ValueError("invalid label")
+        profile = profile_path(home)
+        if profile in labels:
+            raise ValueError("ambiguous profile")
+        labels[profile] = label
+    return labels
+
+
 def available_memory_mib():
     if os.name != "nt":
         return None
@@ -750,7 +780,7 @@ def quota_windows(limits):
             yield WINDOWS[minutes], used, reset
 
 
-def latest_windows(profile, *, after=None):
+def latest_windows(profile, *, after=None, errors=None):
     latest = None
     now = dt.datetime.now(dt.timezone.utc) if after is not None else None
     for path in (profile / "sessions").rglob("rollout*.jsonl"):
@@ -762,7 +792,9 @@ def latest_windows(profile, *, after=None):
                         continue
                     try:
                         event = json.loads(line)
-                    except (ValueError, UnicodeError):
+                    except (ValueError, RecursionError):
+                        if errors is not None and not errors:
+                            errors.append("invalid quota JSON")
                         continue  # a rollout can end in a partially written line
                     if not isinstance(event, dict):
                         continue
@@ -789,13 +821,14 @@ def quota_snapshot(windows):
     return {name: windows.get(name) for name in WINDOWS.values()}
 
 
-def quota_after(profile, reserved_at):
+def quota_after(profile, reserved_at, errors):
     reserved = alethe.timestamp(reserved_at)
     if reserved is None:
         return quota_snapshot({})
     try:
-        sample = latest_windows(profile, after=reserved)
-    except OSError:
+        sample = latest_windows(profile_path(profile), after=reserved, errors=errors)
+    except (OSError, ValueError, RuntimeError):
+        errors.append("quota unavailable")
         return quota_snapshot({})
     now = dt.datetime.now(dt.timezone.utc)
     return quota_snapshot({
@@ -832,14 +865,17 @@ def assess_quota(sample, now, cost):
     return (rank, windows), None
 
 
-def select_profile(task, cost, now, busy, quota_blocked, samples, backoff):
+def select_profile(task, cost, now, busy, quota_blocked, samples, backoff, labels=None):
     homes = task.get("codex_homes", [task["env"].get("CODEX_HOME")])
     eligible = []
     reasons = []
     for index, home in enumerate(homes, start=1):
         try:
             profile = profile_path(home)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if labels is not None and profile not in labels:
+            reasons.append(UNMAPPED)
             continue
         if profile in busy:
             reasons.append("account busy")
@@ -852,20 +888,24 @@ def select_profile(task, cost, now, busy, quota_blocked, samples, backoff):
             reasons.append("runner quota until " + retry["until"])
             continue
         if profile not in samples:
+            errors = []
             try:
-                samples[profile] = latest_windows(profile)
+                samples[profile] = latest_windows(profile, errors=errors), errors
             except OSError:
                 samples[profile] = None
         if samples[profile] is None:
             reasons.append("quota sample unavailable")
             continue
-        assessment, reason = assess_quota(samples[profile], now, cost)
+        sample, _ = samples[profile]
+        assessment, reason = assess_quota(sample, now, cost)
         if reason:
             reasons.append(reason)
             continue
         rank, windows = assessment
         eligible.append((rank, index, profile, windows))
     if not eligible:
+        if reasons and all(reason == UNMAPPED for reason in reasons):
+            return None, UNMAPPED
         return None, "; ".join(dict.fromkeys(reasons)) if reasons else "invalid CODEX_HOME"
 
     eligible.sort(key=lambda candidate: candidate[:2])
@@ -878,8 +918,11 @@ def select_profile(task, cost, now, busy, quota_blocked, samples, backoff):
             rank, runner_up, ("more verified windows", "earlier renewal with time to finish",
                               "more quota headroom"),
         ) if value != other), "candidate order")
-    return (profile, {"candidate": index, "reason": reason, "windows": windows,
-                      "other_rejections": list(dict.fromkeys(reasons))}), None
+    selection = {"candidate": index, "reason": reason, "windows": windows,
+                 "other_rejections": list(dict.fromkeys(reasons))}
+    if samples[profile][1]:
+        selection["quota_error"] = samples[profile][1][0]
+    return (profile, selection), None
 
 
 def prepare_plan(task, target, running=()):
@@ -918,7 +961,7 @@ def prepare_plan(task, target, running=()):
         if worktrees and (occupied is None or worktrees.intersection(occupied)):
             return None
     alethe.atomic_write_json(target, plan)
-    return sorted(worktrees)
+    return sorted(worktrees), plan["workers"]
 
 
 @contextmanager
@@ -999,7 +1042,8 @@ def run_plan_process(mode, plan, policy):
     # run_gate returned only after terminating descendants and observing zero active processes.
     identity = read_record(handshake)
     if identity and identity.get("attempt_id") == plan.parent.name:
-        write_queue_state(handshake, {**identity, "job_empty": True})
+        # A later tick may see unrelated changes in the checkout.
+        write_queue_state(handshake, {**identity, "job_empty": True, "git_after": final_checkouts(run_dir)})
     return code
 
 
@@ -1016,10 +1060,15 @@ def finished_state(outcomes):
     return "failed"
 
 
+def safe_model(model):
+    return (isinstance(model, str) and MODEL_LABEL.fullmatch(model)
+            and not model.lower().startswith(("sk-", "sk_", "ghp_", "github_pat_", "akia", "aiza")))
+
+
 def resolved_workers(run_dir):
     try:
         plan = read_record(run_dir / "plan.json")
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list):
         return None
@@ -1040,23 +1089,236 @@ def resolved_workers(run_dir):
                     model = value if isinstance(value, str) and CODEX_MODEL_ARG.fullmatch(value) else None
                 elif flag == "-c" and isinstance(value, str) and value.startswith("model_reasoning_effort="):
                     effort = value.split("=", 1)[1].strip('"')
-        if (not isinstance(model, str) or not MODEL_LABEL.fullmatch(model)
-                or model.lower().startswith(("sk-", "sk_", "ghp_", "github_pat_", "akia", "aiza"))):
+        if not safe_model(model):
             model = None
         worker_id = entry.get("id")
         workers.append({
             "id": worker_id if isinstance(worker_id, str) and alethe.ID_PATTERN.fullmatch(worker_id) else None,
-            "provider": provider if provider in alethe.BUILTIN_PROVIDERS else None,
+            "provider": provider if isinstance(provider, str) and provider in alethe.BUILTIN_PROVIDERS else None,
             "model": model,
             "effort": effort if provider in ("codex", "claude", "agy") and effort in EFFORT_LABELS else None,
         })
     return workers or None
 
 
+def collection_failed(reason):
+    return {"status": "collection_failed", "reason": reason}
+
+
+def checkout_snapshot(cwd, cache):
+    if not isinstance(cwd, str) or not cwd or not Path(cwd).is_absolute():
+        return collection_failed("cwd unavailable")
+    if cwd not in cache:
+        try:
+            head, dirty = gate_revision(cwd)
+            cache[cwd] = {"head": head, "dirty": dirty}
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            cache[cwd] = collection_failed("git unavailable")
+    return cache[cwd]
+
+
+def dispatch_workers(workers):
+    cache = {}
+    snapshots = {}
+    for worker in workers:
+        key = worker.get("id")
+        if isinstance(key, str) and alethe.ID_PATTERN.fullmatch(key):
+            cwd = worker.get("cwd")
+            snapshots[key] = {"cwd": cwd, "before": checkout_snapshot(cwd, cache)}
+    return snapshots
+
+
+def final_checkouts(run_dir):
+    cache = {}
+    try:
+        workers = read_record(run_dir / "state.json")["workers"]
+        return {key: checkout_snapshot(worker.get("cwd"), cache) for key, worker in workers.items()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        # Optional telemetry must never prevent the supervisor from publishing job_empty.
+        return {}
+
+
+def end_checkout(attempt, key, cwd, cache):
+    if "git_after" not in attempt:
+        # Pre-upgrade supervisors and synchronous preflight failures have no final snapshot.
+        if attempt.get("cleanup") == "reboot":
+            return collection_failed("final checkout unavailable")
+        return checkout_snapshot(cwd, cache)
+    entry = attempt["git_after"].get(key)
+    if (isinstance(entry, dict) and type(entry.get("dirty")) is bool
+            and isinstance(entry.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", entry["head"])):
+        return {"head": entry["head"], "dirty": entry["dirty"]}
+    return collection_failed("final checkout unavailable")
+
+
+def session_context(home, session_id):
+    """Read only the named rollout. Never infer a session from recency or cwd."""
+    if session_id is None:
+        return NOT_REPORTED, NOT_REPORTED
+    if not isinstance(session_id, str) or not MODEL_LABEL.fullmatch(session_id):
+        raise ValueError("invalid session ID")
+    sessions = profile_path(home) / "sessions"
+    matches = list(sessions.rglob(f"rollout*-{session_id}.jsonl"))
+    if len(matches) != 1:
+        failure = collection_failed("session not found" if not matches else "ambiguous session")
+        return failure, failure
+    context = {}
+    with matches[0].open("rb") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                raise ValueError("invalid session event")
+            payload = event.get("payload")
+            if event.get("type") == "session_meta":
+                if not isinstance(payload, dict) or payload.get("id") != session_id:
+                    raise ValueError("session mismatch")
+            if event.get("type") == "turn_context":
+                if not isinstance(payload, dict):
+                    raise ValueError("invalid turn context")
+                context = payload
+    model = context.get("model")
+    effort = context.get("effort", context.get("reasoning_effort"))
+    mode = context.get("collaboration_mode")
+    if effort is None and isinstance(mode, dict) and isinstance(mode.get("settings"), dict):
+        effort = mode["settings"].get("reasoning_effort")
+    if model is not None and not safe_model(model):
+        model = collection_failed("invalid model")
+    if effort is not None and effort not in EFFORT_LABELS:
+        effort = collection_failed("invalid effort")
+    return model or NOT_REPORTED, effort or NOT_REPORTED
+
+
+def worker_tokens(outcome):
+    metrics = outcome.get("metrics", {})
+    if not isinstance(metrics, dict):
+        return collection_failed("invalid metrics")
+    usage = metrics.get("usage")
+    if usage is None:
+        return NOT_REPORTED
+    if not isinstance(usage, dict):
+        return collection_failed("invalid usage")
+    # Keep the runner's accounting convention. Never fill an absent input or output with zero.
+    for key in ("total_tokens", "totalTokens"):
+        if key in usage:
+            value = usage[key]
+            return value if type(value) is int and value >= 0 else collection_failed("invalid tokens")
+    if not ({"inputTokens", "outputTokens"} <= usage.keys()
+            or {"input_tokens", "output_tokens"} <= usage.keys()):
+        return NOT_REPORTED
+    try:
+        return alethe.reported_total_tokens(usage)
+    except (ValueError, TypeError, OverflowError):
+        return collection_failed("invalid tokens")
+
+
+def receipt_quota(windows, error):
+    missing = collection_failed(error) if error else NOT_REPORTED
+    return {name: windows.get(name) or missing for name in WINDOWS.values()}
+
+
+def worker_receipts(task, state, result, after, quota_errors):
+    attempt = task.get("attempt") or {}
+    snapshots = attempt.get("worker_snapshots", {})
+    outcomes = (state or {}).get("workers", {})
+    run_id = (state or {}).get("runId")
+    cache = {}
+    receipts = []
+    for key in dict.fromkeys([*snapshots, *outcomes]):
+        if not alethe.ID_PATTERN.fullmatch(key):
+            continue
+        snapshot = snapshots.get(key, {})
+        outcome = outcomes.get(key, {})
+        try:
+            model, effort = session_context(task["env"]["CODEX_HOME"], outcome.get("sessionId"))
+        except OSError:
+            model = effort = collection_failed("session unreadable")
+        except (ValueError, RuntimeError):
+            model = effort = collection_failed("invalid session JSON or metadata")
+        duration = outcome.get("durationSeconds")
+        if duration is None:
+            duration = alethe.seconds_between(outcome.get("startedAt"), outcome.get("finishedAt"))
+        if duration is None:
+            duration = NOT_REPORTED
+        elif (type(duration) not in (int, float) or duration < 0
+              or isinstance(duration, float) and not math.isfinite(duration)):
+            duration = collection_failed("invalid duration")
+        status = outcome.get("status")
+        tokens = worker_tokens(outcome)
+        if outcome.get("_outcome_error"):
+            missing = collection_failed("outcome unavailable")
+            if outcome.get("sessionId") is None:
+                model = effort = missing
+            if tokens == NOT_REPORTED:
+                tokens = missing
+            if duration == NOT_REPORTED:
+                duration = missing
+        receipts.append({
+            "task_id": task["id"], "worker_id": key, "attempt_id": Queue.attempt_token(task),
+            "run_id": run_id if isinstance(run_id, str) and alethe.ID_PATTERN.fullmatch(run_id) else NOT_REPORTED,
+            "profile": attempt.get("account", collection_failed("accounts.json missing")),
+            "model": model, "effort": effort, "duration_seconds": duration,
+            "tokens": tokens, "result": status if status in TERMINAL_WORKER else result,
+            "quota_before": receipt_quota(attempt.get("quota_before", {}), attempt.get("quota_error")),
+            "quota_after": receipt_quota(after, quota_errors[0] if quota_errors else None),
+            "git_before": snapshot.get("before", collection_failed("dispatch snapshot unavailable")),
+            "git_after": end_checkout(attempt, key, outcome.get("cwd") or snapshot.get("cwd"), cache),
+        })
+    return receipts
+
+
+def metric_text(value):
+    if isinstance(value, dict):
+        return f"collection_failed ({value['reason']})"
+    return str(value)
+
+
+def report(tasks):
+    """Aggregate only persisted worker receipts, never revisit a run or a session."""
+    rows, legacy = [], []
+    for task in tasks.values():
+        if task.get("kind") == "gate":
+            continue
+        for event in task["history"]:
+            if "result" not in event:
+                continue
+            if event.get("worker_receipts"):
+                rows.extend(event["worker_receipts"])
+            else:
+                legacy.append(f"- {task['id']} / {event.get('attempt_id', NOT_REPORTED)} — sem recibo")
+
+    lines = ["# Balanço da fila", "", "Totais medidos com cobertura (valores informados/recibos)."]
+    for title, fields in (("Modelo e esforço", ("model", "effort")), ("Tarefa", ("task_id",))):
+        groups = {}
+        for row in rows:
+            key = tuple(metric_text(row[field]) for field in fields)
+            groups.setdefault(key, []).append(row)
+        lines.extend(["", f"## {title}", "", "| Grupo | Recibos | Tokens | Segundos |",
+                      "| --- | ---: | ---: | ---: |"])
+        for key, group in sorted(groups.items()):
+            cells = [" / ".join(key), str(len(group))]
+            for field in ("tokens", "duration_seconds"):
+                values = [row[field] for row in group if type(row[field]) in (int, float)]
+                total = str(round(sum(values), 3)) if values else "—"
+                cells.append(f"{total} ({len(values)}/{len(group)})")
+            lines.append("| " + " | ".join(cells) + " |")
+    lines.extend(["", "## Tentativas", "",
+                  "| Tarefa | Tentativa | Execução | Worker | Perfil | Modelo | Esforço | Resultado | Tokens | Segundos |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: |"])
+    for row in rows:
+        fields = ("task_id", "attempt_id", "run_id", "worker_id", "profile", "model", "effort",
+                  "result", "tokens", "duration_seconds")
+        lines.append("| " + " | ".join(metric_text(row[field]) for field in fields) + " |")
+    if legacy:
+        lines.extend(["", "## Tentativas sem recibo", "", *legacy])
+    return "\n".join(lines)
+
+
 class Queue:
     """Access under queue_lock for the entire read, update and dispatch."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, read_only=False):
         self.directory = directory
         self.path = directory / "queue.json"
         try:
@@ -1068,6 +1330,8 @@ class Queue:
             raise ValueError("invalid queue format or version")
         self.tasks = self.data["tasks"]
         self.event_sequence = self.data.get("event_sequence", 0)
+        if read_only:
+            return
         migrated = False
         for task in self.tasks.values():
             if task.get("kind") != "gate":
@@ -1130,8 +1394,11 @@ class Queue:
         after = quota_snapshot({})
         if run_state is not None:
             duration = alethe.seconds_between(run_state.get("startedAt"), run_state.get("finishedAt"))
-        if profile is not None:
-            after = quota_after(Path(task["env"]["CODEX_HOME"]), attempt.get("reserved_at"))
+        if not gate:
+            quota_errors = []
+            if profile is not None:
+                after = quota_after(task["env"]["CODEX_HOME"], attempt.get("reserved_at"), quota_errors)
+            details["worker_receipts"] = worker_receipts(task, run_state, result, after, quota_errors)
         state = result
         backoff = self.data.get("quota_backoff", {})
         if result == "quota":
@@ -1478,6 +1745,8 @@ class Queue:
         if "runner_pid" not in attempt or "runner_birth" not in attempt:
             attempt.update(runner_pid=pid, runner_birth=birth)
             self.save()
+        if record.get("job_empty") is True and isinstance(record.get("git_after"), dict):
+            attempt["git_after"] = record["git_after"]
         return record
 
     def reconcile(self, task, probe):
@@ -1521,32 +1790,45 @@ class Queue:
         else:
             run_dir = Path(task["run_dir"])
             status = state["status"]
-            outcomes = [read_record(run_dir / "workers" / worker_id / "outcome.json") or worker
-                        for worker_id, worker in state["workers"].items()]
+            # Reuse the exact outcomes that determined the result for the receipts.
+            for worker_id, worker in state["workers"].items():
+                if not alethe.ID_PATTERN.fullmatch(worker_id):
+                    raise ValueError("invalid worker ID")
+                try:
+                    outcome = read_record(run_dir / "workers" / worker_id / "outcome.json")
+                    if outcome is not None and not isinstance(outcome, dict):
+                        raise ValueError("invalid worker outcome")
+                except (OSError, ValueError, RecursionError):
+                    if worker.get("status") not in TERMINAL_WORKER and status == "running":
+                        # Without an authoritative result, keep the reservation rather than retry.
+                        raise ValueError("worker result unavailable")
+                    outcome = {"_outcome_error": True}
+                if outcome:
+                    state["workers"][worker_id] = {**worker, **outcome}
+            outcomes = list(state["workers"].values())
             if status == "interrupted":
                 result = "interrupted"
             elif status == "stopped":
                 result = "skipped"
-            elif outcomes and all(item.get("status") in
-                                  ("succeeded", "failed", "timed_out", "timeout", "skipped", "stopped")
-                                  for item in outcomes):
+            elif outcomes and all(item.get("status") in TERMINAL_WORKER for item in outcomes):
                 result = finished_state(outcomes)
             else:
                 result = {"done": "succeeded", "partial": "failed", "failed": "failed",
                           "running": "interrupted"}[status]
         return result
 
-    def dispatch(self, task, profile, selection, launch):
+    def dispatch(self, task, profile, selection, launch, account):
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
         run_dir = attempt_dir / "run"
         plan = attempt_dir / "plan.json"
         try:
             running = (other for other in self.tasks.values() if other["state"] == "running"
                        and other.get("kind") != "gate")
-            worktrees = prepare_plan(task, plan, running)
-            if worktrees is None:
+            prepared = prepare_plan(task, plan, running)
+            if prepared is None:
                 self.change(task, task["state"], "worktree already reserved by another writer")
                 return
+            worktrees, workers = prepared
         except (OSError, ValueError, TypeError, alethe.PlanError):
             self.change(task, "failed", "invalid or unreadable plan")
             return
@@ -1572,8 +1854,11 @@ class Queue:
             for name, window in selection["windows"].items() if window["state"] == "active"
         })
         label = "codex-" + profile_key(profile)[:16]
+        snapshots = dispatch_workers(workers)
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
                     attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before,
+                             "account": account, "worker_snapshots": snapshots,
+                             "quota_error": selection.get("quota_error"),
                              **restart_baseline(), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)
         self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
@@ -1680,14 +1965,21 @@ class Queue:
             if memory_mib is not None and memory_mib < cost.memory_mib + MEMORY_RESERVE_MIB:
                 self.change(task, pending, "local memory headroom")
                 continue
+            try:
+                labels = account_labels(self.directory)
+            except (OSError, ValueError, RuntimeError):
+                self.change(task, "blocked", "accounts.json invalid or unreadable")
+                continue
             while True:
                 choice, reason = select_profile(task, cost, now, busy, quota_blocked, samples,
-                                                self.data.get("quota_backoff", {}))
+                                                self.data.get("quota_backoff", {}), labels)
                 if choice is None:
-                    self.change(task, "failed" if reason == "invalid CODEX_HOME" else pending, reason)
+                    state = {UNMAPPED: "blocked", "invalid CODEX_HOME": "failed"}.get(reason, pending)
+                    self.change(task, state, reason)
                     break
                 profile, selection = choice
-                self.dispatch(task, profile, selection, launch)
+                account = labels[profile] if labels is not None else collection_failed("accounts.json missing")
+                self.dispatch(task, profile, selection, launch, account)
                 self.recover_plan_lease()
                 if task["state"] == "running":
                     busy.add(profile)
@@ -1862,6 +2154,7 @@ def main():
     recover.add_argument("--attempt", required=True)
     commands.add_parser("tick").add_argument("--gates-only", action="store_true")
     commands.add_parser("status").add_argument("--schedule", action="store_true")
+    commands.add_parser("report")
     commands.add_parser("install-schedule").add_argument("--apply", action="store_true")
     commands.add_parser("remove-schedule")
     args = parser.parse_args()
@@ -1879,7 +2172,7 @@ def main():
                 print(schedule(directory, args.command, getattr(args, "apply", False),
                                gate_allowlist=args.gate_allowlist))
                 return 0
-            queue = Queue(directory)
+            queue = Queue(directory, read_only=args.command == "report")
             if args.command == "add":
                 queue.add(args.id, args.plan, args.codex_home, args.checkpoint, args.depends_on,
                           args.heavy, args.authorized, args.max_attempts, args.cost)
@@ -1889,6 +2182,8 @@ def main():
                 queue.block(args.id, args.command == "block")
             elif args.command == "recover":
                 queue.recover(args.id, args.attempt)
+            elif args.command == "report":
+                print(report(queue.tasks))
             elif args.command == "tick":
                 if args.gates_only and not args.gate_allowlist:
                     raise ValueError("operator gate allowlist required")
