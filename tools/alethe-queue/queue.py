@@ -326,7 +326,57 @@ class GateCleanupError(RuntimeError):
     pass
 
 
-def drain_windows_gate_job(job):
+def attempt_job_name(token):
+    # The scheduled tick and the operator may be in different Windows sessions.
+    if not valid_uuid_hex(token):
+        raise ValueError("invalid Job token")
+    return "Global\\AletheQueue-" + token
+
+
+class WindowsJob:
+    """Own a fresh Job. Never adopt or modify a pre-existing named object."""
+
+    def __init__(self, name):
+        import ctypes
+        from ctypes import wintypes as win
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ("times", ctypes.c_longlong * 2), ("LimitFlags", win.DWORD),
+                ("working_sets", ctypes.c_size_t * 2), ("ActiveProcessLimit", win.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", win.DWORD),
+                ("SchedulingClass", win.DWORD),
+            ]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [("basic", BasicLimits), ("io", ctypes.c_ulonglong * 6),
+                        ("memory", ctypes.c_size_t * 4)]
+
+        limits = ExtendedLimits()
+        # Set only KILL_ON_JOB_CLOSE, with neither breakaway flag.
+        limits.basic.LimitFlags = alethe.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        self.kernel = alethe.windows_kernel()
+        ctypes.set_last_error(0)
+        self.handle = self.kernel.CreateJobObjectW(None, name)
+        error = ctypes.get_last_error()
+        if not self.handle:
+            raise ctypes.WinError(error)
+        try:
+            if error == 183:  # ERROR_ALREADY_EXISTS
+                raise FileExistsError("attempt Job already exists")
+            if not self.kernel.SetInformationJobObject(
+                    self.handle, alethe.JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    ctypes.byref(limits), ctypes.sizeof(limits)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.kernel.CloseHandle(self.handle)
+
+
+def job_active_processes(kernel, handle):
     import ctypes
     from ctypes import wintypes as win
 
@@ -338,28 +388,60 @@ def drain_windows_gate_job(job):
             ("ActiveProcesses", win.DWORD), ("TotalTerminatedProcesses", win.DWORD),
         ]
 
-    terminate = job.kernel.TerminateJobObject
-    terminate.argtypes, terminate.restype = [win.HANDLE, win.UINT], win.BOOL
-    query = job.kernel.QueryInformationJobObject
+    query = kernel.QueryInformationJobObject
     query.argtypes = [win.HANDLE, ctypes.c_int, ctypes.c_void_p, win.DWORD, ctypes.c_void_p]
     query.restype = win.BOOL
-    if not terminate(job.handle, 1):
-        raise ctypes.WinError(ctypes.get_last_error())
     JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
     accounting = BasicAccounting()
+    size = win.DWORD()
+    if not query(handle, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                 ctypes.byref(accounting), ctypes.sizeof(accounting), ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if size.value != ctypes.sizeof(accounting):
+        raise OSError("incomplete Job accounting information")
+    return accounting.ActiveProcesses
+
+
+def reject_active_job(name):
+    """A name can be reused. Neither absence nor zero here proves original Job exit."""
+    import ctypes
+    from ctypes import wintypes as win
+
+    kernel = alethe.windows_kernel()
+    open_job = kernel.OpenJobObjectW
+    open_job.argtypes, open_job.restype = [win.DWORD, win.BOOL, win.LPCWSTR], win.HANDLE
+    ctypes.set_last_error(0)
+    handle = open_job(0x0004, False, name)  # JOB_OBJECT_QUERY
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 2:  # ERROR_FILE_NOT_FOUND only
+            return
+        raise ctypes.WinError(error)
+    try:
+        if job_active_processes(kernel, handle) != 0:
+            raise ValueError("attempt Job still has active processes")
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def drain_windows_gate_job(job):
+    import ctypes
+    from ctypes import wintypes as win
+
+    terminate = job.kernel.TerminateJobObject
+    terminate.argtypes, terminate.restype = [win.HANDLE, win.UINT], win.BOOL
+    if not terminate(job.handle, 1):
+        raise ctypes.WinError(ctypes.get_last_error())
     deadline = time.monotonic() + 5
     while True:
-        if not query(job.handle, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
-                     ctypes.byref(accounting), ctypes.sizeof(accounting), None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if accounting.ActiveProcesses == 0:
+        if job_active_processes(job.kernel, job.handle) == 0:
             return
         if time.monotonic() >= deadline:
             raise TimeoutError("Job still has active processes")
         time.sleep(0.01)
 
 
-def run_gate(gate, output, record_child, job_empty=None):
+def run_gate(gate, output, record_child, job_empty=None, job_name=None):
     args, cwd = gate["argv"], Path(gate["cwd"])
     timeout = gate["timeout_seconds"]
     if os.name == "nt":
@@ -368,7 +450,7 @@ def run_gate(gate, output, record_child, job_empty=None):
         from ctypes import wintypes
 
         # The kernel attaches the suspended child before making it visible to the tick.
-        job = alethe.WindowsJob()
+        job = WindowsJob(job_name)
         process = None
         try:
             try:
@@ -719,24 +801,82 @@ def windows_process_birth(pid):
         kernel.CloseHandle(handle)
 
 
-def boot_id():
-    """Use the kernel boot GUID, independent of wall-clock changes and PID reuse."""
-    if os.name != "nt":
-        raise ValueError("Windows boot identity required")
+def windows_boot_time():
+    """Read BootTime and CurrentTime as UTC FILETIMEs, without estimating uptime."""
     import ctypes
 
-    info = ctypes.create_string_buffer(32)
-    # SystemBootEnvironmentInformation begins with BootIdentifier (GUID).
-    if ctypes.WinDLL("ntdll").NtQuerySystemInformation(90, info, len(info), None) != 0:
-        raise OSError("Windows boot identity unavailable")
-    value = uuid.UUID(bytes_le=info.raw[:16])
-    if not value.int:
-        raise ValueError("missing Windows boot identity")
-    return value.hex
+    info = (ctypes.c_longlong * 6)()  # SYSTEM_TIMEOFDAY_INFORMATION
+    size = ctypes.c_ulong()
+    query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+    if query(3, info, ctypes.sizeof(info), ctypes.byref(size)) != 0 or size.value != ctypes.sizeof(info):
+        raise OSError("Windows kernel boot time unavailable")
+    if not 0 < info[0] < info[1]:
+        raise ValueError("invalid Windows kernel boot time")
+    return info[0]
+
+
+def windows_system_birth():
+    """Read System's fixed CreateTime without opening the protected PID 4."""
+    import ctypes
+    import struct
+
+    # SYSTEM_PROCESS_INFORMATION through UniqueProcessId, with native alignment.
+    # Verify the layout against GetProcessTimes on our own process on every read.
+    header = struct.Struct("@I28xq16xHHPlP")
+    query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+    size = ctypes.c_ulong()
+    capacity = 1024 * 1024
+    while capacity <= 64 * 1024 * 1024:
+        buffer = ctypes.create_string_buffer(capacity)
+        status = query(5, buffer, capacity, ctypes.byref(size))  # SystemProcessInformation
+        if status == 0 and 0 < size.value <= capacity:
+            break
+        if (status & 0xffffffff) != 0xc0000004:  # STATUS_INFO_LENGTH_MISMATCH
+            raise OSError("Windows process information unavailable")
+        capacity = max(capacity * 2, size.value)
+    else:
+        raise OSError("Windows process snapshot too large")
+
+    current = os.getpid()
+    births = {}
+    offset = 0
+    while True:
+        if offset + header.size > size.value:
+            raise ValueError("incomplete Windows process snapshot")
+        step, created, *_, pid = header.unpack_from(buffer, offset)
+        if pid in (4, current):
+            if pid in births or created <= 0:
+                raise ValueError("ambiguous Windows process creation time")
+            births[pid] = created
+        if not step:
+            break
+        if step < header.size or step % ctypes.sizeof(ctypes.c_void_p):
+            raise ValueError("invalid Windows process offset")
+        offset += step
+    if (4 not in births or current not in births or births[4] >= births[current]
+            or births[current] != windows_process_birth(current)):
+        raise ValueError("Windows System creation time unconfirmed")
+    return births[4]
+
+
+def boot_id():
+    """Successful boot counter. BootIdentifier (class 90) can survive a cold boot."""
+    import winreg
+
+    path = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters"
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        counter, kind = winreg.QueryValueEx(key, "BootId")
+    if kind != winreg.REG_DWORD or not valid_boot_counter(counter):
+        raise ValueError("invalid Windows boot counter")
+    return counter
+
+
+def valid_boot_counter(value):
+    return type(value) is int and 0 < value <= 0xffffffff
 
 
 def windows_machine_id():
-    """Bind a boot GUID to one Windows installation without storing its MachineGuid."""
+    """Bind an attempt to one Windows installation without storing its MachineGuid."""
     import winreg
 
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography",
@@ -747,23 +887,155 @@ def windows_machine_id():
     return hashlib.sha256(identity.bytes).hexdigest()
 
 
-def restart_baseline():
+def restart_baseline(token=None):
     if os.name != "nt":
         return {}
-    return {"windows_machine": windows_machine_id(), "boot": boot_id()}
+    baseline = {"windows_machine": windows_machine_id(), "boot_counter": boot_id()}
+    if token is not None:
+        baseline["job_name"] = attempt_job_name(token)
+    return baseline
 
 
 def valid_uuid_hex(value):
     return isinstance(value, str) and UUID_HEX.fullmatch(value) is not None and value != "0" * 32
 
 
-def require_restart(record):
-    previous = record.get("boot")
-    current = boot_id()
-    if (not valid_uuid_hex(previous) or not valid_uuid_hex(current) or previous == current
-            or record.get("windows_machine") != windows_machine_id()):
-        raise ValueError("no proof of restart. Run tick on the original Windows installation, "
-                         "restart Windows, then repeat recover")
+def reservation_filetime(value):
+    # Accept the journal's timezone-aware ISO timestamp without rounding via float.
+    if not isinstance(value, str) or value.endswith("-00:00") or not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:[0-5]\d)", value):
+        raise ValueError("missing or ambiguous reservation time")
+    stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    delta = stamp - dt.datetime(1601, 1, 1, tzinfo=dt.timezone.utc)
+    return delta // dt.timedelta(microseconds=1) * 10
+
+
+def event_filetime(value):
+    # Event XML can carry one more digit than datetime's microsecond precision.
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,7}))?Z",
+                         value or "")
+    if not match:
+        raise ValueError("invalid System clock change time")
+    return reservation_filetime(match[1] + "Z") + int((match[2] or "").ljust(7, "0"))
+
+
+def windows_boot_events():
+    # One reverse query. If the marker has rolled off or exceeds the read
+    # limit, there is no proof. Never filter by the clock being checked.
+    query = ("*[System[(Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27)"
+             " or (Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=1)"
+             " or (Provider[@Name='Microsoft-Windows-Eventlog'] and EventID=104)]]")
+    result = system_tool("wevtutil.exe", "qe", "System", "/q:" + query, "/rd:true",
+                         "/c:1024", "/f:xml", "/e:Events", "/uni:true")
+    if result.returncode or result.stderr:
+        raise OSError("Windows System log unavailable")
+    try:
+        events = ET.fromstring(result.stdout.decode("utf-16"))
+    except ET.ParseError as error:
+        raise ValueError("invalid Windows System log XML") from error
+
+    if events.tag != "Events" or events.attrib or (events.text or "").strip():
+        raise ValueError("unexpected System log envelope")
+    return events
+
+
+def verify_legacy_boot_log():
+    """Return the latest boot record only if its clock history is trustworthy."""
+    ns = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+
+    def fields(parent, *, named=False):
+        values = {}
+        if (parent.text or "").strip():
+            raise ValueError("unexpected System log text")
+        for item in parent:
+            key = item.get("Name") if named else item.tag.removeprefix(ns)
+            if (not item.tag.startswith(ns) or (named and item.tag != ns + "Data")
+                    or not key or key in values or len(item) or (item.tail or "").strip()):
+                raise ValueError("unexpected or ambiguous System log field")
+            values[key] = item.get("Name") if item.tag == ns + "Provider" else item.text
+        return values
+
+    previous = 1 << 64
+    boot_record = None
+    drift = 0
+    for event in windows_boot_events():
+        if (event.tag != ns + "Event" or (event.text or "").strip() or (event.tail or "").strip()
+                or len(event) != 2 or event[0].tag != ns + "System" or (event[0].tail or "").strip()
+                or event[1].tag not in (ns + "EventData", ns + "UserData") or (event[1].tail or "").strip()):
+            raise ValueError("unexpected System log event")
+        system = fields(event[0])
+        record = system.get("EventRecordID") or ""
+        if (system.get("Channel") != "System" or not re.fullmatch("[1-9][0-9]{0,19}", record)
+                or int(record) >= previous):
+            raise ValueError("ambiguous System log order")
+        previous = int(record)
+        source = system.get("Provider"), system.get("EventID")
+        if source == ("Microsoft-Windows-Eventlog", "104"):
+            if boot_record is None:
+                raise ValueError("log cleared since boot")
+            continue
+        if event[1].tag != ns + "EventData":
+            raise ValueError("missing System log event data")
+        data = fields(event[1], named=True)
+        if source == ("Microsoft-Windows-Kernel-Boot", "27"):
+            if boot_record is None:
+                boot_record = previous
+            continue
+        if source != ("Microsoft-Windows-Kernel-General", "1"):
+            raise ValueError("unexpected System log source")
+        if boot_record is not None:
+            continue
+        change = event_filetime(data.get("NewTime")) - event_filetime(data.get("OldTime"))
+        drift += abs(change)  # Accumulate so several small steps cannot hide a large one.
+        if drift > 60 * 10_000_000:
+            raise ValueError("Windows clock changed by more than 60 seconds since boot")
+    if boot_record is None:
+        raise ValueError("Windows boot marker unavailable in System log")
+    return boot_record
+
+
+def recovery_proof(record, token=None, *, plan=False, job_empty=False):
+    machine = record.get("windows_machine")
+    if (not isinstance(machine, str) or not re.fullmatch("[0-9a-f]{64}", machine)
+            or machine != windows_machine_id()):
+        raise ValueError("original Windows installation unconfirmed")
+
+    same_boot = False
+    if "boot_counter" in record:
+        previous, current = record["boot_counter"], boot_id()
+        if not valid_boot_counter(previous) or not valid_boot_counter(current) or current < previous:
+            raise ValueError("ambiguous Windows boot counter")
+        same_boot = current == previous
+    elif not valid_uuid_hex(record.get("boot")):
+        raise ValueError("missing boot baseline")
+
+    if "job_name" in record:
+        if "boot_counter" not in record or token is None or record["job_name"] != attempt_job_name(token):
+            raise ValueError("inconsistent attempt Job name")
+        reject_active_job(record["job_name"])
+        if same_boot and job_empty is True:
+            return "empty"
+
+    if same_boot:
+        raise ValueError("original Job cleanup unconfirmed. Windows restart required")
+    times = [reservation_filetime(record.get("reserved_at"))]
+    if "runner_birth" in record or "runner_pid" in record or (plan and "boot_counter" not in record):
+        times.append(record.get("runner_birth"))
+    for key in ("owner", "child"):
+        if key in record:
+            identity = record[key]
+            times.append(identity.get("birth") if isinstance(identity, dict) else None)
+    boot = windows_boot_time()
+    if type(boot) is not int or any(type(t) is not int or not 0 < t < boot for t in times):
+        raise ValueError("kernel boot must be later than all attempt timestamps")
+    if "boot_counter" not in record:
+        # Adjusting the wall clock can move BootTime forward on the same boot.
+        system = windows_system_birth()
+        if type(system) is not int or system <= max(times):
+            raise ValueError("System creation must be later than all attempt timestamps")
+        # The attempt itself could have run while the clock was set back.
+        verify_legacy_boot_log()
+    return "reboot"
 
 
 def quota_windows(limits):
@@ -1025,20 +1297,26 @@ def run_plan_process(mode, plan, policy):
         write_queue_state(handshake, {"attempt_id": plan.parent.name, "pid": pid, "birth": birth})
         return alethe.run_batch(plan, run_dir, policy, None, background=True)
 
-    journal = read_record(plan.parents[2] / "queue.json")
-    if not journal or not any(task.get("run_dir") == str(run_dir) and task["state"] == "running"
-                              and task["authorized"] is True and task["attempt"].get("cleanup") == "pending"
-                              for task in journal["tasks"].values()):
-        raise ValueError("no authorized plan reservation")
-
     def expect_runner(pid):
         write_queue_state(handshake, {"expected_pid": pid, "expected_birth": windows_process_birth(pid)})
+        startup.close()  # The suspended process is now counted in the named Job.
 
     # Isolate sys.path so the thread pool imports stdlib queue instead of this script.
     command = {"argv": [sys.executable, "-I", "-B", str(SCRIPT), "_runner", str(plan), str(policy)],
                "cwd": str(Path.cwd()), "timeout_seconds": None}
-    with (run_dir / alethe.RUNNER_STDOUT_FILE).open("xb") as output:
-        code, _ = run_gate(command, output, expect_runner)
+    # Serialize authorization through attachment so a delayed supervisor cannot
+    # start a runner after recover has released the reservation.
+    with ExitStack() as startup, (run_dir / alethe.RUNNER_STDOUT_FILE).open("xb") as output:
+        directory = plan.parents[2]
+        startup.enter_context(queue_lock(directory))
+        journal = read_record(directory / "queue.json")
+        name = attempt_job_name(plan.parent.name)
+        if not journal or not any(task.get("run_dir") == str(run_dir) and task["state"] == "running"
+                                  and task["authorized"] is True and task["attempt"].get("cleanup") == "pending"
+                                  and task["attempt"].get("job_name") == name
+                                  for task in journal["tasks"].values()):
+            raise ValueError("no authorized plan reservation")
+        code, _ = run_gate(command, output, expect_runner, job_name=name)
     # run_gate returned only after terminating descendants and observing zero active processes.
     identity = read_record(handshake)
     if identity and identity.get("attempt_id") == plan.parent.name:
@@ -1483,6 +1761,7 @@ class Queue:
         lease = self.data.get("gate_lease")
         if os.name == "nt" and self.orphan_gate_lease(lease) and "windows_machine" not in lease:
             lease.update(restart_baseline())
+            lease.setdefault("reserved_at", alethe.now_iso())
             lease["reason"] = f"After Windows restart: recover --gate-lease --attempt {lease['token']}"
             self.save()
         if lease is None or lease.get("cleanup_unconfirmed") or lease.get("cleanup") not in ("not_started", "empty"):
@@ -1571,7 +1850,7 @@ class Queue:
                 return
             task.update(run_dir=str(run_dir), log=str(log), attempts=task["attempts"] + 1,
                         state="running", reason=None, exit_code=None, diagnostic=None,
-                        attempt={"owner": owner, "reserved_at": alethe.now_iso(), **restart_baseline(),
+                        attempt={"owner": owner, "reserved_at": alethe.now_iso(), **restart_baseline(run_dir.name),
                                  "cleanup": "not_started"},
                         commit=commit, dirty=dirty, cwd=gate["cwd"],
                         evidence_paths=gate["evidence_paths"])
@@ -1599,7 +1878,8 @@ class Queue:
             try:
                 run_dir.mkdir(parents=True)
                 with log.open("xb") as output:
-                    task["exit_code"], timed_out = run_gate(gate, output, record_child, job_empty)
+                    task["exit_code"], timed_out = run_gate(
+                        gate, output, record_child, job_empty, task["attempt"].get("job_name"))
             except GateCleanupError:
                 lease["cleanup_unconfirmed"] = True
                 self.hold(task, "gate Job cleanup unconfirmed")
@@ -1681,12 +1961,13 @@ class Queue:
         # Retain the running reservation: ordinary "blocked" tasks are eligible every tick.
         attempt = task.get("attempt") or {}
         task["attempt"] = attempt
-        if os.name == "nt" and "windows_machine" not in attempt:
+        if os.name == "nt" and not {"windows_machine", "boot_counter", "job_name"}.intersection(attempt):
             # A pre-upgrade boot alone has no verifiable origin. Start a fresh baseline.
             attempt.update(restart_baseline())
             self.save()
         token = self.attempt_token(task)
-        self.change(task, "running", f"{reason}. After Windows restart: recover {task['id']} --attempt {token}")
+        when = "" if attempt.get("job_name") else "After Windows restart: "
+        self.change(task, "running", f"{reason}. {when}recover {task['id']} --attempt {token}")
 
     @staticmethod
     def attempt_token(task):
@@ -1702,22 +1983,29 @@ class Queue:
             lease = self.data.get("gate_lease")
             if not self.orphan_gate_lease(lease) or lease["token"] != token:
                 raise ValueError("no matching orphan gate lease")
-            require_restart(lease)
+            recovery_proof(lease)
             self.clear_gate_lease(require_owned=True)
             return
         task = self.tasks[task_id]
         attempt = task.get("attempt") or {}
         if task["state"] != "running" or not task.get("reason") or token != self.attempt_token(task):
             raise ValueError("no matching running attempt")
-        require_restart(attempt)
         result, state = "interrupted", None
         if task.get("kind") == "gate":
             lease = self.data.get("gate_lease")
+            drained = (attempt.get("cleanup") == "empty" and lease is not None
+                       and lease["token"] == token and lease.get("cleanup") == "empty"
+                       and not lease.get("cleanup_unconfirmed"))
+            proof = recovery_proof(attempt, token, job_empty=drained)
             if lease and lease["token"] == token:
                 self.clear_gate_lease()
         else:
-            # A verified restart proves termination, but says nothing about the result.
-            state = self.runner_state(task, after_restart=True)
+            # Termination alone says nothing about the result.
+            # Check even a late handshake before comparing the kernel boot time.
+            identity = self.pin_runner(task, recovering=True)
+            proof = recovery_proof(attempt, token, plan=True,
+                                   job_empty=identity is not None and identity.get("job_empty") is True)
+            state = self.runner_state(task)
             if state is not None:
                 try:
                     result = self.plan_result(task, state)
@@ -1725,26 +2013,34 @@ class Queue:
                     raise ValueError("inconsistent runner result") from error
             if result == "interrupted":
                 task["retry_from"] = task["run_dir"]
-        attempt["cleanup"] = "reboot"
-        self.finish_attempt(task, result, run_state=state, reason="operator verified Windows restart")
+        attempt["cleanup"] = proof
+        reason = "operator verified Windows restart" if proof == "reboot" else "operator verified Job empty"
+        self.finish_attempt(task, result, run_state=state, reason=reason)
         if self.plan_owns_lease(task):
             self.recover_plan_lease()
 
-    def pin_runner(self, task, *, allow_missing=False):
+    def pin_runner(self, task, *, recovering=False):
         folder = Path(task["run_dir"]).parent
         record = read_record(folder / "runner.json")
-        if allow_missing and record is None:
+        if recovering and record is None:
             return None  # Legacy plans predate the runner handshake.
-        if not isinstance(record, dict) or record.get("attempt_id") != folder.name:
+        pending = recovering and isinstance(record, dict) and set(record) == {"expected_pid", "expected_birth"}
+        if pending:
+            if (Path(task["run_dir"]) / "state.json").exists():
+                raise ValueError("runner state without confirmed handshake")
+            pid, birth = record["expected_pid"], record["expected_birth"]
+        elif isinstance(record, dict) and record.get("attempt_id") == folder.name:
+            pid, birth = record.get("pid"), record.get("birth")
+        else:
             raise ValueError("runner handshake unavailable")
-        pid, birth = record.get("pid"), record.get("birth")
         attempt = task["attempt"]
         if (type(pid) is not int or not 0 < pid <= 0xffffffff or type(birth) is not int or birth <= 0
                 or attempt.get("runner_pid", pid) != pid or attempt.get("runner_birth", birth) != birth):
             raise ValueError("runner handshake identity mismatch")
         if "runner_pid" not in attempt or "runner_birth" not in attempt:
             attempt.update(runner_pid=pid, runner_birth=birth)
-            self.save()
+            if not recovering:
+                self.save()
         if record.get("job_empty") is True and isinstance(record.get("git_after"), dict):
             attempt["git_after"] = record["git_after"]
         return record
@@ -1762,11 +2058,9 @@ class Queue:
             task["retry_from"] = task["run_dir"]
         self.finish_attempt(task, result, run_state=state)
 
-    def runner_state(self, task, *, after_restart=False):
+    def runner_state(self, task):
         state = read_record(Path(task["run_dir"]) / "state.json")
         if state is not None:
-            if after_restart:
-                self.pin_runner(task, allow_missing=True)
             pid = task["attempt"].get("runner_pid")
             if not isinstance(state, dict) or (pid is not None and state.get("runnerPid") != pid):
                 raise ValueError("runner PID changed")
@@ -1791,6 +2085,7 @@ class Queue:
             run_dir = Path(task["run_dir"])
             status = state["status"]
             # Reuse the exact outcomes that determined the result for the receipts.
+            outcomes = []
             for worker_id, worker in state["workers"].items():
                 if not alethe.ID_PATTERN.fullmatch(worker_id):
                     raise ValueError("invalid worker ID")
@@ -1799,16 +2094,22 @@ class Queue:
                     if outcome is not None and not isinstance(outcome, dict):
                         raise ValueError("invalid worker outcome")
                 except (OSError, ValueError, RecursionError):
-                    if worker.get("status") not in TERMINAL_WORKER and status == "running":
+                    if status == "interrupted" or (worker.get("status") not in TERMINAL_WORKER and status == "running"):
                         # Without an authoritative result, keep the reservation rather than retry.
                         raise ValueError("worker result unavailable")
                     outcome = {"_outcome_error": True}
                 if outcome:
                     state["workers"][worker_id] = {**worker, **outcome}
-            outcomes = list(state["workers"].values())
+                outcomes.append(outcome if status == "interrupted" else state["workers"][worker_id])
             if status == "interrupted":
-                result = "interrupted"
-            elif status == "stopped":
+                # The runner can be interrupted after publishing every final outcome.
+                if outcomes and all(item is not None and item.get("status") == "succeeded" for item in outcomes):
+                    result = finished_state(outcomes)
+                    if result == "quota":
+                        raise ValueError("conflicting success and quota outcomes")
+                    return result
+                return "interrupted"
+            if status == "stopped":
                 result = "skipped"
             elif outcomes and all(item.get("status") in TERMINAL_WORKER for item in outcomes):
                 result = finished_state(outcomes)
@@ -1859,7 +2160,7 @@ class Queue:
                     attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before,
                              "account": account, "worker_snapshots": snapshots,
                              "quota_error": selection.get("quota_error"),
-                             **restart_baseline(), "cleanup": "pending", "worktrees": worktrees},
+                             **restart_baseline(attempt_dir.name), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)
         self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
                    profile=label, quota_before=before, cost=task.get("cost", "small"), selection=selection)
