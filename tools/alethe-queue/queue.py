@@ -105,6 +105,8 @@ def load_gate_policy(directory, allowlist):
     lock = absolute_path(lock, "heavy_lock")
     # Resolve the parent only. The lock entry itself may belong to someone else.
     lock = lock.parent.resolve(strict=True) / lock.name if lock.parent != queue_root else lock
+    if not lock.parent.is_dir() or lock.is_dir():
+        raise ValueError("heavy_lock requires an existing parent directory and a file destination")
     return data, lock
 
 
@@ -340,16 +342,19 @@ def drain_windows_gate_job(job):
         raise ctypes.WinError(ctypes.get_last_error())
     JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
     accounting = BasicAccounting()
+    deadline = time.monotonic() + 5
     while True:
         if not query(job.handle, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
                      ctypes.byref(accounting), ctypes.sizeof(accounting), None):
             raise ctypes.WinError(ctypes.get_last_error())
         if accounting.ActiveProcesses == 0:
             return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Job still has active processes")
         time.sleep(0.01)
 
 
-def run_gate(gate, output, record_child):
+def run_gate(gate, output, record_child, job_empty=None):
     args, cwd = gate["argv"], Path(gate["cwd"])
     timeout = gate["timeout_seconds"]
     if os.name == "nt":
@@ -368,18 +373,20 @@ def run_gate(gate, output, record_child):
                 resume.argtypes, resume.restype = [wintypes.HANDLE], wintypes.DWORD
                 if resume(process.thread) == 0xFFFFFFFF:
                     raise ctypes.WinError(ctypes.get_last_error())
-                remaining = timeout * 1000
+                remaining = timeout * 1000 if timeout is not None else _winapi.INFINITE
                 while remaining:
                     interval = min(remaining, _winapi.INFINITE - 1)
                     if _winapi.WaitForSingleObject(process.handle, interval) == _winapi.WAIT_OBJECT_0:
                         break
-                    remaining -= interval
+                    if timeout is not None:
+                        remaining -= interval
             finally:
                 try:
                     drain_windows_gate_job(job)
+                    if job_empty is not None:
+                        job_empty()
                 except (OSError, KeyboardInterrupt) as error:
                     raise GateCleanupError("gate Job could not be confirmed empty. Heavy lock retained.") from error
-            _winapi.WaitForSingleObject(process.handle, _winapi.INFINITE)
             return _winapi.GetExitCodeProcess(process.handle), remaining == 0
         finally:
             job.close()
@@ -665,30 +672,20 @@ def windows_process_birth(pid):
         kernel.CloseHandle(handle)
 
 
-def filetime(stamp):
-    elapsed = stamp - dt.datetime(1601, 1, 1, tzinfo=dt.timezone.utc)
-    return (elapsed.days * 86400 + elapsed.seconds) * 10_000_000 + elapsed.microseconds * 10
+def boot_id():
+    """Use the kernel boot GUID, independent of wall-clock changes and PID reuse."""
+    if os.name != "nt":
+        return uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()).hex
+    import ctypes
 
-
-def runner_birth(state, attempt, probe):
-    pid = state.get("runnerPid")
-    recorded_start = alethe.timestamp(state.get("startedAt"))
-    if type(pid) is not int or pid <= 0 or recorded_start is None:
-        raise ValueError("runner state lacks process identity")
-    birth = probe(pid)
-    if birth is None:
-        return None
-    expected = attempt.get("runner_birth")
-    if birth == expected:
-        return birth
-    # Alethe records startedAt after spawning. The queue recorded its reservation before spawning.
-    reserved = alethe.timestamp(attempt["reserved_at"])
-    if not filetime(reserved) <= birth <= filetime(recorded_start) + 9:
-        return None
-    if expected is not None:
-        # An older tick may have pinned the venv redirector before state.json switched to the real PID.
-        raise ValueError("runner creation time disagrees with the recorded identity")
-    return birth
+    info = ctypes.create_string_buffer(32)
+    # SystemBootEnvironmentInformation begins with BootIdentifier (GUID).
+    if ctypes.WinDLL("ntdll").NtQuerySystemInformation(90, info, len(info), None) != 0:
+        raise OSError("Windows boot identity unavailable")
+    value = uuid.UUID(bytes_le=info.raw[:16])
+    if not value.int:
+        raise ValueError("missing Windows boot identity")
+    return value.hex
 
 
 def quota_windows(limits):
@@ -837,11 +834,12 @@ def select_profile(task, cost, now, busy, quota_blocked, samples, backoff):
                       "other_rejections": list(dict.fromkeys(reasons))}), None
 
 
-def prepare_plan(task, target):
+def prepare_plan(task, target, running=()):
     source = Path(task["plan"])
     plan = alethe.read_json(source)
     if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list) or not plan["workers"]:
         raise ValueError("invalid Alethe plan")
+    worktrees = set()
     for worker in plan["workers"]:
         if not isinstance(worker, dict):
             raise ValueError("invalid Alethe worker")
@@ -851,6 +849,10 @@ def prepare_plan(task, target):
         # Preserve the meaning of relative paths when storing the attempt plan elsewhere.
         if isinstance(worker.get("cwd"), str) and worker["cwd"].strip():
             worker["cwd"] = str(source.parent / Path(worker["cwd"]).expanduser())
+            if worker.get("mode") == "write" and not worker.get("isolate"):
+                cwd = Path(worker["cwd"]).resolve()
+                root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
+                worktrees.add(os.path.normcase(str(root)))
         if task["retry_from"]:
             if worker.get("taskFile") is not None and worker.get("task") is None:
                 task_file = source.parent / worker.pop("taskFile")
@@ -863,7 +865,12 @@ def prepare_plan(task, target):
                 )
         elif isinstance(worker.get("taskFile"), str) and worker["taskFile"].strip():
             worker["taskFile"] = str(source.parent / worker["taskFile"])
+    for other in running:
+        occupied = (other.get("attempt") or {}).get("worktrees")
+        if worktrees and (occupied is None or worktrees.intersection(occupied)):
+            return None
     alethe.atomic_write_json(target, plan)
+    return sorted(worktrees)
 
 
 @contextmanager
@@ -902,7 +909,50 @@ def detach(plan, run_dir, profile):
     alethe.atomic_write_json(policy, alethe.load_policy(original))
     playbooks = alethe.effective_playbooks_path(original).resolve()
     with runner_environment(profile, runner_home, playbooks):
-        return alethe.detach_run(plan, run_dir, policy, None)
+        # Keep Alethe's preflight synchronous, including same-tick quota fallback.
+        validated = alethe.validate_plan(alethe.read_json(plan), plan.resolve(), alethe.load_policy(policy))
+        alethe.refuse_low_quota(validated["workers"], policy)
+        run_dir.mkdir()
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        with (run_dir / alethe.RUNNER_STDERR_FILE).open("xb") as errors:
+            subprocess.Popen([sys.executable, "-I", "-B", str(SCRIPT), "_supervise", str(plan), str(policy)],
+                             stdin=subprocess.DEVNULL, stdout=errors, stderr=errors, creationflags=flags)
+
+
+def run_plan_process(mode, plan, policy):
+    """A detached owner holds the Job across ticks. Only the runner identifies itself."""
+    if os.name != "nt" or os.environ.get(alethe.WORKER_ENV_FLAG):
+        raise ValueError("plan process requires Windows outside a worker")
+    require_base_python(None)
+    run_dir = plan.parent / "run"
+    handshake = plan.parent / "runner.json"
+    if mode == "_runner":
+        pid = os.getpid()
+        birth = windows_process_birth(pid)
+        if birth is None or read_record(handshake) != {"expected_pid": pid, "expected_birth": birth}:
+            raise ValueError("runner does not match the suspended Job process")
+        write_queue_state(handshake, {"attempt_id": plan.parent.name, "pid": pid, "birth": birth})
+        return alethe.run_batch(plan, run_dir, policy, None, background=True)
+
+    journal = read_record(plan.parents[2] / "queue.json")
+    if not journal or not any(task.get("run_dir") == str(run_dir) and task["state"] == "running"
+                              and task["authorized"] is True and task["attempt"].get("cleanup") == "pending"
+                              for task in journal["tasks"].values()):
+        raise ValueError("no authorized plan reservation")
+
+    def expect_runner(pid):
+        write_queue_state(handshake, {"expected_pid": pid, "expected_birth": windows_process_birth(pid)})
+
+    # Isolate sys.path so the thread pool imports stdlib queue instead of this script.
+    command = {"argv": [sys.executable, "-I", "-B", str(SCRIPT), "_runner", str(plan), str(policy)],
+               "cwd": str(Path.cwd()), "timeout_seconds": None}
+    with (run_dir / alethe.RUNNER_STDOUT_FILE).open("xb") as output:
+        code, _ = run_gate(command, output, expect_runner)
+    # run_gate returned only after terminating descendants and observing zero active processes.
+    identity = read_record(handshake)
+    if identity and identity.get("attempt_id") == plan.parent.name:
+        write_queue_state(handshake, {**identity, "job_empty": True})
+    return code
 
 
 def finished_state(outcomes):
@@ -1106,7 +1156,7 @@ class Queue:
 
     def recover_gate_lease(self):
         lease = self.data.get("gate_lease")
-        if lease is None or lease.get("cleanup_unconfirmed"):
+        if lease is None or lease.get("cleanup_unconfirmed") or lease.get("cleanup") not in ("not_started", "empty"):
             return
         child = lease.get("child")
         if process_is_gone(lease.get("owner")) and (child is None or process_is_gone(child)):
@@ -1175,7 +1225,7 @@ class Queue:
         run_dir = self.directory / "runs" / uuid.uuid4().hex
         log = run_dir / "gate.log"
         owner = {"pid": os.getpid(), "birth": birth}
-        lease = {"lock": gate["heavy_lock"], "token": run_dir.name, "owner": owner}
+        lease = {"lock": gate["heavy_lock"], "token": run_dir.name, "owner": owner, "cleanup": "not_started"}
         self.data["gate_lease"] = lease
         self.save()
         try:
@@ -1192,7 +1242,8 @@ class Queue:
                 return
             task.update(run_dir=str(run_dir), log=str(log), attempts=task["attempts"] + 1,
                         state="running", reason=None, exit_code=None, diagnostic=None,
-                        attempt={"owner": owner, "reserved_at": alethe.now_iso()},
+                        attempt={"owner": owner, "reserved_at": alethe.now_iso(), "boot": boot_id(),
+                                 "cleanup": "not_started"},
                         commit=commit, dirty=dirty, cwd=gate["cwd"],
                         evidence_paths=gate["evidence_paths"])
             self.event(task, "dispatch", attempt=task["attempts"], gate_id=task["gate_id"],
@@ -1205,18 +1256,24 @@ class Queue:
                 if birth is not None:
                     child = {"pid": pid, "birth": birth}
                     lease["child"] = task["attempt"]["child"] = child
+                    if os.name == "nt":
+                        lease["cleanup"] = task["attempt"]["cleanup"] = "pending"
                     self.save()
                 elif os.name == "nt":
                     raise ValueError("gate child identity unavailable")
+
+            def job_empty():
+                lease["cleanup"] = task["attempt"]["cleanup"] = "empty"
+                self.save()
 
             reason = None
             try:
                 run_dir.mkdir(parents=True)
                 with log.open("xb") as output:
-                    task["exit_code"], timed_out = run_gate(gate, output, record_child)
+                    task["exit_code"], timed_out = run_gate(gate, output, record_child, job_empty)
             except GateCleanupError:
                 lease["cleanup_unconfirmed"] = True
-                self.save()
+                self.hold(task, "gate Job cleanup unconfirmed")
                 raise
             except KeyboardInterrupt:
                 task["max_attempts"] = task["attempts"]
@@ -1236,7 +1293,7 @@ class Queue:
                                 exit_code=task["exit_code"],
                                 correction_task=task.get("correction_task"))
         finally:
-            if not lease.get("cleanup_unconfirmed"):
+            if not lease.get("cleanup_unconfirmed") and lease["cleanup"] != "pending":
                 self.clear_gate_lease()
 
     def enqueue_correction(self, task, gate, allowlist):
@@ -1266,13 +1323,15 @@ class Queue:
 
     def reconcile_gate(self, task):
         lease = self.data.get("gate_lease") or {}
-        if lease.get("cleanup_unconfirmed") and Path(task["run_dir"]).name == lease["token"]:
-            self.change(task, "running", "gate Job cleanup requires operator review")
-            return
         attempt = task.get("attempt") or {}
+        if (attempt.get("cleanup") not in ("not_started", "empty")
+                or lease.get("token") == Path(task["run_dir"]).name and (
+                    lease.get("cleanup_unconfirmed") or lease.get("cleanup") not in ("not_started", "empty"))):
+            self.hold(task, "gate Job cleanup unconfirmed")
+            return
         if not process_is_gone(attempt.get("owner")) or (
                 attempt.get("child") is not None and not process_is_gone(attempt["child"])):
-            self.change(task, "running", "gate process identity live or unavailable")
+            self.hold(task, "gate process identity live or unavailable")
             return
         self.finish_attempt(task, "interrupted", exit_code=None, reason="gate owner process ended")
         if task["attempts"] < task["max_attempts"]:
@@ -1289,37 +1348,82 @@ class Queue:
         state = "interrupted" if task["retry_from"] else "queued"
         self.change(task, "blocked" if enabled else state, "manual" if enabled else None)
 
+    def hold(self, task, reason):
+        # Retain the running reservation: ordinary "blocked" tasks are eligible every tick.
+        attempt = task.get("attempt") or {}
+        task["attempt"] = attempt
+        if not attempt.get("boot"):
+            attempt["boot"] = boot_id()
+        token = self.attempt_token(task)
+        self.change(task, "running", f"{reason}. After Windows restart: recover {task['id']} --attempt {token}")
+
+    @staticmethod
+    def attempt_token(task):
+        path = Path(task["run_dir"])
+        return path.name if task.get("kind") == "gate" else path.parent.name
+
+    def recover(self, task_id, token):
+        task = self.tasks[task_id]
+        attempt = task.get("attempt") or {}
+        if task["state"] != "running" or not task.get("reason") or token != self.attempt_token(task):
+            raise ValueError("no matching running attempt")
+        if not re.fullmatch("[0-9a-f]{32}", attempt.get("boot") or "") or attempt["boot"] == boot_id():
+            raise ValueError("no proof of restart. Run tick, restart Windows, then repeat recover")
+        attempt["cleanup"] = "reboot"
+        gate = task.get("kind") == "gate"
+        lease = self.data.get("gate_lease") if gate else None
+        if lease and lease["token"] == token:
+            self.clear_gate_lease()
+        if not gate:
+            task["retry_from"] = task["run_dir"]
+        self.finish_attempt(task, "interrupted", reason="operator verified Windows restart")
+        if self.plan_owns_lease(task):
+            self.recover_plan_lease()
+
+    def pin_runner(self, task):
+        folder = Path(task["run_dir"]).parent
+        record = read_record(folder / "runner.json")
+        if not isinstance(record, dict) or record.get("attempt_id") != folder.name:
+            raise ValueError("runner handshake unavailable")
+        pid, birth = record.get("pid"), record.get("birth")
+        attempt = task["attempt"]
+        if (type(pid) is not int or not 0 < pid <= 0xffffffff or type(birth) is not int or birth <= 0
+                or attempt.get("runner_pid", pid) != pid or attempt.get("runner_birth", birth) != birth):
+            raise ValueError("runner handshake identity mismatch")
+        if "runner_pid" not in attempt or "runner_birth" not in attempt:
+            attempt.update(runner_pid=pid, runner_birth=birth)
+            self.save()
+        return record
+
     def reconcile(self, task, probe):
         try:
             result, state = self.runner_result(task, probe)
-        except (OSError, ValueError, KeyError, TypeError):
-            self.change(task, "running", "runner state or process identity unavailable")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            self.hold(task, "runner handshake, state or process identity unavailable or inconsistent")
             return
         if result is None:
             return
+        task["attempt"]["cleanup"] = "empty"
         if result == "interrupted":
             task["retry_from"] = task["run_dir"]
         self.finish_attempt(task, result, run_state=state)
 
     def runner_result(self, task, probe):
         run_dir = Path(task["run_dir"])
+        identity = self.pin_runner(task)
         state = read_record(run_dir / "state.json")
+        if state is not None and state.get("runnerPid") != identity["pid"]:
+            raise ValueError("runner PID changed")
+        if probe(identity["pid"]) == identity["birth"]:
+            self.change(task, "running")
+            return None, state
+        if identity.get("job_empty") is not True:
+            self.hold(task, "runner Job cleanup unconfirmed")
+            return None, state
         if state is None:
-            # The detached runner cannot start work until its state is published
-            # and the launching tick sends the handshake over stdin.
             result = "interrupted"
         else:
             status = state["status"]
-            if status == "running" or self.plan_owns_lease(task):
-                birth = runner_birth(state, task["attempt"], probe)
-                if birth is not None:
-                    if task["attempt"].get("runner_birth") is None:
-                        task["attempt"]["runner_birth"] = birth
-                        self.save()
-                    return None, state
-                # The runner could have finalized between the first read and the probe.
-                state = read_record(run_dir / "state.json")
-                status = state["status"]
             outcomes = [read_record(run_dir / "workers" / worker_id / "outcome.json") or worker
                         for worker_id, worker in state["workers"].items()]
             if status == "interrupted":
@@ -1335,12 +1439,17 @@ class Queue:
                           "running": "interrupted"}[status]
         return result, state
 
-    def dispatch(self, task, profile, selection, launch, probe):
+    def dispatch(self, task, profile, selection, launch):
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
         run_dir = attempt_dir / "run"
         plan = attempt_dir / "plan.json"
         try:
-            prepare_plan(task, plan)
+            running = (other for other in self.tasks.values() if other["state"] == "running"
+                       and other.get("kind") != "gate")
+            worktrees = prepare_plan(task, plan, running)
+            if worktrees is None:
+                self.change(task, task["state"], "worktree already reserved by another writer")
+                return
         except (OSError, ValueError, TypeError, alethe.PlanError):
             self.change(task, "failed", "invalid or unreadable plan")
             return
@@ -1367,7 +1476,8 @@ class Queue:
         })
         label = "codex-" + profile_key(profile)[:16]
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
-                    attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before},
+                    attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before,
+                             "boot": boot_id(), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)
         self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
                    profile=label, quota_before=before, cost=task.get("cost", "small"), selection=selection)
@@ -1375,23 +1485,20 @@ class Queue:
         try:
             launch(plan, run_dir, profile)
         except (OSError, ValueError, alethe.PlanError) as error:
-            if (run_dir / "state.json").exists():
-                return  # reconcile the persisted runner state before releasing its slot
-            if isinstance(error, alethe.PlanError) and "at or past the" in str(error):
+            if not isinstance(error, alethe.PlanError) or run_dir.exists():
+                self.hold(task, "runner launch unconfirmed")
+                return
+            task["attempt"]["cleanup"] = "not_started"
+            if "at or past the" in str(error):
                 self.finish_attempt(task, "quota", duration=time.monotonic() - started)
             else:
                 self.finish_attempt(task, "failed", duration=time.monotonic() - started,
                                     reason="runner did not start")
             return
         try:
-            state = read_record(run_dir / "state.json")
-            if state and state["status"] == "running":
-                birth = runner_birth(state, task["attempt"], probe)
-                if birth is not None:
-                    task["attempt"]["runner_birth"] = birth
-                    self.save()
+            self.pin_runner(task)
         except (OSError, ValueError, KeyError, TypeError):
-            return  # retry identity lookup on the next tick
+            return  # The detached supervisor may still be starting.
 
     def remember_heavy_lock(self, allowlist):
         """Pin the gates' heavy lock for plans, from a valid policy and only once.
@@ -1420,6 +1527,10 @@ class Queue:
         running_gates = set()
         quota_blocked = set()
         for task in initial_tasks:
+            if (task["state"] in ("queued", "interrupted", "blocked") and task.get("run_dir")
+                    and (task.get("attempt") or {}).get("cleanup") not in ("not_started", "empty", "reboot")):
+                self.hold(task, "previous attempt has no proof of cleanup")
+                continue
             if task["state"] == "running":
                 if task.get("kind") == "gate":
                     running_gates.add(task["id"])
@@ -1479,7 +1590,7 @@ class Queue:
                     self.change(task, "failed" if reason == "invalid CODEX_HOME" else pending, reason)
                     break
                 profile, selection = choice
-                self.dispatch(task, profile, selection, launch, probe)
+                self.dispatch(task, profile, selection, launch)
                 self.recover_plan_lease()
                 if task["state"] == "running":
                     busy.add(profile)
@@ -1492,12 +1603,19 @@ class Queue:
                 quota_blocked.add(profile)
 
 
+def require_base_python(gate_allowlist):
+    if os.name == "nt" and gate_allowlist is None and sys.prefix != sys.base_prefix:
+        raise ValueError("plans require the base Python executable on Windows because "
+                         "a venv redirector can report a different runner PID")
+
+
 def schedule_identity(directory):
     key = hashlib.sha256(os.path.normcase(str(directory)).encode()).hexdigest()[:24]
     return f"Lia-Alethe-Queue-{key}", f"Lia Alethe Queue v1 {key}"
 
 
 def schedule_xml(directory, marker, sid, pythonw, gate_allowlist=None):
+    require_base_python(gate_allowlist)
     task = ET.Element("Task", xmlns=NS, version="1.2")
     registration = ET.SubElement(task, "RegistrationInfo")
     ET.SubElement(registration, "Description").text = marker
@@ -1640,6 +1758,9 @@ def main():
     add_gate.add_argument("--authorized", action="store_true")
     for command in ("block", "unblock"):
         commands.add_parser(command).add_argument("id")
+    recover = commands.add_parser("recover")
+    recover.add_argument("id")
+    recover.add_argument("--attempt", required=True)
     commands.add_parser("tick").add_argument("--gates-only", action="store_true")
     commands.add_parser("status").add_argument("--schedule", action="store_true")
     commands.add_parser("install-schedule").add_argument("--apply", action="store_true")
@@ -1650,7 +1771,7 @@ def main():
         if args.command == "install-schedule" and not args.apply:
             print(schedule(directory, args.command, gate_allowlist=args.gate_allowlist))
             return 0
-        if args.command in ("tick", "install-schedule", "add-gate") and os.environ.get(alethe.WORKER_ENV_FLAG):
+        if args.command in ("tick", "install-schedule", "add-gate", "recover") and os.environ.get(alethe.WORKER_ENV_FLAG):
             raise ValueError("an Alethe worker cannot start or schedule ticks or add gates")
         with queue_lock(directory):
             if args.command in ("install-schedule", "remove-schedule"):
@@ -1665,14 +1786,14 @@ def main():
                 queue.add_gate(args.id, args.gate, args.gate_allowlist, args.depends_on, args.authorized)
             elif args.command in ("block", "unblock"):
                 queue.block(args.id, args.command == "block")
+            elif args.command == "recover":
+                queue.recover(args.id, args.attempt)
             elif args.command == "tick":
                 if os.name != "nt":
                     raise ValueError("tick requires Windows")
                 if args.gates_only and not args.gate_allowlist:
                     raise ValueError("operator gate allowlist required")
-                if args.gate_allowlist is None and sys.prefix != sys.base_prefix:
-                    raise ValueError("plan tick requires the base Python executable on Windows because "
-                                     "a venv redirector can report a different runner PID")
+                require_base_python(args.gate_allowlist)
                 queue.tick(gate_allowlist=args.gate_allowlist,
                            gates_only=args.gates_only or args.gate_allowlist is not None)
             else:
@@ -1689,4 +1810,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] in ("_supervise", "_runner"):
+        sys.exit(run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])))
     sys.exit(main())

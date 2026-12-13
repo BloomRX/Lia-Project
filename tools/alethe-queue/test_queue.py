@@ -29,12 +29,20 @@ class FakeRunner:
 
     def launch(self, plan, run_dir, profile):
         pid = 100 + len(self.calls)
-        self.births[pid] = queue.filetime(dt.datetime.now(dt.timezone.utc))
+        self.births[pid] = int((dt.datetime.now(dt.timezone.utc) -
+                                dt.datetime(1601, 1, 1, tzinfo=dt.timezone.utc)).total_seconds() * 10_000_000)
         self.calls.append((plan, run_dir, profile, pid))
+        queue.alethe.atomic_write_json(run_dir.parent / "runner.json", {
+            "attempt_id": run_dir.parent.name, "pid": pid, "birth": self.births[pid],
+        })
         queue.alethe.atomic_write_json(run_dir / "state.json", {
             "runnerPid": pid, "startedAt": queue.alethe.now_iso(),
             "status": "running", "workers": {"worker": {"status": "running"}},
         })
+
+    def drained(self, call):
+        path = self.calls[call][1].parent / "runner.json"
+        queue.alethe.atomic_write_json(path, {**queue.read_record(path), "job_empty": True})
 
     def finish(self, call, status, failure_kind=None):
         _, run_dir, _, pid = self.calls[call]
@@ -47,6 +55,7 @@ class FakeRunner:
         started = queue.alethe.timestamp(state["startedAt"])
         state["finishedAt"] = (started + dt.timedelta(seconds=2.5)).isoformat()
         queue.alethe.atomic_write_json(run_dir / "state.json", state)
+        self.drained(call)
 
 
 class QueueTest(unittest.TestCase):
@@ -351,6 +360,20 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.tasks()["G"]["state"], "succeeded")
         self.assertEqual(queue.read_record(self.directory / "queue.json")["heavy_lock"], str(lock))
 
+    def test_lock_requires_directory_parent_and_non_directory_target(self):
+        lock = self.root / "foreign.lock"
+        lock.write_text("foreign", encoding="ascii")
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            for path in (self.root, lock / "child", self.root / "absent" / "lock"):
+                with self.subTest(path=path):
+                    instance = queue.Queue(self.directory)
+                    instance.remember_heavy_lock(self.gate_policy("pass", lock=path))
+                    self.assertNotIn("heavy_lock", instance.data)
+            instance.remember_heavy_lock(self.gate_policy("pass", lock=lock))
+            self.assertEqual(instance.data["heavy_lock"], str(lock))
+            self.assertEqual(lock.read_text(encoding="ascii"), "foreign")
+
     def test_invalid_allowlist_entries_cannot_pin_the_lock(self):
         lock = self.root / "shared.lock"
         policy = self.gate_policy("unused", lock=lock)
@@ -507,6 +530,59 @@ with (cwd / "child.log").open("wb") as output:
                     finally:
                         _winapi.CloseHandle(child)
 
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_job_drain_deadline_retains_reservation(self):
+        policy = self.gate_policy("pass")
+        self.add_gate(policy)
+        real_drain = queue.drain_windows_gate_job
+
+        def stuck(job):
+            def active(handle, kind, info, size, reserved):
+                info._obj.ActiveProcesses = 1
+                return True
+
+            kernel = SimpleNamespace(TerminateJobObject=lambda *_: True, QueryInformationJobObject=active)
+            with (patch.object(queue.time, "monotonic", side_effect=[0, 1000]),
+                  patch.object(queue.time, "sleep", side_effect=AssertionError("deadline exceeded"))):
+                real_drain(SimpleNamespace(kernel=kernel, handle=job.handle))
+
+        with (patch.object(queue, "drain_windows_gate_job", side_effect=stuck),
+              self.assertRaises(queue.GateCleanupError)):
+            self.tick(gate_allowlist=policy)
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.assertFalse(self.receipts("G"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_crash_during_drain_preserves_lock_even_without_error_write(self):
+        policy = self.gate_policy("pass")
+        self.add_gate(policy)
+        snapshot = None
+
+        def crash(job):
+            nonlocal snapshot
+            snapshot = queue.read_record(self.directory / "queue.json")
+            raise OSError("query failed")
+
+        with (patch.object(queue, "drain_windows_gate_job", side_effect=crash),
+              self.assertRaises(queue.GateCleanupError)):
+            self.tick(gate_allowlist=policy)
+        queue.write_queue_state(self.directory / "queue.json", snapshot)
+        with patch.object(queue, "gate_process_birth", return_value=None):
+            self.tick(gate_allowlist=policy)
+            self.tick(gate_allowlist=policy)
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+        self.assertIn("recover G", self.tasks()["G"]["reason"])
+        self.assertFalse(self.receipts("G"))
+        token = Path(self.tasks()["G"]["run_dir"]).name
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            with self.assertRaises(ValueError):
+                instance.recover("G", token)
+            with patch.object(queue, "boot_id", return_value=uuid.uuid4().hex):
+                instance.recover("G", token)
+        self.assertFalse((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["G"]["state"], "interrupted")
+
     def test_cancelled_gate_clears_lock_and_is_not_retried(self):
         policy = self.gate_policy("raise SystemExit(0)", heavy=True)
         self.add_gate(policy)
@@ -527,7 +603,7 @@ with (cwd / "child.log").open("wb") as output:
         self.add_gate(policy)
         token = uuid.uuid4().hex
         identity = {"pid": os.getpid(), "birth": queue.gate_process_birth(os.getpid())}
-        lease = {"lock": str(lock), "token": token, "owner": identity}
+        lease = {"lock": str(lock), "token": token, "owner": identity, "cleanup": "not_started"}
         if claim_lock:
             self.assertTrue(queue.acquire_heavy_lock(lease))
         with queue.queue_lock(self.directory):
@@ -535,7 +611,7 @@ with (cwd / "child.log").open("wb") as output:
             instance.data["gate_lease"] = lease
             gate = instance.tasks["G"]
             gate.update(attempts=1, run_dir=str(self.directory / "runs" / token),
-                        attempt={"owner": identity})
+                        attempt={"owner": identity, "cleanup": "not_started"})
             instance.change(gate, "running")
         return identity
 
@@ -826,6 +902,7 @@ with (cwd / "child.log").open("wb") as output:
         self.add("A", max_attempts=1)
         self.tick()
         self.runner.births.clear()
+        self.runner.drained(0)
         # A new write without its own timestamp cannot prove a new observation.
         rollout = self.root / "profile-a/sessions/rollout-fake.jsonl"
         event = json.loads(rollout.read_text(encoding="utf-8"))
@@ -905,6 +982,7 @@ with (cwd / "child.log").open("wb") as output:
         self.tick()
         _, previous_run, _, pid = self.runner.calls[0]
         self.runner.births[pid] += 10_000_000  # identical PID, different process
+        self.runner.drained(0)
         self.tick()
         self.tick()
         self.assertEqual(len(self.runner.calls), 2)
@@ -917,6 +995,7 @@ with (cwd / "child.log").open("wb") as output:
         self.assertIs(worker["isolate"], True)
         self.assertEqual(worker["cwd"], str(self.root))
         del self.runner.births[retry_pid]
+        self.runner.drained(1)
         self.tick()
         self.tick()
         self.assertEqual(len(self.runner.calls), 2)
@@ -929,8 +1008,7 @@ with (cwd / "child.log").open("wb") as output:
         cli = [str(SCRIPT), "--dir", str(self.directory), "tick"]
         with (patch.object(sys, "argv", cli), patch.object(sys, "prefix", str(self.root / "venv")),
               patch.dict(os.environ),
-              patch.object(queue.alethe, "detach_run",
-                           side_effect=lambda plan, run_dir, *_: self.runner.launch(plan, run_dir, None)) as launch,
+              patch.object(queue.Queue, "dispatch") as launch,
               redirect_stderr(StringIO()) as errors):
             os.environ.pop(queue.alethe.WORKER_ENV_FLAG, None)
             os.environ.pop(queue.GATE_ALLOWLIST_ENV, None)
@@ -938,6 +1016,115 @@ with (cwd / "child.log").open("wb") as output:
         self.assertIn("base Python", errors.getvalue())
         self.assertEqual(self.tasks()["A"]["attempts"], 0)
         launch.assert_not_called()
+
+    def test_incident_1148_launcher_pid_switch_never_redispatches_live_runner(self):
+        self.add("A", heavy=True)
+        self.tick()
+        _, run_dir, _, launcher = self.runner.calls[0]
+        actual = launcher + 1
+        birth = self.runner.births.pop(launcher) + 10000
+        self.runner.births[actual] = birth
+        state = queue.read_record(run_dir / "state.json")
+        state.update(runnerPid=actual, startedAt=(
+            queue.alethe.timestamp(state["startedAt"]) + dt.timedelta(milliseconds=10)).isoformat())
+        queue.alethe.atomic_write_json(run_dir / "state.json", state)
+        # The old launcher left only its own birth, with no runner handshake.
+        (run_dir.parent / "runner.json").unlink()
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.tasks["A"]["attempt"].pop("runner_pid", None)
+            instance.save()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertFalse(self.receipts("A"))
+        self.assertTrue((self.directory / "heavy.lock").exists())
+
+    def test_no_retry_without_job_proof_even_if_runner_disappears(self):
+        self.add("A", heavy=True)
+        self.tick()
+        _, run_dir, _, pid = self.runner.calls[0]
+        self.runner.births.clear()
+        self.tick()
+        (run_dir / "state.json").unlink()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+        task = self.tasks()["A"]
+        self.assertEqual(task["attempt"]["runner_pid"], pid)
+        self.assertIn("recover A", task["reason"])
+        self.runner.drained(0)
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 2)
+
+    def test_legacy_interrupted_task_cannot_bypass_recovery(self):
+        self.add("A")
+        self.tick()
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            task = instance.tasks["A"]
+            task.update(state="interrupted", retry_from=task["run_dir"], attempt={})
+            instance.save()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertIn("recover A", self.tasks()["A"]["reason"])
+
+    def test_denied_probe_keeps_profile_and_lock_despite_terminal_state(self):
+        self.add("A", heavy=True)
+        self.add("B")
+        self.tick()
+        self.runner.finish(0, "succeeded")
+
+        def denied(pid):
+            raise PermissionError
+
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).tick(self.runner.launch, denied)
+        self.assertIn("recover A", self.tasks()["A"]["reason"])
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.assertEqual(len(self.runner.calls), 1)
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+
+    def test_legacy_identity_requires_explicit_recovery_after_reboot(self):
+        self.add("A", heavy=True)
+        self.tick()
+        _, run_dir, _, _ = self.runner.calls[0]
+        (run_dir.parent / "runner.json").unlink()
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.tasks["A"]["attempt"] = {"reserved_at": queue.alethe.now_iso()}
+            instance.save()
+            instance.tick(self.runner.launch, lambda pid: self.fail("legacy PID is not proof"))
+        self.assertIn("recover A", self.tasks()["A"]["reason"])
+        cli = [str(SCRIPT), "--dir", str(self.directory), "recover", "A", "--attempt", run_dir.parent.name]
+        with (patch.object(sys, "argv", cli), patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+              patch.object(queue, "boot_id", return_value=queue.boot_id()) as boot,
+              redirect_stderr(StringIO())):
+            self.assertEqual(queue.main(), 2)
+            self.assertTrue((self.directory / "heavy.lock").exists())
+            boot.return_value = uuid.uuid4().hex
+            cli[-1] = uuid.uuid4().hex
+            self.assertEqual(queue.main(), 2)
+            cli[-1] = run_dir.parent.name
+            self.assertEqual(queue.main(), 0)
+            self.assertEqual(queue.main(), 2)
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 2)
+
+    def test_two_profiles_cannot_write_the_same_worktree(self):
+        plan = queue.read_record(self.plan)
+        plan["workers"][0]["isolate"] = False
+        queue.alethe.atomic_write_json(self.plan, plan)
+        self.add("A")
+        self.add("B", "profile-b")
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertIn("worktree", self.tasks()["B"]["reason"])
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 2)
 
     def test_legacy_launcher_birth_cannot_release_a_live_runner_slot(self):
         self.add("A", heavy=True)
@@ -960,7 +1147,8 @@ with (cwd / "child.log").open("wb") as output:
 
         self.runner.births[runner_pid] = runner_birth + 10_000_000
         self.tick()
-        self.assertEqual((self.tasks()["A"]["attempts"], len(self.runner.calls)), (2, 2))
+        self.assertEqual((self.tasks()["A"]["attempts"], len(self.runner.calls)), (1, 1))
+        self.assertIn("recover A", self.tasks()["A"]["reason"])
 
     def test_recovers_reservation_when_tick_dies_before_recording_birth(self):
         self.add("A")
@@ -1023,6 +1211,7 @@ with (cwd / "child.log").open("wb") as output:
         heavy.unlink()
         heavy.write_text(token, encoding="ascii")
         self.runner.births.clear()
+        self.runner.drained(0)
         self.tick()
         self.assertEqual(self.tasks()["A"]["state"], "interrupted")
         self.assertEqual(heavy.read_text(encoding="ascii"), token)
@@ -1335,19 +1524,76 @@ with (cwd / "child.log").open("wb") as output:
             self.assertEqual(os.environ["GEMINI_API_KEY"], "fake")
 
     @unittest.skipUnless(os.name == "nt", "Windows process identity")
+    def test_supervisor_gets_real_runner_identity_and_drains_its_child(self):
+        script = self.root / "tools/alethe-queue/queue.py"
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, script)
+        runner = self.root / ".agents/skills/alethe/scripts/orchestrate.py"
+        runner.parent.mkdir(parents=True)
+        # Exercise run_batch and its thread pool without invoking an agent or reading real quotas.
+        runner.write_text(f"""
+import runpy
+globals().update(runpy.run_path({str(queue.RUNNER)!r}))
+def synthetic_worker(worker, run_id, run_dir, *args):
+    child = subprocess.Popen([sys.executable, "-I", "-c", "from threading import Event; Event().wait(30)"])
+    (run_dir / "child").write_text(str(child.pid))
+    return {{"status": "succeeded", "failureKind": None}}
+run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: None,
+                             quota_samples=lambda *_: [])
+""", encoding="utf-8")
+        payload = queue.read_record(self.plan)
+        payload["workers"][0]["provider"] = "codex"
+        queue.alethe.atomic_write_json(self.plan, payload)
+        self.add("A", heavy=True)
+        policy = self.root / "policy.json"
+        queue.alethe.atomic_write_json(policy, queue.alethe.DEFAULT_POLICY)
+        launched = []
+        popen = subprocess.Popen
+
+        def capture(*args, **kwargs):
+            launched.append(popen(*args, **kwargs))
+            return launched[-1]
+
+        with (patch.object(queue, "SCRIPT", script), patch.object(sys, "executable", sys._base_executable),
+              patch.object(subprocess, "Popen", side_effect=capture),
+              patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: "", "ALETHE_ORCHESTRATE_POLICY": str(policy)}),
+              queue.queue_lock(self.directory)):
+            queue.Queue(self.directory).tick()
+        supervisor, = launched
+        supervisor.wait(timeout=20)
+        run_dir = Path(self.tasks()["A"]["run_dir"])
+        folder = run_dir.parent
+        errors = (run_dir / queue.alethe.RUNNER_STDERR_FILE).read_text(encoding="utf-8")
+        log = (run_dir / queue.alethe.RUNNER_STDOUT_FILE).read_text(encoding="utf-8")
+        self.assertEqual(supervisor.returncode, 0, errors + log)
+        identity = queue.read_record(folder / "runner.json")
+        self.assertNotEqual(identity["pid"], supervisor.pid)
+        self.assertEqual(identity["pid"], queue.read_record(run_dir / "state.json")["runnerPid"])
+        self.assertGreater(identity["birth"], 0)
+        self.assertIs(identity["job_empty"], True)
+        self.assertIsNone(queue.windows_process_birth(int((run_dir / "child").read_text())))
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).tick(gates_only=True)
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+        self.assertFalse((self.directory / "heavy.lock").exists())
+        with (patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+              patch.object(queue.alethe, "run_batch") as batch, patch.object(sys, "prefix", sys.base_prefix)):
+            with self.assertRaises(ValueError):
+                queue.run_plan_process("_runner", folder / "plan.json", policy)
+            batch.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows process identity")
     def test_native_process_identity_and_pythonw_handshake(self):
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        pythonw = Path(sys._base_executable).with_name("pythonw.exe")
         if not pythonw.is_file():
             self.skipTest("pythonw is unavailable")
-        attempt = {"reserved_at": queue.alethe.now_iso()}
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         with subprocess.Popen(
             [str(pythonw), "-c", "import sys; sys.stdout.write(sys.stdin.read(1))"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
         ) as child:
             try:
-                state = {"runnerPid": child.pid, "startedAt": queue.alethe.now_iso()}
-                self.assertIsNotNone(queue.runner_birth(state, attempt, queue.windows_process_birth))
+                self.assertIsNotNone(queue.windows_process_birth(child.pid))
                 output, _ = child.communicate(b"1", timeout=5)
                 self.assertEqual(output, b"1")
                 self.assertEqual(child.returncode, 0)
@@ -1356,6 +1602,7 @@ with (cwd / "child.log").open("wb") as output:
                 if child.poll() is None:
                     child.kill()
 
+    @patch.object(sys, "prefix", sys.base_prefix)
     def test_status_schedule_reads_xml_from_schtasks(self):
         name, marker = queue.schedule_identity(self.directory)
         task = queue.schedule_xml(self.directory, marker, "S-1-5-21-1", Path("Lia-\u00e1.exe"))
@@ -1387,6 +1634,24 @@ with (cwd / "child.log").open("wb") as output:
                 self.assertEqual(json.loads(stdout.getvalue())["schedule"], "installed")
                 tool.assert_called_once_with("schtasks.exe", "/Query", "/TN", name, "/XML")
 
+    @unittest.skipUnless(os.name == "nt", "Windows venv redirector")
+    def test_schedule_refuses_venv_before_xml_or_apply_for_plans_only(self):
+        policy = self.gate_policy("pass")
+        with patch.object(sys, "prefix", sys.base_prefix):
+            xml = queue.schedule_xml(self.directory, queue.schedule_identity(self.directory)[1],
+                                     "sid", Path(sys.executable).with_name("pythonw.exe"))
+        with (patch.object(sys, "prefix", str(self.root / "venv")),
+              patch.object(queue, "system_tool", return_value=subprocess.CompletedProcess(
+                  [], 0, ET.tostring(xml))) as tool):
+            with self.assertRaisesRegex(ValueError, "base Python"):
+                queue.schedule_xml(self.directory, "marker", "sid", Path("pythonw.exe"))
+            for apply in (False, True):
+                with self.subTest(apply=apply), self.assertRaisesRegex(ValueError, "base Python"):
+                    queue.schedule(self.directory, "install-schedule", apply)
+            self.assertIn("--gates-only", queue.schedule(self.directory, "install-schedule", gate_allowlist=policy))
+            tool.assert_not_called()
+
+    @patch.object(sys, "prefix", sys.base_prefix)
     def test_schedule_uses_xml_and_refuses_foreign_task(self):
         name, marker = queue.schedule_identity(self.directory)
         pythonw = Path("pythonw.exe")
@@ -1462,6 +1727,7 @@ with (cwd / "child.log").open("wb") as output:
             self.assertEqual(queue.main(), 2)
 
     @unittest.skipUnless(os.name == "nt", "scheduled tick requires Windows")
+    @patch.object(sys, "prefix", sys.base_prefix)
     def test_schedule_without_policy_pins_plan_mode_despite_later_environment(self):
         root = queue.schedule_xml(self.directory, "marker", "sid", Path("pythonw.exe"))
         arguments = root.findtext("Actions/Exec/Arguments")

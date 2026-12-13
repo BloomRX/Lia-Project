@@ -7,7 +7,23 @@ Use Python com `pythonw.exe` na mesma instalação. Na raiz do repositório, use
 - `status` exibe a fila. `block ID` e `unblock ID` controlam tarefas pendentes. A fila reserva um slot por perfil. Planos pesados reservam `<fila-privada>/heavy.lock` antes do despacho e o retêm até a saída do runner, inclusive se o tick cair. Um lock externo adia o despacho até o dono removê-lo. Aguarde o fim dos planos pesados já em execução antes de atualizar uma fila antiga.
 - `install-schedule` mostra o XML. `install-schedule --apply` registra um tick oculto a cada cinco minutos na sessão do usuário atual. A ação fixa o modo e o caminho da allowlist informada pela opção ou pelo ambiente na instalação. A instalação compara executável, argumentos e diretório de trabalho com o XML retornado pelo agendador, inclusive para uma tarefa já instalada. Uma ação antiga ou divergente exige remoção explícita pelo operador antes de reinstalar. `status --schedule` consulta o marcador de propriedade via XML e `remove-schedule` usa esse marcador para identificar a tarefa.
 
-Use um diretório local privado fora do Git para `queue.json`, `events.jsonl` e os artefatos de execução. Use planos e checkpoints de confiança, mantenha o checkout disponível para o agendador e rode o tick fora de um worker Alethe.
+Use um diretório local privado fora do Git para `queue.json`, `events.jsonl` e os artefatos de execução. Mantenha a fila no mesmo computador. Use planos e checkpoints de confiança, mantenha o checkout disponível para o agendador e rode o tick fora de um worker Alethe.
+
+### Agendamentos existentes
+
+Para planos, tanto a prévia XML quanto o registro exigem o Python base. Uma tarefa antiga que aponta para o venv continuará falhando até a reinstalação. Com a fila ociosa, use o Python base e a mesma opção `--dir` em cada comando. Confira `status --schedule`, execute `remove-schedule`, confira a ação com `install-schedule` e registre com `install-schedule --apply`. Deixe `ALETHE_QUEUE_GATE_ALLOWLIST` sem valor para planos. O agendamento exclusivo de gates com allowlist continua aceitando venv.
+
+### Recuperação de tentativas
+
+Cada plano tem um supervisor destacado que cria o runner suspenso em um Job Object. O runner confirma seu próprio PID e horário de criação em `runs/<tentativa>/runner.json` antes de executar os workers. O supervisor registra `job_empty` somente após a saída do runner e a drenagem do Job. O tick exige essa confirmação para concluir ou retomar o plano, inclusive após recusa de franquia durante a execução. Na mesma fila, planos que escrevem sem isolamento no mesmo worktree aguardam a liberação do escritor anterior.
+
+Se faltar prova, `status` mantém a reserva em `running` e mostra o motivo e o comando em `reason`. Aguarde a conclusão e rode outro `tick`. Se a dúvida persistir, inclusive em registros antigos sem identidade confirmada, faça o seguinte.
+
+1. Rode `tick` para registrar a inicialização atual do Windows e consulte `status`. Preserve as alterações e o checkpoint.
+2. Quando for seguro interromper os trabalhos locais, use **Reiniciar** no Windows.
+3. Na mesma máquina, execute `python tools/alethe-queue/queue.py --dir <fila-privada> recover <ID> --attempt <tentativa>` com os valores de `reason`. A fila exige a mesma tentativa e uma nova identificação de inicialização do Windows. A recuperação registra uma interrupção e preserva o limite de tentativas. O próximo `tick` reavalia o despacho.
+
+O desaparecimento de um PID, a reutilização de um PID e um arquivo de estado ausente não comprovam a saída dos descendentes. Preserve os locks e os arquivos da tentativa durante a recuperação.
 
 ## Registro de tentativas
 
@@ -69,7 +85,7 @@ O diretório do lock deve existir em um volume local com suporte a hard links. P
 
 Consulte `status` e `events.jsonl` para ver o recibo da execução. O SHA e o indicador de alterações locais são coletados antes do processo iniciar. Declare os caminhos absolutos esperados em `evidence_paths`. O `gate.log` privado reúne stdout e stderr. Em falhas, o diagnóstico registra as últimas 12 linhas completas disponíveis nos últimos 8 KiB. Cada linha aparece somente se corresponder a um literal público declarado em `diagnostic_lines`. As demais aparecem como `[output withheld]`.
 
-Somente código zero dentro do prazo libera dependentes. Antes de publicar o resultado ou liberar o lock, o tick encerra os processos que restam no Job Object do Windows e confirma que ele está vazio. Se a confirmação falhar, o lock fica reservado para revisão do operador. Após uma queda, o tick verifica a existência e a data de criação dos processos registrados. Com a morte comprovada, devolve o gate à fila se houver tentativas restantes. Um lock órfão só é retirado quando corresponde ao arquivo criado pela própria fila. Locks antigos sem prova de propriedade exigem intervenção do operador. Cancelamento explícito encerra a tarefa.
+Somente código zero dentro do prazo libera dependentes. O tick grava a limpeza pendente antes de liberar o processo suspenso. Antes de publicar o resultado ou devolver o slot, encerra os processos restantes no Job e aguarda até cinco segundos pela confirmação de zero processos ativos. Em erro ou prazo esgotado, o tick retorna 2 e preserva o lock sem publicar resultado. Após uma queda, a retomada automática exige prova de que o processo não iniciou ou de que o Job ficou vazio, além da saída dos processos registrados. Na dúvida, siga a recuperação acima. Um lock órfão só é retirado quando corresponde ao arquivo criado pela própria fila. Cancelamento explícito encerra a tarefa.
 
 Uma entrada pode declarar `correction_gate` com o ID de outra entrada sem correção própria. Em caso de falha ou timeout, a fila cadastra essa correção uma vez para um tick posterior. O limite total `max_attempts` inclui o gate original, as tentativas interrompidas e a correção. A correção tem seu próprio recibo. Uma aprovação do gate original continua exigindo um resultado com código zero desse gate.
 
