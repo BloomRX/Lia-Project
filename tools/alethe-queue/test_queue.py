@@ -142,8 +142,10 @@ class QueueTest(unittest.TestCase):
             ["git", "rev-parse", "HEAD"], cwd=self.cwd, text=True).strip())
         self.assertEqual(dispatch["dirty"], bool(subprocess.check_output(
             ["git", "--no-optional-locks", "status", "--porcelain=v1"], cwd=self.cwd)))
-        self.assertEqual(dispatch["argv"][-1], script)
-        self.assertEqual(dispatch["log"], gate["log"])
+        self.assertEqual(dispatch["log"], f'runs/{dispatch["attempt_id"]}/gate.log')
+        for record in (dispatch, receipt):
+            self.assertTrue({"argv", "cwd", "evidence_paths", "diagnostic"}.isdisjoint(record))
+            self.assertNotIn(str(self.root), str(record))
         self.assertEqual(receipt["exit_code"], 0)
         self.assertIsNone(receipt["profile"])
         self.assertIsNone(receipt["workers"])
@@ -205,6 +207,15 @@ class QueueTest(unittest.TestCase):
         }]}), encoding="utf-8")
         self.assertEqual(queue.resolved_workers(run_dir),
                          [{"id": "a", "provider": "codex", "model": "gpt-test", "effort": "medium"}])
+
+    def test_allowlist_heavy_lock_is_remembered_for_plans(self):
+        lock = self.root / "shared.lock"
+        allowlist = self.root / "allowlist.json"
+        allowlist.write_text(json.dumps({"version": 1, "heavy_lock": str(lock), "gates": {}}), encoding="utf-8")
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.remember_heavy_lock(str(allowlist))
+            self.assertEqual(queue.Queue(self.directory).data["heavy_lock"], str(lock))
 
     def test_queued_plan_cannot_supply_a_custom_executable(self):
         plan = json.loads(self.plan.read_text(encoding="utf-8"))
@@ -662,10 +673,132 @@ class QueueTest(unittest.TestCase):
         self.tick()
         self.assertEqual([self.tasks()[name]["state"] for name in "ABC"],
                          ["running", "queued", "running"])
+        with self.assertRaises(FileExistsError):
+            with heavy.open("x"):
+                pass
+        _, run_dir, _, pid = self.runner.calls[1]
+        birth = self.runner.births[pid]
         self.runner.finish(1, "timed_out")
+        self.runner.births[pid] = birth  # result is durable before the runner exits
+        self.tick()
+        self.assertTrue(heavy.exists())
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        del self.runner.births[pid]
         self.tick()
         self.assertEqual([self.tasks()[name]["state"] for name in "ABC"],
                          ["timeout", "running", "running"])
+        self.runner.finish(2, "succeeded")
+        self.tick()
+        self.assertFalse(heavy.exists())
+
+    def test_heavy_plan_recovers_after_tick_dies_without_touching_foreign_lock(self):
+        self.add("A", heavy=True, max_attempts=1)
+        heavy = self.directory / "heavy.lock"
+
+        def interrupted_tick(plan, run_dir, profile):
+            self.runner.launch(plan, run_dir, profile)
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt), queue.queue_lock(self.directory):
+            queue.Queue(self.directory).tick(interrupted_tick, self.runner.births.get)
+        token = heavy.read_text(encoding="ascii")
+        self.tick()
+        self.assertEqual(heavy.read_text(encoding="ascii"), token)
+        heavy.unlink()
+        heavy.write_text(token, encoding="ascii")
+        self.runner.births.clear()
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "interrupted")
+        self.assertEqual(heavy.read_text(encoding="ascii"), token)
+
+    def test_heavy_plan_defers_when_external_owner_wins_publication_race(self):
+        self.add("A", heavy=True)
+        heavy = self.directory / "heavy.lock"
+        link = os.link
+
+        def external_wins(src, dest):
+            self.assertEqual(dest, heavy)
+            with heavy.open("x", encoding="ascii") as owner:
+                owner.write("external")
+            link(src, dest)
+
+        with patch.object(queue.os, "link", side_effect=external_wins):
+            self.tick()
+        self.assertEqual(self.tasks()["A"]["attempts"], 0)
+        self.assertFalse(self.runner.calls)
+        self.assertEqual(heavy.read_text(encoding="ascii"), "external")
+
+    def test_heavy_plan_recovers_reservation_interrupted_before_dispatch(self):
+        self.add("A", heavy=True)
+        acquire = queue.acquire_heavy_lock
+
+        def crash_after_link(lease):
+            self.assertTrue(acquire(lease))
+            raise KeyboardInterrupt
+
+        with patch.object(queue, "acquire_heavy_lock", side_effect=crash_after_link):
+            with self.assertRaises(KeyboardInterrupt):
+                self.tick()
+        self.assertEqual(self.tasks()["A"]["attempts"], 0)
+        self.assertFalse(self.runner.calls)
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    def test_events_rebuild_from_durable_history_before_dependent_runs(self):
+        self.add("A")
+        self.add("B", depends_on=["A"])
+        self.tick()
+        self.runner.finish(0, "succeeded")
+        log = self.directory / "events.jsonl"
+        with patch.object(queue.alethe, "atomic_write_text", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.tick()
+        self.assertEqual(queue.read_record(self.directory / "queue.json")["tasks"]["A"]["state"], "succeeded")
+        self.assertFalse(self.receipts("A"))
+        log.write_text("partial json", encoding="utf-8")
+        launch = self.runner.launch
+
+        def check_receipt(*args):
+            self.assertEqual(len(self.receipts("A")), 1)
+            launch(*args)
+
+        with patch.object(self.runner, "launch", side_effect=check_receipt):
+            self.tick()
+        expected = log.read_bytes()
+        log.unlink()
+        self.tick()
+        self.assertEqual(log.read_bytes(), expected)
+        self.tick()
+        self.assertEqual(log.read_bytes(), expected)
+
+    def test_legacy_gate_receipts_drop_private_fields_when_rebuilt(self):
+        policy = self.gate_policy("raise SystemExit(0)")
+        self.add_gate(policy)
+        state_file = self.directory / "queue.json"
+        data = queue.read_record(state_file)
+        attempt = uuid.uuid4().hex
+        legacy = {"event": "dispatch", "id": "G", "at": queue.alethe.now_iso(), "attempt_id": attempt,
+                  "argv": ["opaque-secret-sentinel"], "cwd": str(self.root),
+                  "log": str(self.directory / "runs" / attempt / "gate.log"),
+                  "evidence_paths": [str(self.root / "evidence.txt")]}
+        data.pop("event_sequence")
+        gate = data["tasks"]["G"]
+        gate["history"][0].pop("sequence")
+        gate["history"].append(legacy)
+        gate["argv"] = legacy["argv"]
+        queue.alethe.atomic_write_json(state_file, data)
+        log = self.directory / "events.jsonl"
+        log.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+        self.tick()
+        self.assertNotIn("opaque-secret-sentinel", state_file.read_text(encoding="utf-8"))
+        receipts = log.read_text(encoding="utf-8")
+        self.assertNotIn("opaque-secret-sentinel", receipts)
+        self.assertNotIn(json.dumps(str(self.root)), receipts)
+        dispatch, = self.dispatches()
+        self.assertEqual(dispatch["log"], f"runs/{attempt}/gate.log")
 
     def test_refuses_default_or_empty_codex_home(self):
         for home in (" ", str(Path.home() / ".codex"), str(Path.home() / ".codex" / ".." / ".codex")):
@@ -811,6 +944,43 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.tasks()["A"]["state"], "queued")
         self.assertEqual(self.tasks()["A"]["attempts"], 0)
 
+    def test_quota_refusal_backs_off_across_ticks_and_tasks_for_same_profile(self):
+        self.add("A")
+        self.add("B")
+        self.add("C", "profile-b")
+        now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        launch_runner = self.runner.launch
+        refused = []
+
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        def launch(plan, run_dir, profile):
+            if profile.name == "profile-a":
+                refused.append(now)
+                raise queue.alethe.PlanError("at or past the quota stop line")
+            launch_runner(plan, run_dir, profile)
+
+        with patch.object(queue.dt, "datetime", Clock):
+            with patch.object(self.runner, "launch", side_effect=launch):
+                self.tick()
+                now += dt.timedelta(minutes=5)
+                self.tick()
+                self.assertEqual(len(refused), 1)
+                now += dt.timedelta(minutes=5)
+                self.tick()
+                self.assertEqual(len(refused), 2)
+                now += dt.timedelta(minutes=10)
+                self.tick()
+                self.assertEqual(len(refused), 2)
+                now += dt.timedelta(minutes=10)
+                self.tick()
+                self.assertEqual(len(refused), 3)
+        self.assertEqual(self.tasks()["B"]["attempts"], 0)
+        self.assertEqual(self.tasks()["C"]["state"], "running")
+
     def test_runner_quota_refusal_uses_another_candidate(self):
         self.add("A", ["profile-a", "profile-b"])
         self.tick()
@@ -925,6 +1095,69 @@ class QueueTest(unittest.TestCase):
         with patch.object(queue, "system_tool") as tool:
             self.assertIn("CURRENT_USER_SID", queue.schedule(self.directory, "install-schedule"))
             tool.assert_not_called()
+
+    def test_schedule_cli_pins_allowlist_and_validates_created_and_existing_actions(self):
+        self.directory.mkdir()
+        policy = self.root / "política com espaços.json"
+        policy.write_text('{"version":1,"gates":{}}', encoding="utf-8")
+        pythonw = self.root / "pythonw.exe"
+        pythonw.touch()
+        installed = None
+
+        def scheduler(tool, command, *args):
+            nonlocal installed
+            if tool == "whoami.exe":
+                return subprocess.CompletedProcess([], 0, b'"test","S-1-5-21-1"')
+            if command == "/Create":
+                self.assertIsNone(installed)
+                installed = ET.parse(args[-1]).getroot()
+                return subprocess.CompletedProcess([], 0)
+            self.assertEqual(command, "/Query")
+            return subprocess.CompletedProcess([], int(installed is None),
+                                               ET.tostring(installed) if installed is not None else b"")
+
+        cli = ["queue.py", "--dir", str(self.directory), "--gate-allowlist", str(policy),
+               "install-schedule", "--apply"]
+        with (patch.object(sys, "argv", cli), patch.object(sys, "executable", str(pythonw)),
+              patch.object(queue, "system_tool", side_effect=scheduler),
+              patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+              redirect_stdout(StringIO()), redirect_stderr(StringIO()) as stderr):
+            self.assertEqual(queue.main(), 0, stderr.getvalue())
+            action = installed.find(f"{{{queue.NS}}}Actions/{{{queue.NS}}}Exec")
+            arguments = action.find(f"{{{queue.NS}}}Arguments")
+            self.assertEqual(arguments.text, subprocess.list2cmdline(
+                ["-B", str(queue.SCRIPT), "--dir", str(self.directory),
+                 "--gate-allowlist", str(policy), "tick", "--gates-only"]))
+            self.assertEqual(queue.main(), 0)
+            arguments.text = "tick"
+            self.assertEqual(queue.main(), 2)
+
+        def alter_on_create(tool, command, *args):
+            result = scheduler(tool, command, *args)
+            if command == "/Create":
+                installed.find(f".//{{{queue.NS}}}Command").text = "foreign.exe"
+            return result
+
+        installed = None
+        with (patch.object(sys, "argv", cli), patch.object(sys, "executable", str(pythonw)),
+              patch.object(queue, "system_tool", side_effect=alter_on_create),
+              patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+              redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+            self.assertEqual(queue.main(), 2)
+
+    @unittest.skipUnless(os.name == "nt", "scheduled tick requires Windows")
+    def test_schedule_without_policy_pins_plan_mode_despite_later_environment(self):
+        root = queue.schedule_xml(self.directory, "marker", "sid", Path("pythonw.exe"))
+        arguments = root.findtext("Actions/Exec/Arguments")
+        self.assertEqual(arguments, subprocess.list2cmdline(
+            ["-B", str(queue.SCRIPT), "--dir", str(self.directory), "--gate-allowlist", "", "tick"]))
+        cli = ["queue.py", "--dir", str(self.directory), "--gate-allowlist", "", "tick"]
+        with (patch.object(sys, "argv", cli),
+              patch.dict(os.environ, {queue.GATE_ALLOWLIST_ENV: str(self.root / "later.json"),
+                                      queue.alethe.WORKER_ENV_FLAG: ""}),
+              patch.object(queue.Queue, "tick") as tick, redirect_stderr(StringIO())):
+            self.assertEqual(queue.main(), 0)
+            tick.assert_called_once_with(gate_allowlist=None, gates_only=False)
 
 
 if __name__ == "__main__":

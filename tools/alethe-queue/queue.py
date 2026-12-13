@@ -75,7 +75,7 @@ def read_record(path):
         return None
 
 
-def gate_definition(directory, allowlist, gate_id):
+def gate_allowlist_path(directory, allowlist):
     if allowlist is None:
         raise ValueError("operator gate allowlist required")
     specified = Path(allowlist)
@@ -86,6 +86,12 @@ def gate_definition(directory, allowlist, gate_id):
     if (Path(os.path.abspath(specified)).is_relative_to(queue_root)
             or path.is_relative_to(queue_root) or not path.is_file()):
         raise ValueError("gate allowlist must be a file outside the queue")
+    return path
+
+
+def gate_definition(directory, allowlist, gate_id):
+    path = gate_allowlist_path(directory, allowlist)
+    queue_root = directory.resolve()
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if (not isinstance(data, dict) or type(data.get("version")) is not int
             or data["version"] != 1 or not isinstance(data.get("gates"), dict)):
@@ -315,7 +321,7 @@ def release_heavy_lock(lease):
         with marker.open("rb") as handle:
             if handle.read(33) != lease["token"].encode("ascii"):
                 return
-        expected = marker.lstat()
+            expected = os.fstat(handle.fileno())
     except FileNotFoundError:
         return
     try:
@@ -384,8 +390,8 @@ def gate_diagnostic(log, public_lines):
     return [line if line in public_lines else "[output withheld]" for line in lines]
 
 
-def write_gate_state(path, data):
-    """Flush the restart journal before any lock or suspended process can become active."""
+def write_queue_state(path, data):
+    """Flush the queue journal before publishing receipts or starting a process."""
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with staged.open("x", encoding="utf-8") as handle:
@@ -582,7 +588,7 @@ def assess_quota(sample, now, cost):
     return (rank, windows), None
 
 
-def select_profile(task, cost, now, busy, quota_blocked, samples):
+def select_profile(task, cost, now, busy, quota_blocked, samples, backoff):
     homes = task.get("codex_homes", [task["env"].get("CODEX_HOME")])
     eligible = []
     reasons = []
@@ -596,6 +602,10 @@ def select_profile(task, cost, now, busy, quota_blocked, samples):
             continue
         if profile in quota_blocked:
             reasons.append("runner quota")
+            continue
+        retry = backoff.get("codex-" + profile_key(profile)[:16])
+        if retry and alethe.timestamp(retry["until"]) > now:
+            reasons.append("runner quota until " + retry["until"])
             continue
         if profile not in samples:
             try:
@@ -724,8 +734,8 @@ def resolved_workers(run_dir):
         model = entry.get("model")
         effort = entry.get("effort")
         if provider == "custom" and entry.get("command") == "codex":
-            # Custom Codex plans carry model and effort in the command line.
             provider = "codex"
+            # Only the model label (filtered below) and enumerated effort are recorded.
             args = entry.get("args") if isinstance(entry.get("args"), list) else []
             for flag, value in zip(args, args[1:]):
                 if flag in ("-m", "--model"):
@@ -759,19 +769,54 @@ class Queue:
                 or not isinstance(self.data.get("tasks"), dict)):
             raise ValueError("invalid queue format or version")
         self.tasks = self.data["tasks"]
+        self.event_sequence = self.data.get("event_sequence", 0)
+        migrated = False
+        for task in self.tasks.values():
+            if task.get("kind") != "gate":
+                continue
+            if "argv" in task:
+                del task["argv"]
+                migrated = True
+            for event in task["history"]:
+                for field in ("argv", "cwd", "evidence_paths", "diagnostic"):
+                    if field in event:
+                        del event[field]
+                        migrated = True
+                if "log" in event:
+                    attempt_id = event.get("attempt_id") or ""
+                    label = f"runs/{attempt_id}/gate.log" if re.fullmatch(r"[0-9a-f]{32}", attempt_id) else None
+                    if event["log"] != label:
+                        event["log"] = label
+                        migrated = True
+        if migrated:
+            self.save()
+        self.rebuild_events()
+
+    def rebuild_events(self):
+        path = self.directory / "events.jsonl"
+        events = sorted(
+            (event for task in self.tasks.values() for event in task["history"]),
+            key=lambda event: (event.get("sequence", 0), event.get("at", "")),
+        )
+        content = "".join(json.dumps(event) + "\n" for event in events)
+        if path.exists():
+            if path.read_bytes().replace(b"\r\n", b"\n") == content.encode("utf-8"):
+                return
+        elif not content:
+            return
+        alethe.atomic_write_text(path, content)
 
     def event(self, task, kind, **details):
-        event = {"at": alethe.now_iso(), "id": task["id"], "event": kind, **details}
+        self.event_sequence += 1
+        self.data["event_sequence"] = self.event_sequence
+        event = {"at": alethe.now_iso(), "id": task["id"], "event": kind,
+                 "sequence": self.event_sequence, **details}
         task["history"].append(event)
-        self.save(durable=task.get("kind") == "gate")
-        with (self.directory / "events.jsonl").open("a", encoding="utf-8") as log:
-            log.write(json.dumps(event) + "\n")
+        self.save()
+        self.rebuild_events()
 
-    def save(self, *, durable=False):
-        if durable:
-            write_gate_state(self.path, self.data)
-        else:
-            alethe.atomic_write_json(self.path, self.data)
+    def save(self):
+        write_queue_state(self.path, self.data)
 
     def change(self, task, state, reason=None, **details):
         if not details and (task["state"], task["reason"]) == (state, reason):
@@ -790,10 +835,19 @@ class Queue:
         if profile is not None:
             after = quota_after(Path(task["env"]["CODEX_HOME"]), attempt.get("reserved_at"))
         state = result
+        backoff = self.data.get("quota_backoff", {})
         if result == "quota":
             task["attempts"] -= 1
             state = "interrupted" if task["retry_from"] else "queued"
             reason = "runner quota"
+            previous = backoff.get(profile, {}).get("minutes", 5)
+            minutes = min(120, 2 * previous)
+            until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes)
+            self.data.setdefault("quota_backoff", {})[profile] = {
+                "minutes": minutes, "until": until.isoformat(),
+            }
+        elif result == "succeeded":
+            backoff.pop(profile, None)
         self.change(task, state, reason, attempt_id=run_dir.name if gate else run_dir.parent.name,
                     profile=profile, quota_before=attempt.get("quota_before", quota_snapshot({})),
                     quota_after=after, workers=None if gate else resolved_workers(run_dir),
@@ -848,7 +902,7 @@ class Queue:
     def clear_gate_lease(self):
         release_heavy_lock(self.data["gate_lease"])
         del self.data["gate_lease"]
-        self.save(durable=True)
+        self.save()
 
     def recover_gate_lease(self):
         lease = self.data.get("gate_lease")
@@ -857,6 +911,24 @@ class Queue:
         child = lease.get("child")
         if process_is_gone(lease.get("owner")) and (child is None or process_is_gone(child)):
             self.clear_gate_lease()
+
+    def plan_owns_lease(self, task):
+        lease = self.data.get("plan_lease")
+        return (lease is not None and task["id"] == lease["task"]
+                and task["run_dir"] is not None and Path(task["run_dir"]).parent.name == lease["token"])
+
+    def recover_plan_lease(self):
+        lease = self.data.get("plan_lease")
+        if lease is None:
+            return
+        task = self.tasks[lease["task"]]
+        if task["state"] == "running" and self.plan_owns_lease(task):
+            return
+        # The queue lock has excluded the reserving tick. A runner cannot have
+        # started without a durable dispatch matching the lease's token.
+        release_heavy_lock(lease)
+        del self.data["plan_lease"]
+        self.save()
 
     def dispatch_gate(self, task, allowlist):
         try:
@@ -890,7 +962,7 @@ class Queue:
         owner = {"pid": os.getpid(), "birth": birth}
         lease = {"lock": gate["heavy_lock"], "token": run_dir.name, "owner": owner}
         self.data["gate_lease"] = lease
-        self.save(durable=True)
+        self.save()
         try:
             try:
                 acquired = acquire_heavy_lock(lease)
@@ -903,12 +975,11 @@ class Queue:
             task.update(run_dir=str(run_dir), log=str(log), attempts=task["attempts"] + 1,
                         state="running", reason=None, exit_code=None, diagnostic=None,
                         attempt={"owner": owner, "reserved_at": alethe.now_iso()},
-                        commit=commit, dirty=dirty, argv=gate["argv"], cwd=gate["cwd"],
+                        commit=commit, dirty=dirty, cwd=gate["cwd"],
                         evidence_paths=gate["evidence_paths"])
             self.event(task, "dispatch", attempt=task["attempts"], gate_id=task["gate_id"],
                        gate_digest=task["gate_digest"], attempt_id=run_dir.name,
-                       commit=commit, dirty=dirty, argv=gate["argv"], cwd=gate["cwd"],
-                       log=str(log), evidence_paths=gate["evidence_paths"])
+                       commit=commit, dirty=dirty, log=log.relative_to(self.directory).as_posix())
             started = time.monotonic()
 
             def record_child(pid):
@@ -916,7 +987,7 @@ class Queue:
                 if birth is not None:
                     child = {"pid": pid, "birth": birth}
                     lease["child"] = task["attempt"]["child"] = child
-                    self.save(durable=True)
+                    self.save()
                 elif os.name == "nt":
                     raise ValueError("gate child identity unavailable")
 
@@ -940,7 +1011,7 @@ class Queue:
                 task["diagnostic"] = gate_diagnostic(log, gate["diagnostic_lines"])
                 self.enqueue_correction(task, gate, allowlist)
             self.finish_attempt(task, state, duration=duration, reason=reason,
-                                exit_code=task["exit_code"], diagnostic=task["diagnostic"],
+                                exit_code=task["exit_code"],
                                 correction_task=task.get("correction_task"))
         finally:
             self.clear_gate_lease()
@@ -989,19 +1060,33 @@ class Queue:
         self.change(task, "blocked" if enabled else state, "manual" if enabled else None)
 
     def reconcile(self, task, probe):
+        try:
+            result, state = self.runner_result(task, probe)
+        except (OSError, ValueError, KeyError, TypeError):
+            self.change(task, "running", "runner state or process identity unavailable")
+            return
+        if result is None:
+            return
+        if result == "interrupted":
+            task["retry_from"] = task["run_dir"]
+        self.finish_attempt(task, result, run_state=state)
+
+    def runner_result(self, task, probe):
         run_dir = Path(task["run_dir"])
         state = read_record(run_dir / "state.json")
         if state is None:
+            # The detached runner cannot start work until its state is published
+            # and the launching tick sends the handshake over stdin.
             result = "interrupted"
         else:
             status = state["status"]
-            if status == "running":
+            if status == "running" or self.plan_owns_lease(task):
                 birth = runner_birth(state, task["attempt"], probe)
                 if birth is not None:
                     if task["attempt"].get("runner_birth") is None:
                         task["attempt"]["runner_birth"] = birth
-                        alethe.atomic_write_json(self.path, self.data)
-                    return
+                        self.save()
+                    return None, state
                 # The runner could have finalized between the first read and the probe.
                 state = read_record(run_dir / "state.json")
                 status = state["status"]
@@ -1018,9 +1103,7 @@ class Queue:
             else:
                 result = {"done": "succeeded", "partial": "failed", "failed": "failed",
                           "running": "interrupted"}[status]
-        if result == "interrupted":
-            task["retry_from"] = task["run_dir"]
-        self.finish_attempt(task, result, run_state=state)
+        return result, state
 
     def dispatch(self, task, profile, selection, launch, probe):
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
@@ -1031,6 +1114,22 @@ class Queue:
         except (OSError, ValueError, TypeError, alethe.PlanError):
             self.change(task, "failed", "invalid or unreadable plan")
             return
+        if task["heavy"]:
+            lease = {"lock": self.data.get("heavy_lock", str(self.directory / "heavy.lock")),
+                     "token": attempt_dir.name,
+                     "task": task["id"]}
+            self.data["plan_lease"] = lease
+            self.save()
+            try:
+                acquired = acquire_heavy_lock(lease)
+            except OSError:
+                self.recover_plan_lease()
+                self.change(task, task["state"], "heavy lock unavailable")
+                return
+            if not acquired:
+                self.recover_plan_lease()
+                self.change(task, task["state"], "heavy slot busy")
+                return
         task["env"]["CODEX_HOME"] = str(profile)
         before = quota_snapshot({
             name: {"remaining_percent": window["remaining_percent"], "resets_at": window["resets_at"]}
@@ -1060,11 +1159,25 @@ class Queue:
                 birth = runner_birth(state, task["attempt"], probe)
                 if birth is not None:
                     task["attempt"]["runner_birth"] = birth
-                    alethe.atomic_write_json(self.path, self.data)
+                    self.save()
         except (OSError, ValueError, KeyError, TypeError):
             return  # retry identity lookup on the next tick
 
+    def remember_heavy_lock(self, allowlist):
+        """Plans without the allowlist must use the same heavy lock as the gates."""
+        try:
+            path = gate_allowlist_path(self.directory, allowlist)
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            lock = str(absolute_path(data["heavy_lock"], "heavy_lock"))
+        except (OSError, ValueError, TypeError, KeyError):
+            return  # gate dispatch reports an invalid allowlist
+        if self.data.get("heavy_lock") != lock:
+            self.data["heavy_lock"] = lock
+            self.save()
+
     def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None, gates_only=False):
+        if gate_allowlist:
+            self.remember_heavy_lock(gate_allowlist)
         self.recover_gate_lease()
         initial_tasks = list(self.tasks.values())
         running_gates = set()
@@ -1075,15 +1188,14 @@ class Queue:
                     running_gates.add(task["id"])
                     self.reconcile_gate(task)
                     continue
-                try:
-                    self.reconcile(task, probe)
-                except (OSError, ValueError, KeyError, TypeError):
-                    self.change(task, "running", "runner state or process identity unavailable")
+                self.reconcile(task, probe)
                 if task["reason"] == "runner quota":
                     quota_blocked.add(Path(task["env"]["CODEX_HOME"]))
+        self.recover_plan_lease()
         running = [task for task in self.tasks.values() if task["state"] == "running"]
         busy = {Path(task["env"]["CODEX_HOME"]) for task in running if task.get("kind") != "gate"}
-        heavy_running = any(task["heavy"] or task.get("kind") == "gate" for task in running)
+        heavy_running = (self.data.get("gate_lease") is not None
+                         or any(task["heavy"] or task.get("kind") == "gate" for task in running))
         cpu_slots = max(COSTS["large"].cpu_slots, (os.cpu_count() or 1) // 2)
         cpu_slots -= sum(COSTS[task.get("cost", "small")].cpu_slots for task in running)
         memory_mib = available_memory_mib()
@@ -1124,12 +1236,14 @@ class Queue:
                 self.change(task, pending, "local memory headroom")
                 continue
             while True:
-                choice, reason = select_profile(task, cost, now, busy, quota_blocked, samples)
+                choice, reason = select_profile(task, cost, now, busy, quota_blocked, samples,
+                                                self.data.get("quota_backoff", {}))
                 if choice is None:
                     self.change(task, "failed" if reason == "invalid CODEX_HOME" else pending, reason)
                     break
                 profile, selection = choice
                 self.dispatch(task, profile, selection, launch, probe)
+                self.recover_plan_lease()
                 if task["state"] == "running":
                     busy.add(profile)
                     heavy_running = heavy_running or task["heavy"]
@@ -1146,7 +1260,7 @@ def schedule_identity(directory):
     return f"Lia-Alethe-Queue-{key}", f"Lia Alethe Queue v1 {key}"
 
 
-def schedule_xml(directory, marker, sid, pythonw):
+def schedule_xml(directory, marker, sid, pythonw, gate_allowlist=None):
     task = ET.Element("Task", xmlns=NS, version="1.2")
     registration = ET.SubElement(task, "RegistrationInfo")
     ET.SubElement(registration, "Description").text = marker
@@ -1164,7 +1278,11 @@ def schedule_xml(directory, marker, sid, pythonw):
         ET.SubElement(settings, key).text = value
     action = ET.SubElement(ET.SubElement(task, "Actions", Context="CurrentUser"), "Exec")
     ET.SubElement(action, "Command").text = str(pythonw)
-    ET.SubElement(action, "Arguments").text = subprocess.list2cmdline(["-B", str(SCRIPT), "--dir", str(directory), "tick"])
+    args = ["-B", str(SCRIPT), "--dir", str(directory),
+            "--gate-allowlist", str(gate_allowlist) if gate_allowlist is not None else "", "tick"]
+    if gate_allowlist is not None:
+        args.append("--gates-only")
+    ET.SubElement(action, "Arguments").text = subprocess.list2cmdline(args)
     ET.SubElement(action, "WorkingDirectory").text = str(SCRIPT.parent)
     return task
 
@@ -1195,16 +1313,25 @@ def parse_schedule_xml(output):
     return ET.fromstring(output, parser=ET.XMLParser(encoding=encoding))
 
 
-def schedule_status(name, marker):
+def schedule_status(name, marker, expected_action=None):
     result = system_tool("schtasks.exe", "/Query", "/TN", name, "/XML")
     if result.returncode:
         return "absent_or_unavailable"
     root = parse_schedule_xml(result.stdout)
     description = root.findtext(f"{{{NS}}}RegistrationInfo/{{{NS}}}Description")
-    return "installed" if description == marker else "foreign"
+    if description != marker:
+        return "foreign"
+    if expected_action is not None:
+        actions = root.findall(f"{{{NS}}}Actions")
+        fields = ("Command", "Arguments", "WorkingDirectory")
+        if (len(actions) != 1 or len(actions[0]) != 1 or actions[0][0].tag != f"{{{NS}}}Exec"
+                or any(actions[0][0].findtext(f"{{{NS}}}{field}") != expected_action.findtext(field)
+                       for field in fields)):
+            return "action_mismatch"
+    return "installed"
 
 
-def schedule(directory, action, apply=False):
+def schedule(directory, action, apply=False, *, gate_allowlist=None):
     name, marker = schedule_identity(directory)
     if action == "status":
         return schedule_status(name, marker)
@@ -1216,13 +1343,19 @@ def schedule(directory, action, apply=False):
             raise ValueError("could not remove the scheduled task")
         return "removed"
     pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if gate_allowlist is not None:
+        gate_allowlist = gate_allowlist_path(directory, gate_allowlist)
+    root = schedule_xml(directory, marker, "CURRENT_USER_SID", pythonw, gate_allowlist)
+    expected_action = root.find("Actions/Exec")
     if not apply:
-        return ET.tostring(schedule_xml(directory, marker, "CURRENT_USER_SID", pythonw), encoding="unicode")
-    status = schedule_status(name, marker)
+        return ET.tostring(root, encoding="unicode")
+    status = schedule_status(name, marker, expected_action)
     if status == "foreign":
         raise ValueError("task name is already in use without the queue's ownership marker")
     if status == "installed":
         return status
+    if status == "action_mismatch":
+        raise ValueError("installed task action differs from the requested queue mode or configuration")
     if not pythonw.is_file():
         raise ValueError("pythonw.exe was not found next to the current interpreter")
     identity = system_tool("whoami.exe", "/user", "/fo", "csv", "/nh")
@@ -1231,12 +1364,14 @@ def schedule(directory, action, apply=False):
         raise ValueError("could not determine the current Windows user SID")
     definition = directory / f".schedule-{uuid.uuid4().hex}.xml"
     try:
-        root = schedule_xml(directory, marker, sid[1].decode("ascii"), pythonw)
+        root.find("Principals/Principal/UserId").text = sid[1].decode("ascii")
         ET.ElementTree(root).write(definition, encoding="utf-16", xml_declaration=True)
         # No /F and no input, so a same-name task cannot be confirmed for replacement.
         result = system_tool("schtasks.exe", "/Create", "/TN", name, "/XML", str(definition))
         if result.returncode:
             raise ValueError("could not create the scheduled task")
+        if schedule_status(name, marker, expected_action) != "installed":
+            raise ValueError("could not verify the installed task action")
         return "installed"
     finally:
         definition.unlink(missing_ok=True)
@@ -1245,7 +1380,8 @@ def schedule(directory, action, apply=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dir", required=True, type=Path)
-    parser.add_argument("--gate-allowlist", type=Path, default=os.environ.get(GATE_ALLOWLIST_ENV) or None,
+    parser.add_argument("--gate-allowlist", type=lambda path: Path(path) if path else None,
+                        default=os.environ.get(GATE_ALLOWLIST_ENV) or None,
                         help="absolute path to the operator's gate allowlist")
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("add")
@@ -1275,13 +1411,14 @@ def main():
     directory = args.dir.resolve()
     try:
         if args.command == "install-schedule" and not args.apply:
-            print(schedule(directory, args.command))
+            print(schedule(directory, args.command, gate_allowlist=args.gate_allowlist))
             return 0
         if args.command in ("tick", "install-schedule", "add-gate") and os.environ.get(alethe.WORKER_ENV_FLAG):
             raise ValueError("an Alethe worker cannot start or schedule ticks or add gates")
         with queue_lock(directory):
             if args.command in ("install-schedule", "remove-schedule"):
-                print(schedule(directory, args.command, getattr(args, "apply", False)))
+                print(schedule(directory, args.command, getattr(args, "apply", False),
+                               gate_allowlist=args.gate_allowlist))
                 return 0
             queue = Queue(directory)
             if args.command == "add":
