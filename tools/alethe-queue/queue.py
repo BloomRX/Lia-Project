@@ -398,7 +398,8 @@ def job_active_processes(kernel, handle):
     return accounting.ActiveProcesses
 
 
-def require_empty_job(name):
+def reject_active_job(name):
+    """A name can be reused. Neither absence nor zero here proves original Job exit."""
     import ctypes
     from ctypes import wintypes as win
 
@@ -784,6 +785,50 @@ def windows_boot_time():
     return info[0]
 
 
+def windows_system_birth():
+    """Read System's fixed CreateTime without opening the protected PID 4."""
+    import ctypes
+    import struct
+
+    # SYSTEM_PROCESS_INFORMATION through UniqueProcessId, with native alignment.
+    # Verify the layout against GetProcessTimes on our own process on every read.
+    header = struct.Struct("@I28xq16xHHPlP")
+    query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+    size = ctypes.c_ulong()
+    capacity = 1024 * 1024
+    while capacity <= 64 * 1024 * 1024:
+        buffer = ctypes.create_string_buffer(capacity)
+        status = query(5, buffer, capacity, ctypes.byref(size))  # SystemProcessInformation
+        if status == 0 and 0 < size.value <= capacity:
+            break
+        if (status & 0xffffffff) != 0xc0000004:  # STATUS_INFO_LENGTH_MISMATCH
+            raise OSError("Windows process information unavailable")
+        capacity = max(capacity * 2, size.value)
+    else:
+        raise OSError("Windows process snapshot too large")
+
+    current = os.getpid()
+    births = {}
+    offset = 0
+    while True:
+        if offset + header.size > size.value:
+            raise ValueError("incomplete Windows process snapshot")
+        step, created, *_, pid = header.unpack_from(buffer, offset)
+        if pid in (4, current):
+            if pid in births or created <= 0:
+                raise ValueError("ambiguous Windows process creation time")
+            births[pid] = created
+        if not step:
+            break
+        if step < header.size or step % ctypes.sizeof(ctypes.c_void_p):
+            raise ValueError("invalid Windows process offset")
+        offset += step
+    if (4 not in births or current not in births or births[4] >= births[current]
+            or births[current] != windows_process_birth(current)):
+        raise ValueError("Windows System creation time unconfirmed")
+    return births[4]
+
+
 def boot_id():
     """Successful boot counter. BootIdentifier (class 90) can survive a cold boot."""
     import winreg
@@ -835,7 +880,7 @@ def reservation_filetime(value):
     return delta // dt.timedelta(microseconds=1) * 10
 
 
-def recovery_proof(record, token=None, *, plan=False):
+def recovery_proof(record, token=None, *, plan=False, job_empty=False):
     machine = record.get("windows_machine")
     if (not isinstance(machine, str) or not re.fullmatch("[0-9a-f]{64}", machine)
             or machine != windows_machine_id()):
@@ -853,12 +898,12 @@ def recovery_proof(record, token=None, *, plan=False):
     if "job_name" in record:
         if "boot_counter" not in record or token is None or record["job_name"] != attempt_job_name(token):
             raise ValueError("inconsistent attempt Job name")
-        require_empty_job(record["job_name"])
-        if same_boot:
+        reject_active_job(record["job_name"])
+        if same_boot and job_empty is True:
             return "empty"
 
     if same_boot:
-        raise ValueError("no proof of restart")
+        raise ValueError("original Job cleanup unconfirmed. Windows restart required")
     times = [reservation_filetime(record.get("reserved_at"))]
     if "runner_birth" in record or "runner_pid" in record or (plan and "boot_counter" not in record):
         times.append(record.get("runner_birth"))
@@ -869,6 +914,11 @@ def recovery_proof(record, token=None, *, plan=False):
     boot = windows_boot_time()
     if type(boot) is not int or any(type(t) is not int or not 0 < t < boot for t in times):
         raise ValueError("kernel boot must be later than all attempt timestamps")
+    if "boot_counter" not in record:
+        # Adjusting the wall clock can move BootTime forward on the same boot.
+        system = windows_system_birth()
+        if type(system) is not int or system <= max(times):
+            raise ValueError("System creation must be later than all attempt timestamps")
     return "reboot"
 
 
@@ -1125,8 +1175,8 @@ def run_plan_process(mode, plan, policy):
     # Isolate sys.path so the thread pool imports stdlib queue instead of this script.
     command = {"argv": [sys.executable, "-I", "-B", str(SCRIPT), "_runner", str(plan), str(policy)],
                "cwd": str(Path.cwd()), "timeout_seconds": None}
-    # Serialize authorization through attachment with recover. Otherwise a delayed
-    # supervisor could start a runner after recover observed an absent or empty Job.
+    # Serialize authorization through attachment so a delayed supervisor cannot
+    # start a runner after recover has released the reservation.
     with ExitStack() as startup, (run_dir / alethe.RUNNER_STDOUT_FILE).open("xb") as output:
         directory = plan.parents[2]
         startup.enter_context(queue_lock(directory))
@@ -1589,15 +1639,19 @@ class Queue:
             raise ValueError("no matching running attempt")
         result, state = "interrupted", None
         if task.get("kind") == "gate":
-            proof = recovery_proof(attempt, token)
             lease = self.data.get("gate_lease")
+            drained = (attempt.get("cleanup") == "empty" and lease is not None
+                       and lease["token"] == token and lease.get("cleanup") == "empty"
+                       and not lease.get("cleanup_unconfirmed"))
+            proof = recovery_proof(attempt, token, job_empty=drained)
             if lease and lease["token"] == token:
                 self.clear_gate_lease()
         else:
             # Termination alone says nothing about the result.
             # Check even a late handshake before comparing the kernel boot time.
-            self.pin_runner(task, recovering=True)
-            proof = recovery_proof(attempt, token, plan=True)
+            identity = self.pin_runner(task, recovering=True)
+            proof = recovery_proof(attempt, token, plan=True,
+                                   job_empty=identity is not None and identity.get("job_empty") is True)
             state = self.runner_state(task)
             if state is not None:
                 try:
@@ -1675,11 +1729,19 @@ class Queue:
         else:
             run_dir = Path(task["run_dir"])
             status = state["status"]
-            outcomes = [read_record(run_dir / "workers" / worker_id / "outcome.json") or worker
-                        for worker_id, worker in state["workers"].items()]
+            outcomes = []
+            for worker_id, worker in state["workers"].items():
+                item = read_record(run_dir / "workers" / worker_id / "outcome.json")
+                outcomes.append(item if status == "interrupted" else item or worker)
             if status == "interrupted":
-                result = "interrupted"
-            elif status == "stopped":
+                # The runner can be interrupted after publishing every final outcome.
+                if outcomes and all(item is not None and item.get("status") == "succeeded" for item in outcomes):
+                    result = finished_state(outcomes)
+                    if result == "quota":
+                        raise ValueError("conflicting success and quota outcomes")
+                    return result
+                return "interrupted"
+            if status == "stopped":
                 result = "skipped"
             elif outcomes and all(item.get("status") in
                                   ("succeeded", "failed", "timed_out", "timeout", "skipped", "stopped")

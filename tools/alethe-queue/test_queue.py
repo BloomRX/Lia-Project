@@ -581,7 +581,12 @@ with (cwd / "child.log").open("wb") as output:
                     queue.Queue(self.directory).recover("G", token)
                 self.assertTrue(lock.is_file())
                 self.assertEqual(self.tasks()["G"]["state"], "running")
-                queue.Queue(self.directory).recover("G", token)
+                # Only the test holds the original handle. Recover knows just a name.
+                with self.assertRaises(ValueError):
+                    queue.Queue(self.directory).recover("G", token)
+                self.assertTrue(lock.is_file())
+                with simulated_restart():
+                    queue.Queue(self.directory).recover("G", token)
             self.assertFalse(lock.exists())
             self.assertEqual(self.tasks()["G"]["state"], "interrupted")
 
@@ -632,7 +637,6 @@ with (cwd / "child.log").open("wb") as output:
         token = Path(self.tasks()["G"]["run_dir"]).name
         with queue.queue_lock(self.directory):
             instance = queue.Queue(self.directory)
-            del instance.tasks["G"]["attempt"]["job_name"]
             with self.assertRaises(ValueError):
                 instance.recover("G", token)
             with simulated_restart():
@@ -1177,6 +1181,22 @@ with (cwd / "child.log").open("wb") as output:
         self.assertFalse(self.receipts("A"))
         self.assertTrue((self.directory / "heavy.lock").exists())
 
+    def test_interrupted_after_success_does_not_redispatch(self):
+        self.add("A", heavy=True)
+        self.tick()
+        self.runner.finish(0, "succeeded")
+        state_path = self.runner.calls[0][1] / "state.json"
+        state = queue.read_record(state_path)
+        state["status"] = "interrupted"
+        queue.alethe.atomic_write_json(state_path, state)
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+        self.assertIsNone(self.tasks()["A"]["retry_from"])
+        self.assertEqual([r["result"] for r in self.receipts("A")], ["succeeded"])
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
     def test_no_retry_without_job_proof_even_if_runner_disappears(self):
         self.add("A", heavy=True)
         self.tick()
@@ -1247,6 +1267,39 @@ with (cwd / "child.log").open("wb") as output:
         (folder / "runner.json").unlink()
         self.tick()
         return folder.name
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_legacy_same_boot_with_advanced_clock_retains_lock(self):
+        token = self.held_plan()
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            attempt = instance.tasks["A"]["attempt"]
+            del attempt["boot_counter"], attempt["job_name"]
+            attempt["boot"] = uuid.uuid4().hex
+            instance.save()
+            # Shift only the kernel's adjustable BootTime. Read PID 4 for real.
+            later = attempt["runner_birth"] + 86400 * 10_000_000
+            with patch.object(queue, "windows_boot_time", return_value=later), self.assertRaises(ValueError):
+                instance.recover("A", token)
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_legacy_requires_fixed_time_after_every_attempt_timestamp(self):
+        reserved = queue.reservation_filetime("2024-01-01T00:00:00Z")
+        record = {"reserved_at": "2024-01-01T00:00:00Z", "boot": uuid.uuid4().hex,
+                  "windows_machine": queue.windows_machine_id(), "runner_birth": reserved + 1,
+                  "owner": {"birth": reserved + 2}, "child": {"birth": reserved + 3}}
+        with (patch.object(queue, "windows_boot_time", return_value=reserved + 10),
+              patch.object(queue, "windows_system_birth") as system):
+            for value in (None, True, "unknown", 0, reserved + 3, PermissionError()):
+                system.side_effect = value if isinstance(value, Exception) else None
+                system.return_value = value
+                with self.subTest(value=value), self.assertRaises((ValueError, OSError)):
+                    queue.recovery_proof(record)
+            system.side_effect = None
+            system.return_value = reserved + 4
+            self.assertEqual(queue.recovery_proof(record), "reboot")
 
     @unittest.skipUnless(os.name == "nt", "Windows restart proof")
     def test_legacy_plan_constant_guid_and_no_handshake_after_kernel_boot(self):
@@ -1335,7 +1388,7 @@ with (cwd / "child.log").open("wb") as output:
     def test_supervisor_arriving_after_recovery_cannot_start_runner(self):
         token = self.held_plan()
         plan = self.runner.calls[0][0]
-        with queue.queue_lock(self.directory):
+        with queue.queue_lock(self.directory), simulated_restart():
             queue.Queue(self.directory).recover("A", token)
         with (patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
               patch.object(queue, "run_gate", side_effect=AssertionError("late launch")),
@@ -1346,10 +1399,27 @@ with (cwd / "child.log").open("wb") as output:
     @unittest.skipUnless(os.name == "nt", "Windows Job Object")
     def test_recover_missing_job_same_boot_without_runner_handshake(self):
         token = self.held_plan()
-        with queue.queue_lock(self.directory):
+        with queue.queue_lock(self.directory), self.assertRaises(ValueError):
             queue.Queue(self.directory).recover("A", token)
-        self.assertEqual(self.tasks()["A"]["state"], "interrupted")
-        self.assertFalse((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_recover_reused_empty_job_is_not_the_original(self):
+        self.add("A", heavy=True)
+        self.tick()
+        self.runner.births.clear()
+        self.tick()
+        token = self.runner.calls[0][1].parent.name
+        name = queue.attempt_job_name(token)
+        queue.WindowsJob(name).close()
+        replacement = queue.WindowsJob(name)
+        self.addCleanup(replacement.close)
+        self.assertEqual(queue.job_active_processes(replacement.kernel, replacement.handle), 0)
+        with queue.queue_lock(self.directory), self.assertRaises(ValueError):
+            queue.Queue(self.directory).recover("A", token)
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+        self.assertEqual(self.tasks()["A"]["state"], "running")
 
     @unittest.skipUnless(os.name == "nt", "Windows restart proof")
     def test_recover_rejects_malformed_token_even_when_it_matches_the_path(self):
@@ -1387,10 +1457,11 @@ with (cwd / "child.log").open("wb") as output:
         with queue.queue_lock(self.directory):
             queue.Queue(self.directory).tick(self.runner.launch, Mock(side_effect=PermissionError))
         self.assertIn("recover A", self.tasks()["A"]["reason"])
-        with queue.queue_lock(self.directory), simulated_restart():
+        with queue.queue_lock(self.directory):
             queue.Queue(self.directory).recover("A", self.runner.calls[0][1].parent.name)
         self.tick()
         self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.tasks()["A"]["attempt"]["cleanup"], "empty")
         self.assertEqual(self.tasks()["A"]["state"], "succeeded")
         self.assertIsNone(self.tasks()["A"]["retry_from"])
         self.assertFalse((self.directory / "heavy.lock").exists())
@@ -1430,7 +1501,11 @@ with (cwd / "child.log").open("wb") as output:
             instance = queue.Queue(self.directory)
             instance.tick(crash)
             token = Path(instance.tasks["A"]["run_dir"]).parent.name
-            instance.recover("A", token)
+            with self.assertRaises(ValueError):
+                instance.recover("A", token)
+            self.assertTrue((self.directory / "heavy.lock").is_file())
+            with simulated_restart():
+                instance.recover("A", token)
         self.assertEqual(self.tasks()["A"]["state"], "interrupted")
         self.assertFalse((self.directory / "heavy.lock").exists())
 
