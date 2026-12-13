@@ -880,6 +880,88 @@ def reservation_filetime(value):
     return delta // dt.timedelta(microseconds=1) * 10
 
 
+def event_filetime(value):
+    # Event XML can carry one more digit than datetime's microsecond precision.
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,7}))?Z",
+                         value or "")
+    if not match:
+        raise ValueError("invalid System clock change time")
+    return reservation_filetime(match[1] + "Z") + int((match[2] or "").ljust(7, "0"))
+
+
+def windows_boot_events():
+    # One reverse query. If the marker has rolled off or exceeds the read
+    # limit, there is no proof. Never filter by the clock being checked.
+    query = ("*[System[(Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27)"
+             " or (Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=1)"
+             " or (Provider[@Name='Microsoft-Windows-Eventlog'] and EventID=104)]]")
+    result = system_tool("wevtutil.exe", "qe", "System", "/q:" + query, "/rd:true",
+                         "/c:1024", "/f:xml", "/e:Events", "/uni:true")
+    if result.returncode or result.stderr:
+        raise OSError("Windows System log unavailable")
+    try:
+        events = ET.fromstring(result.stdout.decode("utf-16"))
+    except ET.ParseError as error:
+        raise ValueError("invalid Windows System log XML") from error
+
+    if events.tag != "Events" or events.attrib or (events.text or "").strip():
+        raise ValueError("unexpected System log envelope")
+    return events
+
+
+def verify_legacy_boot_log():
+    """Return the latest boot record only if its clock history is trustworthy."""
+    ns = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+
+    def fields(parent, *, named=False):
+        values = {}
+        if (parent.text or "").strip():
+            raise ValueError("unexpected System log text")
+        for item in parent:
+            key = item.get("Name") if named else item.tag.removeprefix(ns)
+            if (not item.tag.startswith(ns) or (named and item.tag != ns + "Data")
+                    or not key or key in values or len(item) or (item.tail or "").strip()):
+                raise ValueError("unexpected or ambiguous System log field")
+            values[key] = item.get("Name") if item.tag == ns + "Provider" else item.text
+        return values
+
+    previous = 1 << 64
+    boot_record = None
+    for event in windows_boot_events():
+        if (event.tag != ns + "Event" or (event.text or "").strip() or (event.tail or "").strip()
+                or len(event) != 2 or event[0].tag != ns + "System" or (event[0].tail or "").strip()
+                or event[1].tag not in (ns + "EventData", ns + "UserData") or (event[1].tail or "").strip()):
+            raise ValueError("unexpected System log event")
+        system = fields(event[0])
+        record = system.get("EventRecordID") or ""
+        if (system.get("Channel") != "System" or not re.fullmatch("[1-9][0-9]{0,19}", record)
+                or int(record) >= previous):
+            raise ValueError("ambiguous System log order")
+        previous = int(record)
+        source = system.get("Provider"), system.get("EventID")
+        if source == ("Microsoft-Windows-Eventlog", "104"):
+            if boot_record is None:
+                raise ValueError("log cleared since boot")
+            continue
+        if event[1].tag != ns + "EventData":
+            raise ValueError("missing System log event data")
+        data = fields(event[1], named=True)
+        if source == ("Microsoft-Windows-Kernel-Boot", "27"):
+            if boot_record is None:
+                boot_record = previous
+            continue
+        if source != ("Microsoft-Windows-Kernel-General", "1"):
+            raise ValueError("unexpected System log source")
+        if boot_record is not None:
+            continue
+        change = event_filetime(data.get("NewTime")) - event_filetime(data.get("OldTime"))
+        if abs(change) > 60 * 10_000_000:
+            raise ValueError("Windows clock changed by more than 60 seconds since boot")
+    if boot_record is None:
+        raise ValueError("Windows boot marker unavailable in System log")
+    return boot_record
+
+
 def recovery_proof(record, token=None, *, plan=False, job_empty=False):
     machine = record.get("windows_machine")
     if (not isinstance(machine, str) or not re.fullmatch("[0-9a-f]{64}", machine)
@@ -919,6 +1001,8 @@ def recovery_proof(record, token=None, *, plan=False, job_empty=False):
         system = windows_system_birth()
         if type(system) is not int or system <= max(times):
             raise ValueError("System creation must be later than all attempt timestamps")
+        # The attempt itself could have run while the clock was set back.
+        verify_legacy_boot_log()
     return "reboot"
 
 

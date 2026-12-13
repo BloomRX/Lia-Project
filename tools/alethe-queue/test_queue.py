@@ -22,6 +22,24 @@ queue = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(queue)
 
 
+def system_event(record_id, source="Kernel-Boot", event_id=27, data=""):
+    return (f"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>"
+            f"<System><Provider Name='Microsoft-Windows-{source}'/><EventID>{event_id}</EventID>"
+            f"<EventRecordID>{record_id}</EventRecordID><Channel>System</Channel></System>"
+            f"<EventData>{data}</EventData></Event>")
+
+
+def clock_change(record_id, old, new):
+    return system_event(record_id, "Kernel-General", 1,
+                        f"<Data Name='NewTime'>2024-01-01T{new}Z</Data>"
+                        f"<Data Name='OldTime'>2024-01-01T{old}Z</Data>")
+
+
+def system_log(*events):
+    xml = "<Events>" + "".join(events) + "</Events>"
+    return subprocess.CompletedProcess([], 0, xml.encode("utf-16"), b"")
+
+
 @contextmanager
 def simulated_restart():
     with (patch.object(queue, "boot_id", return_value=queue.boot_id() + 1),
@@ -1285,12 +1303,77 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual(self.tasks()["A"]["state"], "running")
 
     @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_legacy_reads_real_windows_system_log(self):
+        self.assertGreater(queue.verify_legacy_boot_log(), 0)
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_legacy_clock_rollback_then_correction_retains_lock(self):
+        token = self.held_plan()
+        boot = queue.reservation_filetime("2024-01-01T10:00:00Z")
+        log = system_log(clock_change(103, "09:06:00", "10:06:00"),
+                         clock_change(101, "10:01:00", "09:01:00"), system_event(99))
+        with (queue.queue_lock(self.directory),
+              patch.object(queue, "windows_boot_time", return_value=boot),
+              patch.object(queue, "windows_system_birth", return_value=boot + 1),
+              patch.object(queue, "system_tool", return_value=log)):
+            instance = queue.Queue(self.directory)
+            instance.tasks["A"]["attempt"] = {
+                "windows_machine": queue.windows_machine_id(), "boot": uuid.uuid4().hex,
+                "reserved_at": "2024-01-01T09:05:00Z",
+                "runner_birth": queue.reservation_filetime("2024-01-01T09:05:01Z"),
+            }
+            instance.save()
+            with self.assertRaises(ValueError):
+                instance.recover("A", token)
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_legacy_requires_unambiguous_system_log_since_latest_boot(self):
+        record = {"reserved_at": "2001-01-01T00:00:00Z", "boot": uuid.uuid4().hex,
+                  "windows_machine": queue.windows_machine_id()}
+        marker = system_event(99)
+        jump = clock_change(100, "10:01:00.0000001", "10:00:00")
+        boot = queue.reservation_filetime("2024-01-01T10:00:00Z")
+        with (patch.object(queue, "windows_boot_time", return_value=boot),
+              patch.object(queue, "windows_system_birth", return_value=boot + 1),
+              patch.object(queue, "system_tool") as read):
+            for log in (
+                    system_log(), system_log(clock_change(100, "10:01:00", "10:01:01")),
+                    system_log(jump, marker),
+                    system_log(clock_change(100, "10:00:00", "10:01:00.0000001"), marker),
+                    system_log(system_event(100, "Eventlog", 104), marker),
+                    system_log(system_event(100, "Kernel-General", 1), marker),
+                    system_log(jump.replace("OldTime", "NewTime"), marker),
+                    system_log(jump.replace("10:01:00.0000001", "invalid"), marker),
+                    system_log(system_event("unknown")), system_log(system_event(100, "Other"), marker),
+                    system_log(marker.replace("99", "99<Extra/>")),
+                    system_log(marker.replace("<Channel>System", "<Channel>Application")),
+                    system_log(marker, marker), system_log(marker, jump),
+                    system_log("<unexpected/>", marker), system_log("<broken", marker),
+                    subprocess.CompletedProcess([], 1, system_log(marker).stdout, b""),
+                    subprocess.CompletedProcess([], 0, system_log(marker).stdout, b"warning")):
+                read.return_value = log
+                with self.subTest(log=log), self.assertRaises((ValueError, OSError)):
+                    queue.recovery_proof(record)
+            read.side_effect = PermissionError()
+            with self.assertRaises(OSError):
+                queue.recovery_proof(record)
+            read.side_effect = None
+            read.return_value = system_log(
+                clock_change(105, "10:01:00", "10:00:00"),
+                clock_change(103, "10:01:00.0000001", "10:01:00.0000002"),
+                marker, clock_change(98, "15:00:00", "09:00:00"), system_event(90))
+            self.assertEqual(queue.recovery_proof(record), "reboot")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
     def test_legacy_requires_fixed_time_after_every_attempt_timestamp(self):
         reserved = queue.reservation_filetime("2024-01-01T00:00:00Z")
         record = {"reserved_at": "2024-01-01T00:00:00Z", "boot": uuid.uuid4().hex,
                   "windows_machine": queue.windows_machine_id(), "runner_birth": reserved + 1,
                   "owner": {"birth": reserved + 2}, "child": {"birth": reserved + 3}}
-        with (patch.object(queue, "windows_boot_time", return_value=reserved + 10),
+        with (patch.object(queue, "system_tool", return_value=system_log(system_event(99))),
+              patch.object(queue, "windows_boot_time", return_value=reserved + 10),
               patch.object(queue, "windows_system_birth") as system):
             for value in (None, True, "unknown", 0, reserved + 3, PermissionError()):
                 system.side_effect = value if isinstance(value, Exception) else None
@@ -1304,7 +1387,8 @@ with (cwd / "child.log").open("wb") as output:
     @unittest.skipUnless(os.name == "nt", "Windows restart proof")
     def test_legacy_plan_constant_guid_and_no_handshake_after_kernel_boot(self):
         token = self.held_plan()
-        with queue.queue_lock(self.directory), patch.object(queue, "boot_id", return_value=uuid.uuid4().hex):
+        with (queue.queue_lock(self.directory), patch.object(queue, "boot_id", return_value=uuid.uuid4().hex),
+              patch.object(queue, "system_tool", return_value=system_log(system_event(99)))):
             instance = queue.Queue(self.directory)
             instance.tasks["A"]["attempt"] = {
                 "windows_machine": queue.windows_machine_id(), "boot": queue.boot_id(),
@@ -1323,7 +1407,8 @@ with (cwd / "child.log").open("wb") as output:
         birth = reserved + 100
         record = {"reserved_at": stamp, "runner_birth": birth, "boot": uuid.uuid4().hex,
                   "windows_machine": queue.windows_machine_id()}
-        with queue.queue_lock(self.directory), patch.object(queue, "windows_boot_time") as boot:
+        with (queue.queue_lock(self.directory), patch.object(queue, "windows_boot_time") as boot,
+              patch.object(queue, "system_tool", return_value=system_log(system_event(99)))):
             instance = queue.Queue(self.directory)
             for timestamp, changes in (
                     (birth, {}), (birth - 1, {}), (reserved, {"runner_birth": reserved - 1}),
@@ -1357,7 +1442,7 @@ with (cwd / "child.log").open("wb") as output:
                       self.assertRaises(ValueError)):
                     instance.recover("A", token)
                 self.assertTrue((self.directory / "heavy.lock").is_file())
-            with simulated_restart():
+            with simulated_restart(), patch.object(queue, "system_tool", side_effect=AssertionError("legacy log")):
                 instance.recover("A", token)
         self.assertEqual(self.tasks()["A"]["attempt"]["cleanup"], "reboot")
 

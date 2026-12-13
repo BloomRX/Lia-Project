@@ -29,6 +29,8 @@ python tools/alethe-queue/queue.py --dir <fila-privada> recover <ID> --attempt <
 
 **Legados sem contador.** Ajustes do relógio podem deslocar a hora de boot do kernel. Por isso, a criação do processo System (PID 4), fixada na inicialização, também precisa ser estritamente posterior a todos os horários da tentativa. Planos com `boot` válido e `runner_birth` podem repetir o GUID e dispensam `runner.json`. Dados inacessíveis ou ambíguos e horários iguais mantêm a reserva.
 
+Para detectar recuo seguido de correção, `recover` também lê o log System com `System32\wevtutil.exe`, sem elevação. A ordem de `EventRecordID` identifica o último boot (Kernel-Boot 27). Desde esse marcador, cada ajuste (Kernel-General 1) deve ter diferença absoluta entre `OldTime` e `NewTime` de até 60 segundos. Limpeza de log (Eventlog 104), erro de leitura, XML inesperado ou marcador ausente nos 1.024 eventos filtrados mais recentes mantêm a reserva.
+
 Com a prova, `recover` preserva o resultado final disponível ou registra a interrupção. Se todos os workers publicaram `outcome.json` com sucesso, uma interrupção tardia do runner não provoca novo despacho. O próximo `tick` reavalia as tentativas pendentes. A recuperação não funciona no WSL.
 
 Uma fila antiga pode ter reservado o gate antes de gravar a tentativa. Nesse caso, `status` mostra o comando em `gate_lease.reason` após o primeiro `tick`. Reinicie e use `recover --gate-lease --attempt <token>`. A operação libera apenas a reserva, sem consumir tentativa. Se houver um lock, ele precisa ser o mesmo arquivo que o marcador do token. Um lock de terceiros mantém a reserva intacta.
