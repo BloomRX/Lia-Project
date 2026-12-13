@@ -927,6 +927,7 @@ def verify_legacy_boot_log():
 
     previous = 1 << 64
     boot_record = None
+    drift = 0
     for event in windows_boot_events():
         if (event.tag != ns + "Event" or (event.text or "").strip() or (event.tail or "").strip()
                 or len(event) != 2 or event[0].tag != ns + "System" or (event[0].tail or "").strip()
@@ -955,7 +956,8 @@ def verify_legacy_boot_log():
         if boot_record is not None:
             continue
         change = event_filetime(data.get("NewTime")) - event_filetime(data.get("OldTime"))
-        if abs(change) > 60 * 10_000_000:
+        drift += abs(change)  # Accumulate so several small steps cannot hide a large one.
+        if drift > 60 * 10_000_000:
             raise ValueError("Windows clock changed by more than 60 seconds since boot")
     if boot_record is None:
         raise ValueError("Windows boot marker unavailable in System log")

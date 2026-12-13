@@ -1329,6 +1329,13 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual(self.tasks()["A"]["state"], "running")
 
     @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_legacy_small_clock_steps_accumulate(self):
+        log = system_log(clock_change(103, "09:06:00", "09:06:50"), clock_change(102, "09:05:00", "09:05:50"),
+                         clock_change(101, "10:01:00", "10:00:10"), system_event(99))
+        with patch.object(queue, "system_tool", return_value=log), self.assertRaises(ValueError):
+            queue.verify_legacy_boot_log()
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
     def test_legacy_requires_unambiguous_system_log_since_latest_boot(self):
         record = {"reserved_at": "2001-01-01T00:00:00Z", "boot": uuid.uuid4().hex,
                   "windows_machine": queue.windows_machine_id()}
@@ -1361,7 +1368,7 @@ with (cwd / "child.log").open("wb") as output:
                 queue.recovery_proof(record)
             read.side_effect = None
             read.return_value = system_log(
-                clock_change(105, "10:01:00", "10:00:00"),
+                clock_change(105, "10:00:30", "10:00:00"),
                 clock_change(103, "10:01:00.0000001", "10:01:00.0000002"),
                 marker, clock_change(98, "15:00:00", "09:00:00"), system_event(90))
             self.assertEqual(queue.recovery_proof(record), "reboot")
