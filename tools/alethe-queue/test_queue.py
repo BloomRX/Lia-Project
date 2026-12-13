@@ -306,6 +306,20 @@ class QueueTest(unittest.TestCase):
             instance.remember_heavy_lock(str(allowlist))
             self.assertEqual(instance.data["heavy_lock"], str(lock))
 
+    def test_heavy_lock_is_pinned_only_from_valid_policy_and_normalized(self):
+        (self.root / "sub").mkdir()
+        allowlist = self.root / "allowlist.json"
+        policy = {"version": True, "heavy_lock": str(self.root / "wrong.lock"), "gates": {}}
+        allowlist.write_text(json.dumps(policy), encoding="utf-8")
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.remember_heavy_lock(str(allowlist))
+            self.assertNotIn("heavy_lock", instance.data)
+            policy.update(version=1, heavy_lock=str(self.root / "sub" / ".." / "shared.lock"))
+            allowlist.write_text(json.dumps(policy), encoding="utf-8")
+            instance.remember_heavy_lock(str(allowlist))
+            self.assertEqual(instance.data["heavy_lock"], str(self.root.resolve() / "shared.lock"))
+
     def test_queued_plan_cannot_supply_a_custom_executable(self):
         plan = json.loads(self.plan.read_text(encoding="utf-8"))
         plan["workers"][0].update(provider=" CuStOm ", command=sys.executable, args=["-V"])
@@ -366,14 +380,11 @@ from pathlib import Path
 from threading import Event
 
 queue = runpy.run_path(sys.argv[1])["queue"]
-create_process = queue.create_windows_gate_process
-
-def pause_after_creation(*args):
-    process = create_process(*args)
-    print(process.pid, flush=True)
+def pause_after_creation(pid):
+    print(pid, flush=True)
     Event().wait()
 
-queue.create_windows_gate_process = pause_after_creation
+queue.gate_child_created = pause_after_creation
 cwd = Path(sys.argv[2])
 gate = {"argv": [sys.executable, "-B", "-c", "raise SystemExit(23)"],
         "cwd": str(cwd), "timeout_seconds": 30}

@@ -93,7 +93,8 @@ def gate_allowlist_path(directory, allowlist):
     return path
 
 
-def gate_definition(directory, allowlist, gate_id):
+def load_gate_policy(directory, allowlist):
+    """Validate the allowlist header and return it with its normalized heavy lock."""
     path = gate_allowlist_path(directory, allowlist)
     queue_root = directory.resolve()
     data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -104,6 +105,11 @@ def gate_definition(directory, allowlist, gate_id):
     lock = absolute_path(lock, "heavy_lock")
     # Resolve the parent only. The lock entry itself may belong to someone else.
     lock = lock.parent.resolve(strict=True) / lock.name if lock.parent != queue_root else lock
+    return data, lock
+
+
+def gate_definition(directory, allowlist, gate_id):
+    data, lock = load_gate_policy(directory, allowlist)
     gate = parse_gate(data, gate_id, lock)
     correction_id = gate["correction_gate"]
     if correction_id is not None:
@@ -297,7 +303,12 @@ def create_windows_gate_process(job, args, cwd, output):
         if not create(args[0], command, None, None, True, flags, None, str(cwd),
                       ctypes.byref(startup), ctypes.byref(process)):
             raise ctypes.WinError(ctypes.get_last_error())
+        gate_child_created(process.pid)
         return process
+
+
+def gate_child_created(pid):
+    """Called as soon as the child exists; the orphan test kills the parent here."""
 
 
 def run_gate(gate, output, record_child):
@@ -1336,12 +1347,8 @@ class Queue:
         if "heavy_lock" in self.data:
             return
         try:
-            path = gate_allowlist_path(self.directory, allowlist)
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-            if data.get("version") != 1 or not isinstance(data.get("gates"), dict):
-                return
-            lock = str(absolute_path(data["heavy_lock"], "heavy_lock"))
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            lock = str(load_gate_policy(self.directory, allowlist)[1])
+        except (OSError, ValueError, TypeError, RuntimeError):
             return  # gate dispatch reports an invalid allowlist
         self.data["heavy_lock"] = lock
         self.save()
