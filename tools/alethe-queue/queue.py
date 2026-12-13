@@ -25,6 +25,7 @@ from xml.parsers import expat
 SCRIPT = Path(__file__).resolve()
 RUNNER = SCRIPT.parents[2] / ".agents/skills/alethe/scripts/orchestrate.py"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+UUID_HEX = re.compile(r"[0-9a-f]{32}")
 # A command-line value is recorded only when it looks like a Codex model name.
 CODEX_MODEL_ARG = re.compile(r"(gpt-|o)[0-9][a-z0-9.-]{0,24}")
 MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -501,38 +502,54 @@ def unlink_windows_lock(lock, expected):
         raise
     try:
         if not os.path.samestat(os.fstat(fd), expected):
-            return
+            return False
         set_info = kernel.SetFileInformationByHandle
         set_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
         set_info.restype = wintypes.BOOL
         delete_file = wintypes.BYTE(1)  # FILE_DISPOSITION_INFO.DeleteFile
         if not set_info(handle, 4, ctypes.byref(delete_file), ctypes.sizeof(delete_file)):
             raise ctypes.WinError(ctypes.get_last_error())
+        return True
     finally:
         os.close(fd)
 
 
-def release_heavy_lock(lease):
-    lock = Path(lease["lock"])
-    marker = lease_marker(lock, lease["token"])
+def lock_marker_identity(marker, token):
     try:
         if marker.is_symlink():
-            return
+            return None
         with marker.open("rb") as handle:
-            if handle.read(33) != lease["token"].encode("ascii"):
-                return
-            expected = os.fstat(handle.fileno())
-    except FileNotFoundError:
-        return
-    try:
-        if os.path.samestat(lock.lstat(), expected):
-            if os.name == "nt":
-                unlink_windows_lock(lock, expected)
-            else:
-                lock.unlink()
+            if handle.read(33) == token.encode("ascii"):
+                return os.fstat(handle.fileno())
     except FileNotFoundError:
         pass
-    marker.unlink(missing_ok=True)
+    return None
+
+
+def unlink_owned_lock(lock, expected):
+    try:
+        entry = lock.lstat()
+        if expected is None or not os.path.samestat(entry, expected):
+            return False
+        if os.name == "nt":
+            return unlink_windows_lock(lock, expected)
+        lock.unlink()
+    except FileNotFoundError:
+        # A legacy reservation may have been saved before the link was published.
+        pass
+    return True
+
+
+def release_heavy_lock(lease, *, require_owned=False):
+    lock = Path(lease["lock"])
+    marker = lease_marker(lock, lease["token"])
+    expected = lock_marker_identity(marker, lease["token"])
+    if expected is None and not require_owned:
+        return
+    if not unlink_owned_lock(lock, expected) and require_owned:
+        raise ValueError("gate lock ownership unconfirmed")
+    if expected is not None:
+        marker.unlink(missing_ok=True)
 
 
 def gate_headroom(gate, directory):
@@ -675,7 +692,7 @@ def windows_process_birth(pid):
 def boot_id():
     """Use the kernel boot GUID, independent of wall-clock changes and PID reuse."""
     if os.name != "nt":
-        return uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()).hex
+        raise ValueError("Windows boot identity required")
     import ctypes
 
     info = ctypes.create_string_buffer(32)
@@ -686,6 +703,37 @@ def boot_id():
     if not value.int:
         raise ValueError("missing Windows boot identity")
     return value.hex
+
+
+def windows_machine_id():
+    """Bind a boot GUID to one Windows installation without storing its MachineGuid."""
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography",
+                        0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        identity = uuid.UUID(winreg.QueryValueEx(key, "MachineGuid")[0])
+    if not identity.int:
+        raise ValueError("missing Windows installation identity")
+    return hashlib.sha256(identity.bytes).hexdigest()
+
+
+def restart_baseline():
+    if os.name != "nt":
+        return {}
+    return {"windows_machine": windows_machine_id(), "boot": boot_id()}
+
+
+def valid_uuid_hex(value):
+    return isinstance(value, str) and UUID_HEX.fullmatch(value) is not None and value != "0" * 32
+
+
+def require_restart(record):
+    previous = record.get("boot")
+    current = boot_id()
+    if (not valid_uuid_hex(previous) or not valid_uuid_hex(current) or previous == current
+            or record.get("windows_machine") != windows_machine_id()):
+        raise ValueError("no proof of restart. Run tick on the original Windows installation, "
+                         "restart Windows, then repeat recover")
 
 
 def quota_windows(limits):
@@ -1149,13 +1197,27 @@ class Queue:
         self.tasks[task_id] = task
         return task
 
-    def clear_gate_lease(self):
-        release_heavy_lock(self.data["gate_lease"])
+    def clear_gate_lease(self, *, require_owned=False):
+        release_heavy_lock(self.data["gate_lease"], require_owned=require_owned)
         del self.data["gate_lease"]
         self.save()
 
+    def orphan_gate_lease(self, lease):
+        # Before cleanup tracking, the reservation was saved before the dispatch.
+        # It has no task ID. Never infer one from the order of queued gates.
+        if (not lease or "cleanup" in lease or "child" in lease or lease.get("cleanup_unconfirmed")
+                or not valid_uuid_hex(lease.get("token"))
+                or lease.get("lock") != self.data.get("heavy_lock", str(self.directory.resolve() / "heavy.lock"))):
+            return False
+        return not any(task.get("kind") == "gate" and task.get("run_dir")
+                       and self.attempt_token(task) == lease["token"] for task in self.tasks.values())
+
     def recover_gate_lease(self):
         lease = self.data.get("gate_lease")
+        if os.name == "nt" and self.orphan_gate_lease(lease) and "windows_machine" not in lease:
+            lease.update(restart_baseline())
+            lease["reason"] = f"After Windows restart: recover --gate-lease --attempt {lease['token']}"
+            self.save()
         if lease is None or lease.get("cleanup_unconfirmed") or lease.get("cleanup") not in ("not_started", "empty"):
             return
         child = lease.get("child")
@@ -1242,7 +1304,7 @@ class Queue:
                 return
             task.update(run_dir=str(run_dir), log=str(log), attempts=task["attempts"] + 1,
                         state="running", reason=None, exit_code=None, diagnostic=None,
-                        attempt={"owner": owner, "reserved_at": alethe.now_iso(), "boot": boot_id(),
+                        attempt={"owner": owner, "reserved_at": alethe.now_iso(), **restart_baseline(),
                                  "cleanup": "not_started"},
                         commit=commit, dirty=dirty, cwd=gate["cwd"],
                         evidence_paths=gate["evidence_paths"])
@@ -1352,8 +1414,10 @@ class Queue:
         # Retain the running reservation: ordinary "blocked" tasks are eligible every tick.
         attempt = task.get("attempt") or {}
         task["attempt"] = attempt
-        if not attempt.get("boot"):
-            attempt["boot"] = boot_id()
+        if os.name == "nt" and "windows_machine" not in attempt:
+            # A pre-upgrade boot alone has no verifiable origin. Start a fresh baseline.
+            attempt.update(restart_baseline())
+            self.save()
         token = self.attempt_token(task)
         self.change(task, "running", f"{reason}. After Windows restart: recover {task['id']} --attempt {token}")
 
@@ -1363,26 +1427,47 @@ class Queue:
         return path.name if task.get("kind") == "gate" else path.parent.name
 
     def recover(self, task_id, token):
+        if os.name != "nt":
+            raise ValueError("recover requires Windows")
+        if not valid_uuid_hex(token):
+            raise ValueError("invalid attempt token")
+        if task_id is None:
+            lease = self.data.get("gate_lease")
+            if not self.orphan_gate_lease(lease) or lease["token"] != token:
+                raise ValueError("no matching orphan gate lease")
+            require_restart(lease)
+            self.clear_gate_lease(require_owned=True)
+            return
         task = self.tasks[task_id]
         attempt = task.get("attempt") or {}
         if task["state"] != "running" or not task.get("reason") or token != self.attempt_token(task):
             raise ValueError("no matching running attempt")
-        if not re.fullmatch("[0-9a-f]{32}", attempt.get("boot") or "") or attempt["boot"] == boot_id():
-            raise ValueError("no proof of restart. Run tick, restart Windows, then repeat recover")
+        require_restart(attempt)
+        result, state = "interrupted", None
+        if task.get("kind") == "gate":
+            lease = self.data.get("gate_lease")
+            if lease and lease["token"] == token:
+                self.clear_gate_lease()
+        else:
+            # A verified restart proves termination, but says nothing about the result.
+            state = self.runner_state(task, after_restart=True)
+            if state is not None:
+                try:
+                    result = self.plan_result(task, state)
+                except (KeyError, TypeError, AttributeError) as error:
+                    raise ValueError("inconsistent runner result") from error
+            if result == "interrupted":
+                task["retry_from"] = task["run_dir"]
         attempt["cleanup"] = "reboot"
-        gate = task.get("kind") == "gate"
-        lease = self.data.get("gate_lease") if gate else None
-        if lease and lease["token"] == token:
-            self.clear_gate_lease()
-        if not gate:
-            task["retry_from"] = task["run_dir"]
-        self.finish_attempt(task, "interrupted", reason="operator verified Windows restart")
+        self.finish_attempt(task, result, run_state=state, reason="operator verified Windows restart")
         if self.plan_owns_lease(task):
             self.recover_plan_lease()
 
-    def pin_runner(self, task):
+    def pin_runner(self, task, *, allow_missing=False):
         folder = Path(task["run_dir"]).parent
         record = read_record(folder / "runner.json")
+        if allow_missing and record is None:
+            return None  # Legacy plans predate the runner handshake.
         if not isinstance(record, dict) or record.get("attempt_id") != folder.name:
             raise ValueError("runner handshake unavailable")
         pid, birth = record.get("pid"), record.get("birth")
@@ -1408,21 +1493,33 @@ class Queue:
             task["retry_from"] = task["run_dir"]
         self.finish_attempt(task, result, run_state=state)
 
+    def runner_state(self, task, *, after_restart=False):
+        state = read_record(Path(task["run_dir"]) / "state.json")
+        if state is not None:
+            if after_restart:
+                self.pin_runner(task, allow_missing=True)
+            pid = task["attempt"].get("runner_pid")
+            if not isinstance(state, dict) or (pid is not None and state.get("runnerPid") != pid):
+                raise ValueError("runner PID changed")
+        return state
+
     def runner_result(self, task, probe):
-        run_dir = Path(task["run_dir"])
         identity = self.pin_runner(task)
-        state = read_record(run_dir / "state.json")
-        if state is not None and state.get("runnerPid") != identity["pid"]:
-            raise ValueError("runner PID changed")
+        state = self.runner_state(task)
         if probe(identity["pid"]) == identity["birth"]:
             self.change(task, "running")
             return None, state
         if identity.get("job_empty") is not True:
             self.hold(task, "runner Job cleanup unconfirmed")
             return None, state
+        return self.plan_result(task, state), state
+
+    @staticmethod
+    def plan_result(task, state):
         if state is None:
             result = "interrupted"
         else:
+            run_dir = Path(task["run_dir"])
             status = state["status"]
             outcomes = [read_record(run_dir / "workers" / worker_id / "outcome.json") or worker
                         for worker_id, worker in state["workers"].items()]
@@ -1437,7 +1534,7 @@ class Queue:
             else:
                 result = {"done": "succeeded", "partial": "failed", "failed": "failed",
                           "running": "interrupted"}[status]
-        return result, state
+        return result
 
     def dispatch(self, task, profile, selection, launch):
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
@@ -1477,7 +1574,7 @@ class Queue:
         label = "codex-" + profile_key(profile)[:16]
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
                     attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before,
-                             "boot": boot_id(), "cleanup": "pending", "worktrees": worktrees},
+                             **restart_baseline(), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)
         self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
                    profile=label, quota_before=before, cost=task.get("cost", "small"), selection=selection)
@@ -1759,7 +1856,9 @@ def main():
     for command in ("block", "unblock"):
         commands.add_parser(command).add_argument("id")
     recover = commands.add_parser("recover")
-    recover.add_argument("id")
+    target = recover.add_mutually_exclusive_group(required=True)
+    target.add_argument("id", nargs="?")
+    target.add_argument("--gate-lease", action="store_true", help="recover a pre-dispatch legacy gate reservation")
     recover.add_argument("--attempt", required=True)
     commands.add_parser("tick").add_argument("--gates-only", action="store_true")
     commands.add_parser("status").add_argument("--schedule", action="store_true")
@@ -1768,6 +1867,8 @@ def main():
     args = parser.parse_args()
     directory = args.dir.resolve()
     try:
+        if args.command in ("tick", "recover") and os.name != "nt":
+            raise ValueError(f"{args.command} requires Windows")
         if args.command == "install-schedule" and not args.apply:
             print(schedule(directory, args.command, gate_allowlist=args.gate_allowlist))
             return 0
@@ -1789,8 +1890,6 @@ def main():
             elif args.command == "recover":
                 queue.recover(args.id, args.attempt)
             elif args.command == "tick":
-                if os.name != "nt":
-                    raise ValueError("tick requires Windows")
                 if args.gates_only and not args.gate_allowlist:
                     raise ValueError("operator gate allowlist required")
                 require_base_python(args.gate_allowlist)

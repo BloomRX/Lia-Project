@@ -21,7 +21,11 @@ Se faltar prova, `status` mantém a reserva em `running` e mostra o motivo e o c
 
 1. Rode `tick` para registrar a inicialização atual do Windows e consulte `status`. Preserve as alterações e o checkpoint.
 2. Quando for seguro interromper os trabalhos locais, use **Reiniciar** no Windows.
-3. Na mesma máquina, execute `python tools/alethe-queue/queue.py --dir <fila-privada> recover <ID> --attempt <tentativa>` com os valores de `reason`. A fila exige a mesma tentativa e uma nova identificação de inicialização do Windows. A recuperação registra uma interrupção e preserva o limite de tentativas. O próximo `tick` reavalia o despacho.
+3. Na mesma instalação do Windows, execute `python tools/alethe-queue/queue.py --dir <fila-privada> recover <ID> --attempt <tentativa>` com os valores de `reason`. O comando exige o token de 32 dígitos hexadecimais da tentativa, a mesma instalação e outra inicialização do Windows. Ele preserva o resultado final do plano quando disponível. Se a execução ficou sem resultado, registra a interrupção. O próximo `tick` reavalia o despacho dentro do limite de tentativas.
+
+A fila guarda um hash do identificador da instalação junto ao identificador de inicialização. Para registros anteriores a essa verificação, rode o primeiro `tick` na instalação de origem **antes** de reiniciar. Uma inicialização antiga sem identificação da instalação não serve como prova. O comando `recover` não funciona no WSL.
+
+Uma fila antiga pode ter reservado o gate antes de gravar a tentativa. Nesse caso, `status` mostra o comando em `gate_lease.reason` após o primeiro `tick`. Siga os mesmos passos de reinicialização e use `recover --gate-lease --attempt <token>` no passo 3. A operação libera apenas a reserva, sem consumir tentativa. Se houver um lock, ele precisa ser o mesmo arquivo que o marcador do token. Um lock de terceiros mantém a reserva intacta.
 
 O desaparecimento de um PID, a reutilização de um PID e um arquivo de estado ausente não comprovam a saída dos descendentes. Preserve os locks e os arquivos da tentativa durante a recuperação.
 

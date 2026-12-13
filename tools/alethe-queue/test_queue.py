@@ -4,14 +4,14 @@ import importlib.util
 from io import StringIO
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
 from threading import Thread
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -583,6 +583,86 @@ with (cwd / "child.log").open("wb") as output:
         self.assertFalse((self.directory / "heavy.lock").exists())
         self.assertEqual(self.tasks()["G"]["state"], "interrupted")
 
+    def reserve_legacy_gate(self, *, publish=True):
+        policy = self.gate_policy("pass")
+        self.add_gate(policy)
+        lock = self.directory / "heavy.lock"
+        token = uuid.uuid4().hex
+        lease = {"token": token, "lock": str(lock),
+                 "owner": {"pid": os.getpid(), "birth": queue.gate_process_birth(os.getpid())}}
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.data["gate_lease"] = lease
+            instance.save()
+            if publish:
+                self.assertTrue(queue.acquire_heavy_lock(lease))
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["attempts"], 0)
+        return policy, lock, token
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_legacy_reservation_before_lock_publication(self):
+        policy, lock, token = self.reserve_legacy_gate(publish=False)
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            with self.assertRaises(ValueError):
+                instance.recover(None, token)
+            with patch.object(queue, "boot_id", return_value=uuid.uuid4().hex):
+                instance.recover(None, token)
+        self.assertFalse(lock.exists())
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "succeeded")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_keeps_legacy_reservation_if_lock_replaced_during_removal(self):
+        policy, lock, token = self.reserve_legacy_gate()
+        unlink = queue.unlink_windows_lock
+
+        def replace_before_open(path, expected):
+            path.unlink()
+            path.write_text("other operator", encoding="ascii")
+            return unlink(path, expected)
+
+        with (queue.queue_lock(self.directory), patch.object(queue, "boot_id", return_value=uuid.uuid4().hex),
+              patch.object(queue, "unlink_windows_lock", side_effect=replace_before_open),
+              self.assertRaises(ValueError)):
+            queue.Queue(self.directory).recover(None, token)
+        self.tick(gate_allowlist=policy)
+        self.assertIn("gate_lease", queue.Queue(self.directory).data)
+        self.assertEqual(self.tasks()["G"]["attempts"], 0)
+        self.assertEqual(lock.read_text(), "other operator")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_orphan_legacy_gate_lease_requires_restart_token_and_owned_lock(self):
+        policy, lock, token = self.reserve_legacy_gate()
+        lease = queue.Queue(self.directory).data["gate_lease"]
+        self.assertEqual(lease.get("boot"), queue.boot_id())
+        self.assertIn(f"recover --gate-lease --attempt {token}", lease["reason"])
+        cli = [str(SCRIPT), "--dir", str(self.directory), "recover", "--gate-lease", "--attempt", token]
+        with (patch.object(sys, "argv", cli), patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+              patch.object(queue, "boot_id", return_value=queue.boot_id()) as boot, redirect_stderr(StringIO())):
+            self.assertEqual(queue.main(), 2)
+            boot.return_value = uuid.uuid4().hex
+            self.tick(gate_allowlist=policy)
+            cli[-1] = uuid.uuid4().hex
+            self.assertEqual(queue.main(), 2)
+            cli[-1] = token
+            self.assertEqual(lock.read_text(), token)
+            lock.unlink()
+            lock.write_text(token)  # Same contents, different file.
+            self.assertEqual(queue.main(), 2)
+            self.assertIn("gate_lease", queue.Queue(self.directory).data)
+            self.assertEqual(lock.read_text(), token)
+            lock.unlink()
+            os.link(queue.lease_marker(lock, token), lock)
+            self.assertEqual(queue.main(), 0)
+            self.assertEqual(queue.main(), 2)
+        self.assertFalse(lock.exists())
+        self.assertNotIn("gate_lease", queue.Queue(self.directory).data)
+        self.assertEqual(self.tasks()["G"]["attempts"], 0)
+        self.tick(gate_allowlist=policy)
+        self.assertEqual((self.tasks()["G"]["state"], self.tasks()["G"]["attempts"]), ("succeeded", 1))
+
     def test_cancelled_gate_clears_lock_and_is_not_retried(self):
         policy = self.gate_policy("raise SystemExit(0)", heavy=True)
         self.add_gate(policy)
@@ -1086,6 +1166,109 @@ with (cwd / "child.log").open("wb") as output:
         self.tick()
         self.assertEqual(self.tasks()["A"]["state"], "succeeded")
 
+    def test_recover_rejects_non_windows_before_reading_another_kernel_boot_id(self):
+        self.add("A", heavy=True)
+        self.tick()
+        self.runner.births.clear()
+        self.tick()
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.tasks["A"]["run_dir"] = r"C:\queue\runs\attempt\run"
+            with (patch.object(queue, "os", SimpleNamespace(name="posix")),
+                  patch.object(queue, "Path", PurePosixPath),
+                  patch.object(queue, "boot_id", side_effect=AssertionError("foreign kernel queried")),
+                  self.assertRaisesRegex(ValueError, "Windows")):
+                instance.recover("A", "")
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertTrue((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_rejects_malformed_token_even_when_it_matches_the_path(self):
+        self.add("A")
+        self.tick()
+        self.runner.births.clear()
+        self.tick()
+        with queue.queue_lock(self.directory), patch.object(queue, "boot_id", return_value=uuid.uuid4().hex):
+            instance = queue.Queue(self.directory)
+            for token in ("", "a" * 31, "x" * 32):
+                instance.tasks["A"]["run_dir"] = str(Path(token) / "run")
+                with self.subTest(token=token), self.assertRaises(ValueError):
+                    instance.recover("A", token)
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_rejects_a_different_windows_installation(self):
+        self.add("A", heavy=True)
+        self.tick()
+        self.runner.births.clear()
+        with (patch.object(queue, "boot_id", return_value=uuid.uuid4().hex),
+              patch.object(queue, "windows_machine_id", return_value="another")):
+            self.tick()
+            with queue.queue_lock(self.directory), self.assertRaises(ValueError):
+                queue.Queue(self.directory).recover("A", self.runner.calls[0][1].parent.name)
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertTrue((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_preserves_completed_plan_after_denied_probe(self):
+        self.add("A", heavy=True)
+        self.tick()
+        self.runner.finish(0, "succeeded")
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).tick(self.runner.launch, Mock(side_effect=PermissionError))
+        self.assertIn("recover A", self.tasks()["A"]["reason"])
+        with queue.queue_lock(self.directory), patch.object(queue, "boot_id", return_value=uuid.uuid4().hex):
+            queue.Queue(self.directory).recover("A", self.runner.calls[0][1].parent.name)
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+        self.assertIsNone(self.tasks()["A"]["retry_from"])
+        self.assertFalse((self.directory / "heavy.lock").exists())
+        receipt, = self.receipts("A")
+        self.assertEqual((receipt["result"], receipt["duration_seconds"]), ("succeeded", 2.5))
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_preserves_terminal_outcome_without_drain_only_after_restart(self):
+        self.add("A")
+        self.tick()
+        _, run_dir, _, _ = self.runner.calls[0]
+        handshake = run_dir.parent / "runner.json"
+        identity = queue.read_record(handshake)
+        self.runner.finish(0, "timed_out")
+        queue.alethe.atomic_write_json(handshake, identity)
+        self.tick()
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            with self.assertRaises(ValueError):
+                instance.recover("A", run_dir.parent.name)
+            with patch.object(queue, "boot_id", return_value=uuid.uuid4().hex):
+                instance.recover("A", run_dir.parent.name)
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "timeout")
+        self.assertEqual(len(self.runner.calls), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recover_after_crash_before_runner_handshake(self):
+        self.add("A", heavy=True)
+
+        def crash(plan, run_dir, profile):
+            queue.alethe.atomic_write_json(run_dir.parent / "runner.json", {"expected_pid": 123, "expected_birth": 1})
+            raise OSError("runner did not confirm startup")
+
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.tick(crash)
+            token = Path(instance.tasks["A"]["run_dir"]).parent.name
+            with self.assertRaises(ValueError):
+                instance.recover("A", token)
+            with patch.object(queue, "boot_id", return_value=uuid.uuid4().hex):
+                instance.recover("A", token)
+        self.assertEqual(self.tasks()["A"]["state"], "interrupted")
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
     def test_legacy_identity_requires_explicit_recovery_after_reboot(self):
         self.add("A", heavy=True)
         self.tick()
