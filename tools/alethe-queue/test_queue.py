@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from threading import Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -103,6 +104,7 @@ class QueueTest(unittest.TestCase):
             "from pathlib import Path; import sys; "
             f"assert Path({str(heavy_lock)!r}).is_file(); "
             "assert Path.cwd().name == 'gate cwd'; "
+            "assert not sys.stdin.read(); "
             "print('gate stdout'); print('gate stderr', file=sys.stderr); "
             "with_marker = Path('ran'); assert not with_marker.exists(); with_marker.touch()"
         )
@@ -190,6 +192,84 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.tasks()["H"]["state"], "blocked")
         self.assertFalse((self.cwd / "ran").exists())
 
+    def test_gate_blocks_changes_to_argv_and_declared_control_files(self):
+        policy = self.gate_policy("unused", control_files=["helper.py", str(self.root / "config.txt")])
+        script = self.cwd / "check.py"
+        helper = self.cwd / "helper.py"
+        config = self.root / "config.txt"
+        script.write_bytes(b"from pathlib import Path; Path('ran').touch()\n")
+        helper.write_bytes(b"helper")
+        config.write_bytes(b"config")
+        data = queue.read_record(policy)
+        data["gates"]["check"]["argv"] = [sys.executable, "-B", script.name]
+        queue.alethe.atomic_write_json(policy, data)
+        self.add_gate(policy)
+
+        for path in (script, helper, config):
+            original = path.read_bytes()
+            with self.subTest(file=path.name):
+                replacement = path.with_suffix(".new")
+                replacement.write_bytes(b"# different control content\n")
+                replacement.replace(path)
+                self.tick(gate_allowlist=policy)
+                gate = self.tasks()["G"]
+                self.assertEqual((gate["state"], gate["attempts"]), ("blocked", 0))
+                self.assertIn("control file", gate["reason"])
+                path.unlink()
+                self.tick(gate_allowlist=policy)
+                gate = self.tasks()["G"]
+                self.assertEqual((gate["state"], gate["attempts"]), ("blocked", 0))
+                self.assertIn("control file", gate["reason"])
+                self.assertFalse((self.cwd / "ran").exists())
+            path.write_bytes(original)
+
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "succeeded")
+        self.assertTrue((self.cwd / "ran").exists())
+
+    def test_gate_rechecks_control_files_after_preparing_the_checkout_receipt(self):
+        policy = self.gate_policy("unused")
+        script = self.cwd / "check.py"
+        script.write_text("raise SystemExit(0)", encoding="utf-8")
+        data = queue.read_record(policy)
+        data["gates"]["check"]["argv"] = [sys.executable, "-B", str(script)]
+        queue.alethe.atomic_write_json(policy, data)
+        self.add_gate(policy)
+        revision = queue.gate_revision
+
+        def change_control(cwd):
+            result = revision(cwd)
+            script.write_text("from pathlib import Path; Path('ran').touch()", encoding="utf-8")
+            return result
+
+        with patch.object(queue, "gate_revision", side_effect=change_control):
+            self.tick(gate_allowlist=policy)
+        gate = self.tasks()["G"]
+        self.assertEqual((gate["state"], gate["attempts"]), ("blocked", 0))
+        self.assertIn("control file", gate["reason"])
+        self.assertFalse((self.cwd / "ran").exists())
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    def test_unlisted_candidate_source_can_change_without_reapproval(self):
+        policy = self.gate_policy("unused", control_files=["helper.py"])
+        (self.cwd / "helper.py").write_text("# approved helper", encoding="utf-8")
+        (self.cwd / "check.py").write_text("exec(open('candidate.py').read())", encoding="utf-8")
+        candidate = self.cwd / "candidate.py"
+        candidate.write_text("raise SystemExit(9)", encoding="utf-8")
+        data = queue.read_record(policy)
+        data["gates"]["check"]["argv"] = [sys.executable, "-B", str(self.cwd / "check.py"), str(self.cwd)]
+        queue.alethe.atomic_write_json(policy, data)
+        self.add_gate(policy)
+        candidate.write_text("print('updated candidate')", encoding="utf-8")
+        self.tick(gate_allowlist=policy)
+        gate = self.tasks()["G"]
+        self.assertEqual(gate["state"], "succeeded")
+        self.assertIn("updated candidate", Path(gate["log"]).read_text(encoding="utf-8"))
+        dispatch, = [event for event in gate["history"] if event["event"] == "dispatch"]
+        commit, dirty = queue.gate_revision(self.cwd)
+        self.assertEqual((dispatch["commit"], dispatch["dirty"]), (commit, dirty))
+        self.assertNotIn(str(self.root), str(dispatch))
+
     def test_gate_has_no_plan_option(self):
         cli = [str(SCRIPT), "--dir", str(self.directory), "add-gate", "G", "--gate", "check",
                "--authorized", "--plan", str(self.plan)]
@@ -273,6 +353,64 @@ class QueueTest(unittest.TestCase):
         self.assertFalse((self.directory / "heavy.lock").exists())
         self.assertEqual(self.tasks()["A"]["reason"], "dependencies: G")
         self.assertFalse(self.runner.calls)
+
+    @unittest.skipUnless(os.name == "nt", "native Windows process creation and Job Object")
+    def test_windows_gate_child_dies_if_parent_is_killed_on_creation(self):
+        from _queue import SimpleQueue
+        import _winapi
+
+        fixture = """
+import runpy
+import sys
+from pathlib import Path
+from threading import Event
+
+queue = runpy.run_path(sys.argv[1])["queue"]
+create_process = queue.create_windows_gate_process
+
+def pause_after_creation(*args):
+    process = create_process(*args)
+    print(process.pid, flush=True)
+    Event().wait()
+
+queue.create_windows_gate_process = pause_after_creation
+cwd = Path(sys.argv[2])
+gate = {"argv": [sys.executable, "-B", "-c", "raise SystemExit(23)"],
+        "cwd": str(cwd), "timeout_seconds": 30}
+with (cwd / "child.log").open("wb") as output:
+    queue.run_gate(gate, output, lambda pid: None)
+"""
+        kernel = queue.alethe.windows_kernel()
+        synchronize_and_terminate = 0x00100000 | 0x0001
+        with subprocess.Popen([sys.executable, "-B", "-c", fixture, __file__, str(self.root)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as parent:
+            messages = SimpleQueue()
+            reader = Thread(target=lambda: messages.put(parent.stdout.readline()), daemon=True)
+            reader.start()
+            child = None
+            try:
+                ready = messages.get(timeout=15)
+                self.assertTrue(ready.strip().isdigit(), ready.decode(errors="replace"))
+                child = kernel.OpenProcess(synchronize_and_terminate, False, int(ready))
+                self.assertTrue(child, "the suspended child must exist before killing its parent")
+                self.assertEqual(_winapi.WaitForSingleObject(child, 0), _winapi.WAIT_TIMEOUT)
+                parent.kill()
+                parent.wait(timeout=10)
+                self.assertEqual(_winapi.WaitForSingleObject(child, 2000), _winapi.WAIT_OBJECT_0,
+                                 "the suspended child survived forced termination of its parent")
+            finally:
+                if parent.poll() is None:
+                    parent.kill()
+                    parent.wait(timeout=10)
+                reader.join(timeout=5)
+                if child:
+                    try:
+                        if _winapi.WaitForSingleObject(child, 0) == _winapi.WAIT_TIMEOUT:
+                            _winapi.TerminateProcess(child, 1)
+                            _winapi.WaitForSingleObject(child, 5000)
+                    finally:
+                        _winapi.CloseHandle(child)
 
     def test_cancelled_gate_clears_lock_and_is_not_retried(self):
         policy = self.gate_policy("raise SystemExit(0)", heavy=True)
@@ -414,6 +552,28 @@ class QueueTest(unittest.TestCase):
         self.tick(gate_allowlist=policy)
         self.assertEqual(self.tasks()["G"]["state"], "succeeded")
 
+    def test_gate_cannot_reuse_a_pre_content_approval_with_a_control_file(self):
+        policy = self.gate_policy("unused")
+        script = self.cwd / "check.py"
+        script.write_text("from pathlib import Path; Path('ran').touch()", encoding="utf-8")
+        data = queue.read_record(policy)
+        data["gates"]["check"]["argv"] = [sys.executable, "-B", script.name]
+        queue.alethe.atomic_write_json(policy, data)
+        self.add_gate(policy)
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            gate = queue.gate_definition(self.directory, policy, "check")
+            prior = {key: gate[key] for key in queue.GATE_FIELDS_V1 | queue.GATE_DEFAULTS.keys() | {"heavy_lock"}}
+            instance.tasks["G"]["gate_digest"] = queue.gate_digest(prior)
+            oldest = {key: gate[key] for key in queue.GATE_FIELDS_V1}
+            instance.new_gate("H", "check", queue.gate_digest(oldest), False, True, 1)
+            instance.save()
+        self.tick(gate_allowlist=policy)
+        for task in self.tasks().values():
+            self.assertEqual((task["state"], task["attempts"]), ("blocked", 0))
+            self.assertIn("control file", task["reason"])
+        self.assertFalse((self.cwd / "ran").exists())
+
     def test_gate_defers_for_configured_lock_and_headroom_without_consuming_attempt(self):
         lock = self.root / "heavy.lock"
         policy = self.gate_policy("raise SystemExit(0)", lock=lock, min_memory_mib=1024, min_disk_mib=512)
@@ -439,13 +599,20 @@ class QueueTest(unittest.TestCase):
         (self.cwd / "check.py").write_text(
             "print('known gate failure')\nprint('arbitrary-secret-sentinel')\nraise SystemExit(7)\n",
             encoding="utf-8")
+        fix = self.cwd / "fix.py"
+        original_fix = "raise SystemExit(8)"
+        fix.write_text(original_fix, encoding="utf-8")
         data = queue.read_record(policy)
         data["gates"]["fix"] = {
             **data["gates"]["check"], "correction_gate": None,
-            "argv": [sys.executable, "-B", "-c", "raise SystemExit(8)"],
+            "argv": [sys.executable, "-B", fix.name],
         }
         queue.alethe.atomic_write_json(policy, data)
         self.add_gate(policy)
+        fix.write_text("raise SystemExit(0)", encoding="utf-8")
+        self.tick(gate_allowlist=policy)
+        self.assertEqual((self.tasks()["G"]["state"], self.tasks()["G"]["attempts"]), ("blocked", 0))
+        fix.write_text(original_fix, encoding="utf-8")
         self.tick(gate_allowlist=policy)
         failed = self.tasks()["G"]
         correction = failed["correction_task"]
@@ -454,12 +621,18 @@ class QueueTest(unittest.TestCase):
         self.assertNotIn("arbitrary-secret-sentinel", (self.directory / "events.jsonl").read_text())
         self.assertEqual(self.tasks()[correction]["state"], "queued")
         self.assertEqual(self.tasks()[correction]["max_attempts"], 1)
-        data["gates"]["fix"]["argv"][-1] = "raise SystemExit(0)"
+        fix.write_text("raise SystemExit(0)", encoding="utf-8")
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()[correction]["state"], "blocked")
+        self.assertEqual(self.tasks()[correction]["attempts"], 0)
+        self.assertIn("control file", self.tasks()[correction]["reason"])
+        fix.write_text(original_fix, encoding="utf-8")
+        data["gates"]["fix"]["argv"].insert(1, "-I")
         queue.alethe.atomic_write_json(policy, data)
         self.tick(gate_allowlist=policy)
         self.assertEqual(self.tasks()[correction]["state"], "blocked")
         self.assertEqual(self.tasks()[correction]["attempts"], 0)
-        data["gates"]["fix"]["argv"][-1] = "raise SystemExit(8)"
+        data["gates"]["fix"]["argv"].remove("-I")
         queue.alethe.atomic_write_json(policy, data)
         self.tick(gate_allowlist=policy)
         self.tick(gate_allowlist=policy)

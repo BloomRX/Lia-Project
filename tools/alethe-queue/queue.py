@@ -2,8 +2,9 @@
 
 import argparse
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import datetime as dt
+import errno
 import hashlib
 import importlib.util
 import json
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -122,7 +124,8 @@ def parse_gate(data, gate_id, lock):
     if not isinstance(gate_id, str) or not TASK_ID.fullmatch(gate_id):
         raise ValueError("invalid gate ID")
     gate = data["gates"].get(gate_id)
-    if not isinstance(gate, dict) or not GATE_FIELDS_V1 <= gate.keys() <= GATE_FIELDS_V1 | GATE_DEFAULTS.keys():
+    allowed_fields = GATE_FIELDS_V1 | GATE_DEFAULTS.keys() | {"control_files"}
+    if not isinstance(gate, dict) or not GATE_FIELDS_V1 <= gate.keys() <= allowed_fields:
         raise ValueError("unknown gate or invalid gate definition")
     argv = gate["argv"]
     cwd = gate["cwd"]
@@ -152,7 +155,56 @@ def parse_gate(data, gate_id, lock):
     if not isinstance(lines, list) or any(
             not isinstance(line, str) or len(line) > 400 or not line.isprintable() for line in lines):
         raise ValueError("diagnostic_lines must contain public text literals")
+    controls = gate.pop("control_files", [])
+    if not isinstance(controls, list) or any(not isinstance(path, str) or not path or "\x00" in path
+                                             for path in controls):
+        raise GateControlError("control_files must contain file paths")
+    hashes = gate_control_hashes(argv[1:], controls, workdir)
+    if controls:
+        gate["control_files"] = controls
+    if hashes:
+        gate["control_hashes"] = hashes
     return gate
+
+
+class GateControlError(ValueError):
+    pass
+
+
+def gate_control_hashes(arguments, controls, cwd):
+    hashes = {}
+    digests = {}
+    required = set(controls)
+    for value in dict.fromkeys([*arguments, *controls]):
+        path = cwd / value
+        try:
+            if not path.is_absolute():
+                raise GateControlError("gate control file path must be absolute or relative to cwd")
+            regular = stat.S_ISREG(path.stat().st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            regular = False
+        except OSError as error:
+            # Option values can be arbitrary text, including text that cannot be a filename.
+            if value not in required and (error.errno == errno.ENAMETOOLONG
+                                          or getattr(error, "winerror", None) in (123, 161, 206)):
+                continue
+            raise GateControlError("gate control file could not be checked") from error
+        if not regular:
+            if value in required:
+                raise GateControlError("required gate control file is missing or is not a regular file")
+            continue
+        try:
+            target = str(path.resolve(strict=True))
+            if target not in digests:
+                digest = hashlib.sha256()
+                with open(target, "rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                digests[target] = digest.hexdigest()
+            hashes[value] = {"path": target, "sha256": digests[target]}
+        except (OSError, RuntimeError) as error:
+            raise GateControlError("gate control file could not be hashed") from error
+    return hashes
 
 
 def gate_digest(gate):
@@ -163,36 +215,125 @@ def legacy_gate_matches(task, gate, directory):
     """An old approval can migrate only with the old command and default policy."""
     legacy = {key: gate[key] for key in GATE_FIELDS_V1}
     return (
-        task["max_attempts"] == 1
+        not gate.get("control_hashes")
+        and task["max_attempts"] == 1
         and gate["heavy_lock"] == str(directory / "heavy.lock")
         and all(gate[key] == value for key, value in GATE_DEFAULTS.items())
         and task["gate_digest"] == gate_digest(legacy)
     )
 
 
+def create_windows_gate_process(job, args, cwd, output):
+    import _winapi
+    import ctypes
+    from ctypes import wintypes as win
+    import msvcrt
+
+    class StartupInfo(ctypes.Structure):
+        _fields_ = [
+            ("cb", win.DWORD), ("lpReserved", win.LPWSTR), ("lpDesktop", win.LPWSTR),
+            ("lpTitle", win.LPWSTR), ("dwX", win.DWORD), ("dwY", win.DWORD),
+            ("dwXSize", win.DWORD), ("dwYSize", win.DWORD), ("dwXCountChars", win.DWORD),
+            ("dwYCountChars", win.DWORD), ("dwFillAttribute", win.DWORD), ("dwFlags", win.DWORD),
+            ("wShowWindow", win.WORD), ("cbReserved2", win.WORD), ("lpReserved2", ctypes.c_void_p),
+            ("hStdInput", win.HANDLE), ("hStdOutput", win.HANDLE), ("hStdError", win.HANDLE),
+        ]
+
+    class StartupInfoEx(ctypes.Structure):
+        _fields_ = [("startup", StartupInfo), ("attributes", ctypes.c_void_p)]
+
+    class ProcessInfo(ctypes.Structure):
+        _fields_ = [("handle", win.HANDLE), ("thread", win.HANDLE),
+                    ("pid", win.DWORD), ("tid", win.DWORD)]
+
+    pointer, size_t = ctypes.c_void_p, ctypes.c_size_t
+    kernel = job.kernel
+    initialize = kernel.InitializeProcThreadAttributeList
+    initialize.argtypes, initialize.restype = [pointer, win.DWORD, win.DWORD, ctypes.POINTER(size_t)], win.BOOL
+    update = kernel.UpdateProcThreadAttribute
+    update.argtypes = [pointer, win.DWORD, size_t, pointer, size_t, pointer, pointer]
+    update.restype = win.BOOL
+    delete = kernel.DeleteProcThreadAttributeList
+    delete.argtypes, delete.restype = [pointer], None
+    create = kernel.CreateProcessW
+    create.argtypes = [win.LPCWSTR, win.LPWSTR, pointer, pointer, win.BOOL, win.DWORD, pointer,
+                       win.LPCWSTR, ctypes.POINTER(StartupInfoEx), ctypes.POINTER(ProcessInfo)]
+    create.restype = win.BOOL
+
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
+    PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000D
+    EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+    size = size_t()
+    initialize(None, 2, 0, ctypes.byref(size))  # The first call only returns the required buffer size.
+    if not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    attributes = ctypes.create_string_buffer(size.value)
+    with ExitStack() as stack:
+        null_input = stack.enter_context(open(os.devnull, "rb"))
+        current = _winapi.GetCurrentProcess()
+        handles = (win.HANDLE * 2)()
+        for index, stream in enumerate((null_input, output)):
+            handle = _winapi.DuplicateHandle(current, msvcrt.get_osfhandle(stream.fileno()), current,
+                                            0, True, _winapi.DUPLICATE_SAME_ACCESS)
+            stack.callback(_winapi.CloseHandle, handle)
+            handles[index] = handle
+        if not initialize(attributes, 2, 0, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        stack.callback(delete, attributes)
+        jobs = (win.HANDLE * 1)(job.handle)
+        for key, values in ((PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles), (PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs)):
+            if not update(attributes, 0, key, values, ctypes.sizeof(values), None, None):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        startup = StartupInfoEx()
+        startup.startup.cb = ctypes.sizeof(startup)
+        startup.startup.dwFlags = _winapi.STARTF_USESTDHANDLES
+        startup.startup.hStdInput = handles[0]
+        startup.startup.hStdOutput = startup.startup.hStdError = handles[1]
+        startup.attributes = ctypes.cast(attributes, pointer)
+        command = ctypes.create_unicode_buffer(subprocess.list2cmdline(args))
+        flags = EXTENDED_STARTUPINFO_PRESENT | subprocess.CREATE_NO_WINDOW | alethe.WINDOWS_CREATE_SUSPENDED
+        process = ProcessInfo()
+        if not create(args[0], command, None, None, True, flags, None, str(cwd),
+                      ctypes.byref(startup), ctypes.byref(process)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return process
+
+
 def run_gate(gate, output, record_child):
     args, cwd = gate["argv"], Path(gate["cwd"])
     timeout = gate["timeout_seconds"]
     if os.name == "nt":
-        # Require a kill-on-close job before resuming the executable or any descendants.
+        import _winapi
+        import ctypes
+        from ctypes import wintypes
+
+        # The kernel attaches the suspended child before making it visible to the tick.
         job = alethe.WindowsJob()
         try:
-            process = subprocess.Popen(args, executable=args[0], cwd=cwd, stdin=subprocess.DEVNULL,
-                                       stdout=output, stderr=subprocess.STDOUT, shell=False,
-                                       creationflags=subprocess.CREATE_NO_WINDOW | alethe.WINDOWS_CREATE_SUSPENDED)
+            process = create_windows_gate_process(job, args, cwd, output)
             try:
-                job.assign(process)
                 record_child(process.pid)
-                alethe.resume_windows_process(process)
-                return process.wait(timeout=timeout), False
-            except subprocess.TimeoutExpired:
+                resume = job.kernel.ResumeThread
+                resume.argtypes, resume.restype = [wintypes.HANDLE], wintypes.DWORD
+                if resume(process.thread) == 0xFFFFFFFF:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                remaining = timeout * 1000
+                while remaining:
+                    interval = min(remaining, _winapi.INFINITE - 1)
+                    if _winapi.WaitForSingleObject(process.handle, interval) == _winapi.WAIT_OBJECT_0:
+                        return _winapi.GetExitCodeProcess(process.handle), False
+                    remaining -= interval
                 job.close()
-                return process.wait(), True
+                _winapi.WaitForSingleObject(process.handle, _winapi.INFINITE)
+                return _winapi.GetExitCodeProcess(process.handle), True
             finally:
                 job.close()
-                if process.poll() is None:
-                    process.kill()  # also handles assignment failing while still suspended
-                    process.wait()
+                try:
+                    _winapi.WaitForSingleObject(process.handle, _winapi.INFINITE)
+                finally:
+                    _winapi.CloseHandle(process.thread)
+                    _winapi.CloseHandle(process.handle)
         finally:
             job.close()
     process = alethe.start_process(args, cwd, subprocess.DEVNULL, output, subprocess.STDOUT)
@@ -933,19 +1074,30 @@ class Queue:
         del self.data["plan_lease"]
         self.save()
 
-    def dispatch_gate(self, task, allowlist):
+    def approved_gate(self, task, allowlist, *, migrate=False):
         try:
             gate = gate_definition(self.directory, allowlist, task["gate_id"])
+        except GateControlError as error:
+            self.change(task, "blocked", str(error))
+            return None
         except (OSError, ValueError, RuntimeError):
             self.change(task, "blocked", "operator gate definition unavailable or invalid")
-            return
-        if gate_digest(gate) != task["gate_digest"]:
-            if not legacy_gate_matches(task, gate, self.directory):
-                self.change(task, "blocked", "operator gate definition changed")
-                return
-            task["gate_digest"] = gate_digest(gate)
+            return None
+        digest = gate_digest(gate)
+        if digest == task["gate_digest"]:
+            return gate
+        if migrate and legacy_gate_matches(task, gate, self.directory):
+            task["gate_digest"] = digest
             task["max_attempts"] = gate["max_attempts"]
-            self.event(task, "gate approval migrated", gate_digest=task["gate_digest"])
+            self.event(task, "gate approval migrated", gate_digest=digest)
+            return gate
+        self.change(task, "blocked", "operator gate definition or control files changed. Restore or reapprove the gate")
+        return None
+
+    def dispatch_gate(self, task, allowlist):
+        gate = self.approved_gate(task, allowlist, migrate=True)
+        if gate is None:
+            return
 
         if self.data.get("heavy_lock", gate["heavy_lock"]) != gate["heavy_lock"]:
             self.change(task, "blocked", "gate heavy lock differs from the queue's")
@@ -978,6 +1130,9 @@ class Queue:
                 return
             if not acquired:
                 self.change(task, "queued", "heavy slot busy")
+                return
+            # Re-read the approval inputs after Git and lock preparation, before recording the launch.
+            if self.approved_gate(task, allowlist) is None:
                 return
             task.update(run_dir=str(run_dir), log=str(log), attempts=task["attempts"] + 1,
                         state="running", reason=None, exit_code=None, diagnostic=None,
@@ -1030,11 +1185,14 @@ class Queue:
             return
         try:
             correction = gate_definition(self.directory, allowlist, correction_id)
+        except GateControlError as error:
+            task["correction_reason"] = str(error)
+            return
         except (OSError, ValueError, RuntimeError):
             task["correction_reason"] = "operator correction definition unavailable or invalid"
             return
         if gate_digest(correction) != gate["correction_digest"]:
-            task["correction_reason"] = "operator correction definition changed"
+            task["correction_reason"] = "operator correction definition or control files changed"
             return
         task_id = "fix-" + Path(task["run_dir"]).name
         if task_id in self.tasks:
