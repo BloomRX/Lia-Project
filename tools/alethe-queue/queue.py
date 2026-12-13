@@ -1294,7 +1294,15 @@ def run_plan_process(mode, plan, policy):
         birth = windows_process_birth(pid)
         if birth is None or read_record(handshake) != {"expected_pid": pid, "expected_birth": birth}:
             raise ValueError("runner does not match the suspended Job process")
-        write_queue_state(handshake, {"attempt_id": plan.parent.name, "pid": pid, "birth": birth})
+        identity = {"attempt_id": plan.parent.name, "pid": pid, "birth": birth}
+        write_queue_state(handshake, identity)
+        # The supervisor released queue_lock before resuming us. Publish identity
+        # first so even slow Git reads cannot delay this or another handshake.
+        try:
+            before = initial_checkouts(read_record(plan)["workers"])
+            write_queue_state(handshake, {**identity, "git_before": before})
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            pass  # Optional telemetry must not prevent the authorized run.
         return alethe.run_batch(plan, run_dir, policy, None, background=True)
 
     def expect_runner(pid):
@@ -1395,15 +1403,16 @@ def checkout_snapshot(cwd, cache):
     return cache[cwd]
 
 
-def dispatch_workers(workers):
-    cache = {}
-    snapshots = {}
+def plan_workers(workers):
     for worker in workers:
         key = worker.get("id")
         if isinstance(key, str) and alethe.ID_PATTERN.fullmatch(key):
-            cwd = worker.get("cwd")
-            snapshots[key] = {"cwd": cwd, "before": checkout_snapshot(cwd, cache)}
-    return snapshots
+            yield key, worker
+
+
+def initial_checkouts(workers):
+    cache = {}
+    return {key: checkout_snapshot(worker.get("cwd"), cache) for key, worker in plan_workers(workers)}
 
 
 def final_checkouts(run_dir):
@@ -1416,17 +1425,11 @@ def final_checkouts(run_dir):
         return {}
 
 
-def end_checkout(attempt, key, cwd, cache):
-    if "git_after" not in attempt:
-        # Pre-upgrade supervisors and synchronous preflight failures have no final snapshot.
-        if attempt.get("cleanup") == "reboot":
-            return collection_failed("final checkout unavailable")
-        return checkout_snapshot(cwd, cache)
-    entry = attempt["git_after"].get(key)
+def receipt_checkout(entry, missing):
     if (isinstance(entry, dict) and type(entry.get("dirty")) is bool
             and isinstance(entry.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", entry["head"])):
         return {"head": entry["head"], "dirty": entry["dirty"]}
-    return collection_failed("final checkout unavailable")
+    return collection_failed(missing)
 
 
 def session_context(home, session_id):
@@ -1498,15 +1501,15 @@ def receipt_quota(windows, error):
 
 def worker_receipts(task, state, result, after, quota_errors):
     attempt = task.get("attempt") or {}
-    snapshots = attempt.get("worker_snapshots", {})
+    legacy = attempt.get("worker_snapshots", {})
+    planned = attempt.get("worker_ids", legacy)
     outcomes = (state or {}).get("workers", {})
     run_id = (state or {}).get("runId")
-    cache = {}
     receipts = []
-    for key in dict.fromkeys([*snapshots, *outcomes]):
+    for key in dict.fromkeys([*planned, *outcomes]):
         if not alethe.ID_PATTERN.fullmatch(key):
             continue
-        snapshot = snapshots.get(key, {})
+        before = attempt.get("git_before", {}).get(key, legacy.get(key, {}).get("before"))
         outcome = outcomes.get(key, {})
         try:
             model, effort = session_context(task["env"]["CODEX_HOME"], outcome.get("sessionId"))
@@ -1540,8 +1543,8 @@ def worker_receipts(task, state, result, after, quota_errors):
             "tokens": tokens, "result": status if status in TERMINAL_WORKER else result,
             "quota_before": receipt_quota(attempt.get("quota_before", {}), attempt.get("quota_error")),
             "quota_after": receipt_quota(after, quota_errors[0] if quota_errors else None),
-            "git_before": snapshot.get("before", collection_failed("dispatch snapshot unavailable")),
-            "git_after": end_checkout(attempt, key, outcome.get("cwd") or snapshot.get("cwd"), cache),
+            "git_before": receipt_checkout(before, "dispatch snapshot unavailable"),
+            "git_after": receipt_checkout(attempt.get("git_after", {}).get(key), "final checkout unavailable"),
         })
     return receipts
 
@@ -2041,6 +2044,8 @@ class Queue:
             attempt.update(runner_pid=pid, runner_birth=birth)
             if not recovering:
                 self.save()
+        if isinstance(record.get("git_before"), dict):
+            attempt["git_before"] = record["git_before"]
         if record.get("job_empty") is True and isinstance(record.get("git_after"), dict):
             attempt["git_after"] = record["git_after"]
         return record
@@ -2155,10 +2160,10 @@ class Queue:
             for name, window in selection["windows"].items() if window["state"] == "active"
         })
         label = "codex-" + profile_key(profile)[:16]
-        snapshots = dispatch_workers(workers)
+        worker_ids = [key for key, _ in plan_workers(workers)]
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
                     attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before,
-                             "account": account, "worker_snapshots": snapshots,
+                             "account": account, "worker_ids": worker_ids,
                              "quota_error": selection.get("quota_error"),
                              **restart_baseline(attempt_dir.name), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)

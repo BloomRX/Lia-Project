@@ -39,7 +39,9 @@ Uma fila antiga pode ter reservado o gate antes de gravar a tentativa. Nesse cas
 
 Na pasta privada da fila, `accounts.json` pode mapear `P1` a `P4` para diretórios dedicados, por exemplo `{"P1":"C:/perfis/um","P2":"C:/perfis/dois"}`. Com o arquivo presente, só candidatos mapeados concorrem. Sem candidato mapeado ou com mapa inválido, a tarefa fica bloqueada com motivo em `status`. O próximo `tick` confere de novo. Sem arquivo, o despacho continua e a coleta do rótulo falha. O perfil padrão nunca é aceito.
 
-Cada resultado em `queue.json` inclui `worker_receipts`, também visível em `events.jsonl` e `status`. Cada recibo liga tarefa, tentativa, execução e worker. Guarda o rótulo do despacho, último `turn_context` da sessão identificada pelo runner, duração, tokens e resultado do worker. O Git registra HEAD e árvore suja no diretório do plano ao despachar e no diretório efetivo ao encerrar o Job. Os campos antigos `profile` e `workers` do evento continuam indicando a chave opaca e os parâmetros do plano.
+Cada resultado em `queue.json` inclui `worker_receipts`, também visível em `events.jsonl` e `status`. Cada recibo liga tarefa, tentativa, execução e worker. Guarda o rótulo do despacho, último `turn_context` da sessão identificada pelo runner, duração, tokens e resultado do worker. Os campos antigos `profile` e `workers` do evento continuam indicando a chave opaca e os parâmetros do plano.
+
+Após confirmar sua identidade e antes de executar o plano, o runner registra o HEAD e se há alterações no diretório previsto para cada worker. Ao confirmar que o Job está vazio, o supervisor repete a coleta no diretório efetivo. Ambas as leituras ocorrem fora do lock da fila. Sem registro final da própria tentativa, `git_after` recebe `collection_failed` e a reconciliação não consulta o checkout.
 
 `quota_before` e `quota_after` mostram saldo e renovação de `5h` e `week` do perfil, compartilhados pelo plano. A leitura posterior exige observação após a reserva e pode incluir uso externo. Nos recibos, ausência na fonte vira `not_reported` e falhas de coleta trazem `status` igual a `collection_failed` e motivo curto.
 

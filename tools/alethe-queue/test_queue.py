@@ -66,9 +66,12 @@ class FakeRunner:
             "status": "running", "workers": {"worker": {"status": "running"}},
         })
 
-    def drained(self, call):
+    def publish(self, call, **fields):
         path = self.calls[call][1].parent / "runner.json"
-        queue.alethe.atomic_write_json(path, {**queue.read_record(path), "job_empty": True})
+        queue.alethe.atomic_write_json(path, {**queue.read_record(path), **fields})
+
+    def drained(self, call):
+        self.publish(call, job_empty=True)
 
     def finish(self, call, status, failure_kind=None):
         _, run_dir, _, pid = self.calls[call]
@@ -1027,14 +1030,49 @@ with (cwd / "child.log").open("wb") as output:
         queue.alethe.atomic_write_json(path, {**queue.read_record(path), **fields})
         return run
 
+    def test_two_plan_dispatches_do_not_collect_git_under_queue_lock(self):
+        self.add("A")
+        self.add("B", "profile-b")
+        with patch.object(queue, "gate_revision", return_value=("a" * 40, False)) as git:
+            self.tick()
+        self.assertEqual(len(self.runner.calls), 2)
+        git.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows runner handshake")
+    def test_runner_identifies_itself_before_slow_git_and_runs_after_timeout(self):
+        handshake = self.plan.parent / "runner.json"
+        pid = os.getpid()
+        birth = queue.windows_process_birth(pid)
+        queue.write_queue_state(handshake, {"expected_pid": pid, "expected_birth": birth})
+        payload = queue.read_record(self.plan)
+        payload["workers"][0]["cwd"] = str(self.root)
+        queue.write_queue_state(self.plan, payload)
+
+        def slow_git(cwd):
+            self.assertEqual(queue.read_record(handshake), {
+                "attempt_id": self.plan.parent.name, "pid": pid, "birth": birth,
+            })
+            batch.assert_not_called()
+            raise subprocess.TimeoutExpired("git", 15)
+
+        with (patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+              patch.object(sys, "prefix", sys.base_prefix), patch.object(queue.alethe, "run_batch") as batch,
+              patch.object(queue, "gate_revision", side_effect=slow_git) as git):
+            queue.run_plan_process("_runner", self.plan, self.root / "policy.json")
+        git.assert_called_once_with(str(self.root))
+        batch.assert_called_once()
+        self.assertEqual(queue.read_record(handshake)["git_before"]["worker"]["status"], "collection_failed")
+
     def test_worker_receipt_uses_session_and_pins_account_and_checkout(self):
         self.quota_sample("profile-b", short=(20, 120))
         self.add("A", ["profile-a", "profile-b"])
         self.accounts(P3="profile-b")
+        self.tick()
+        plan, _, profile, _ = self.runner.calls[0]
+        self.assertEqual(profile, self.root / "profile-b")
         with patch.object(queue, "gate_revision", return_value=("a" * 40, False)) as git:
-            self.tick()
+            self.runner.publish(0, git_before=queue.initial_checkouts(queue.read_record(plan)["workers"]))
             git.assert_called_once_with(str(self.root))
-        self.assertEqual(self.runner.calls[0][2], self.root / "profile-b")
         self.accounts(P1="profile-b")
         self.quota_sample("profile-b", short=(23, 120))
         sessions = self.root / "profile-b/sessions/nested"
@@ -1051,10 +1089,13 @@ with (cwd / "child.log").open("wb") as output:
             {"id": "worker", "provider": "codex", "model": "requested", "effort": "low"}]})
         state = queue.read_record(run / "state.json")
         state["runId"] = "run-test"
+        state["workers"]["worker"]["cwd"] = str(self.root / "isolated")
         queue.alethe.atomic_write_json(run / "state.json", state)
         with patch.object(queue, "gate_revision", return_value=("b" * 40, True)) as git:
-            self.tick()
+            self.runner.publish(0, git_after=queue.final_checkouts(run))
             git.assert_called_once_with(str(self.root / "isolated"))
+        with patch.object(queue, "gate_revision", side_effect=AssertionError):
+            self.tick()
         receipt, = self.receipts("A")[0]["worker_receipts"]
         self.assertEqual(receipt["attempt_id"], self.dispatches()[0]["attempt_id"])
         self.assertEqual(receipt["run_id"], "run-test")
@@ -1095,14 +1136,15 @@ with (cwd / "child.log").open("wb") as output:
         self.add("A")
         self.tick()
         self.finish_worker(metrics={"usage": {"inputTokens": 8}})
-        self.tick()
+        with patch.object(queue, "gate_revision", return_value=("c" * 40, True)) as late_git:
+            self.tick()
         receipt, = self.receipts("A")[0]["worker_receipts"]
         self.assertEqual(receipt["profile"]["status"], "collection_failed")
         self.assertIn("accounts.json", receipt["profile"]["reason"])
         for field in ("model", "effort", "tokens", "duration_seconds", "run_id"):
             self.assertEqual(receipt[field], "not_reported")
-        self.assertEqual(receipt["git_after"]["head"], subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip())
+        self.assertEqual(receipt["git_after"].get("status"), "collection_failed")
+        late_git.assert_not_called()
 
     def test_receipt_records_selected_profile_quota_and_resolved_workers(self):
         self.quota_sample("profile-a", short=(85, 150), weekly=(20, 240))
@@ -1146,14 +1188,17 @@ with (cwd / "child.log").open("wb") as output:
 
     def test_collection_failures_preserve_success_and_never_redispatch(self):
         self.add("A")
+        self.tick()
+        plan = self.runner.calls[0][0]
         with patch.object(queue, "gate_revision", side_effect=PermissionError("private-data")):
-            self.tick()
+            self.runner.publish(0, git_before=queue.initial_checkouts(queue.read_record(plan)["workers"]))
         run = self.finish_worker(sessionId="invalid", metrics={"usage": {"total_tokens": 0}})
         sessions = self.root / "profile-a/sessions"
         sessions.mkdir(parents=True)
         (sessions / "rollout-invalid.jsonl").write_text('{"private-data":', encoding="utf-8")
         (sessions / "rollout-unreadable.jsonl").mkdir()
         state = queue.read_record(run / "state.json")
+        state["workers"]["worker"]["cwd"] = str(self.root)
         for key in ("absent", "unreadable", "broken"):
             state["workers"][key] = {"status": "succeeded", "sessionId": key}
         del state["workers"]["broken"]["sessionId"]
@@ -1162,8 +1207,9 @@ with (cwd / "child.log").open("wb") as output:
         bad.parent.mkdir()
         bad.write_text("{", encoding="utf-8")
         queue.alethe.atomic_write_json(run / "state.json", state)
-        with (patch.object(queue, "gate_revision", side_effect=subprocess.TimeoutExpired("private-data", 1)),
-              patch.object(queue, "latest_windows", side_effect=OSError("private-data"))):
+        with patch.object(queue, "gate_revision", side_effect=subprocess.TimeoutExpired("private-data", 1)):
+            self.runner.publish(0, git_after=queue.final_checkouts(run))
+        with patch.object(queue, "latest_windows", side_effect=OSError("private-data")):
             self.tick()
         self.tick()
         self.assertEqual(self.tasks()["A"]["state"], "succeeded")
@@ -2271,13 +2317,17 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
         self.assertEqual(identity["pid"], queue.read_record(run_dir / "state.json")["runnerPid"])
         self.assertGreater(identity["birth"], 0)
         self.assertIs(identity["job_empty"], True)
+        initial = identity["git_before"]["worker"]
         final = identity["git_after"]["worker"]
         self.assertEqual(final["head"], subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip())
+        self.assertEqual(initial["head"], final["head"])
         self.assertIsNone(queue.windows_process_birth(int((run_dir / "child").read_text())))
         with queue.queue_lock(self.directory), patch.object(queue, "gate_revision", side_effect=AssertionError):
             queue.Queue(self.directory).tick(gates_only=True)
-        self.assertEqual(self.receipts("A")[0]["worker_receipts"][0]["git_after"], final)
+        receipt, = self.receipts("A")[0]["worker_receipts"]
+        self.assertEqual(receipt["git_before"], initial)
+        self.assertEqual(receipt["git_after"], final)
         self.assertEqual(self.tasks()["A"]["state"], "succeeded")
         self.assertFalse((self.directory / "heavy.lock").exists())
         with (patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
