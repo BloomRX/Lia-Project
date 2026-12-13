@@ -203,10 +203,15 @@ class QueueTest(unittest.TestCase):
         run_dir = self.root
         (run_dir / "plan.json").write_text(json.dumps({"workers": [{
             "id": "a", "provider": "custom", "command": "codex",
-            "args": ["exec", "-m", "gpt-test", "-c", 'model_reasoning_effort="medium"', "-"],
+            "args": ["exec", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="medium"', "-"],
         }]}), encoding="utf-8")
         self.assertEqual(queue.resolved_workers(run_dir),
-                         [{"id": "a", "provider": "codex", "model": "gpt-test", "effort": "medium"}])
+                         [{"id": "a", "provider": "codex", "model": "gpt-6.2-sol", "effort": "medium"}])
+        (run_dir / "plan.json").write_text(json.dumps({"workers": [{
+            "id": "a", "provider": "custom", "command": "codex",
+            "args": ["exec", "-m", "opaque-secret-sentinel", "-"],
+        }]}), encoding="utf-8")
+        self.assertIsNone(queue.resolved_workers(run_dir)[0]["model"])
 
     def test_allowlist_heavy_lock_is_remembered_for_plans(self):
         lock = self.root / "shared.lock"
@@ -216,6 +221,10 @@ class QueueTest(unittest.TestCase):
             instance = queue.Queue(self.directory)
             instance.remember_heavy_lock(str(allowlist))
             self.assertEqual(queue.Queue(self.directory).data["heavy_lock"], str(lock))
+            allowlist.write_text(json.dumps({"version": 1, "heavy_lock": str(self.root / "other.lock"),
+                                             "gates": {}}), encoding="utf-8")
+            instance.remember_heavy_lock(str(allowlist))
+            self.assertEqual(instance.data["heavy_lock"], str(lock))
 
     def test_queued_plan_cannot_supply_a_custom_executable(self):
         plan = json.loads(self.plan.read_text(encoding="utf-8"))

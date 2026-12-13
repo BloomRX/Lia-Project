@@ -23,6 +23,8 @@ from xml.parsers import expat
 SCRIPT = Path(__file__).resolve()
 RUNNER = SCRIPT.parents[2] / ".agents/skills/alethe/scripts/orchestrate.py"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+# A command-line value is recorded only when it looks like a Codex model name.
+CODEX_MODEL_ARG = re.compile(r"(gpt-|o)[0-9][a-z0-9.-]{0,24}")
 MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 EFFORT_LABELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 WINDOWS = {300: "5h", 10080: "week"}
@@ -735,11 +737,12 @@ def resolved_workers(run_dir):
         effort = entry.get("effort")
         if provider == "custom" and entry.get("command") == "codex":
             provider = "codex"
-            # Only the model label (filtered below) and enumerated effort are recorded.
+            # Only a recognised model name and an enumerated effort are recorded.
+            model = None
             args = entry.get("args") if isinstance(entry.get("args"), list) else []
             for flag, value in zip(args, args[1:]):
                 if flag in ("-m", "--model"):
-                    model = value
+                    model = value if isinstance(value, str) and CODEX_MODEL_ARG.fullmatch(value) else None
                 elif flag == "-c" and isinstance(value, str) and value.startswith("model_reasoning_effort="):
                     effort = value.split("=", 1)[1].strip('"')
         if (not isinstance(model, str) or not MODEL_LABEL.fullmatch(model)
@@ -943,6 +946,10 @@ class Queue:
             task["gate_digest"] = gate_digest(gate)
             task["max_attempts"] = gate["max_attempts"]
             self.event(task, "gate approval migrated", gate_digest=task["gate_digest"])
+
+        if self.data.get("heavy_lock", gate["heavy_lock"]) != gate["heavy_lock"]:
+            self.change(task, "blocked", "gate heavy lock differs from the queue's")
+            return
 
         reason = "heavy slot busy" if self.data.get("gate_lease") else gate_headroom(gate, self.directory)
         if reason:
@@ -1164,16 +1171,22 @@ class Queue:
             return  # retry identity lookup on the next tick
 
     def remember_heavy_lock(self, allowlist):
-        """Plans without the allowlist must use the same heavy lock as the gates."""
+        """Pin the gates' heavy lock for plans, from a valid policy and only once.
+
+        Changing it takes an operator editing queue.json while the queue is idle.
+        """
+        if "heavy_lock" in self.data:
+            return
         try:
             path = gate_allowlist_path(self.directory, allowlist)
             data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if data.get("version") != 1 or not isinstance(data.get("gates"), dict):
+                return
             lock = str(absolute_path(data["heavy_lock"], "heavy_lock"))
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return  # gate dispatch reports an invalid allowlist
-        if self.data.get("heavy_lock") != lock:
-            self.data["heavy_lock"] = lock
-            self.save()
+        self.data["heavy_lock"] = lock
+        self.save()
 
     def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None, gates_only=False):
         if gate_allowlist:
