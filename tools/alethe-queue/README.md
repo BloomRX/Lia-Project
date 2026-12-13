@@ -17,17 +17,21 @@ Para planos, tanto a prévia XML quanto o registro exigem o Python base. Uma tar
 
 Cada plano tem um supervisor destacado que cria o runner suspenso em um Job Object. O runner confirma seu próprio PID e horário de criação em `runs/<tentativa>/runner.json` antes de executar os workers. O supervisor registra `job_empty` somente após a saída do runner e a drenagem do Job. O tick exige essa confirmação para concluir ou retomar o plano, inclusive após recusa de franquia durante a execução. Na mesma fila, planos que escrevem sem isolamento no mesmo worktree aguardam a liberação do escritor anterior.
 
-Se faltar prova, `status` mantém a reserva em `running` e mostra o motivo e o comando em `reason`. Aguarde a conclusão e rode outro `tick`. Se a dúvida persistir, inclusive em registros antigos sem identidade confirmada, faça o seguinte.
+Se faltar prova, a reserva continua em `running`. Aguarde a conclusão, rode outro `tick` e consulte `status`. Preserve os arquivos da tentativa, o checkpoint e o lock. Na instalação Windows de origem, use o ID e o token de 32 dígitos hexadecimais mostrados em `reason`.
 
-1. Rode `tick` para registrar a inicialização atual do Windows e consulte `status`. Preserve as alterações e o checkpoint.
-2. Quando for seguro interromper os trabalhos locais, use **Reiniciar** no Windows.
-3. Na mesma instalação do Windows, execute `python tools/alethe-queue/queue.py --dir <fila-privada> recover <ID> --attempt <tentativa>` com os valores de `reason`. O comando exige o token de 32 dígitos hexadecimais da tentativa, a mesma instalação e outra inicialização do Windows. Ele preserva o resultado final do plano quando disponível. Se a execução ficou sem resultado, registra a interrupção. O próximo `tick` reavalia o despacho dentro do limite de tentativas.
+```text
+python tools/alethe-queue/queue.py --dir <fila-privada> recover <ID> --attempt <tentativa>
+```
 
-A fila guarda um hash do identificador da instalação junto ao identificador de inicialização. Para registros anteriores a essa verificação, rode o primeiro `tick` na instalação de origem **antes** de reiniciar. Uma inicialização antiga sem identificação da instalação não serve como prova. O comando `recover` não funciona no WSL.
+**Sem reiniciar.** Cada plano ou gate novo grava `job_name` antes do lançamento. O Job é global entre sessões, exclusivo da tentativa, sem breakaway e com encerramento da árvore no fechamento do último handle. A fila serializa a autorização e a criação do processo suspenso com a recuperação. Na mesma inicialização, `recover` exige o nome correspondente ao token e aceita somente Job inexistente (`ERROR_FILE_NOT_FOUND`) ou zero processos ativos. Um descendente vivo, erro de consulta, nome ausente ou divergente mantém a reserva. O comando não encerra processos.
 
-Uma fila antiga pode ter reservado o gate antes de gravar a tentativa. Nesse caso, `status` mostra o comando em `gate_lease.reason` após o primeiro `tick`. Siga os mesmos passos de reinicialização e use `recover --gate-lease --attempt <token>` no passo 3. A operação libera apenas a reserva, sem consumir tentativa. Se houver um lock, ele precisa ser o mesmo arquivo que o marcador do token. Um lock de terceiros mantém a reserva intacta.
+**Após reiniciar.** Para tentativas antigas sem Job nomeado, use **Reiniciar** quando for seguro e repita o comando. O hash `windows_machine` deve corresponder à instalação atual. A hora de boot do kernel precisa ser estritamente posterior a `reserved_at` e aos horários de criação registrados, inclusive `runner_birth`. Planos legados com esses dados e `boot` válido dispensam `runner.json` e podem repetir o mesmo GUID. Para registros novos também é obrigatório o avanço do [contador BootId do Windows](https://learn.microsoft.com/windows-hardware/design/device-experiences/oem-hvci-enablement), gravado em `boot_counter`. Se a fila ainda não identificou a instalação, rode o primeiro `tick` na origem antes de reiniciar.
 
-O desaparecimento de um PID, a reutilização de um PID e um arquivo de estado ausente não comprovam a saída dos descendentes. Preserve os locks e os arquivos da tentativa durante a recuperação.
+**Limite do relógio.** A comparação usa hora civil em UTC. Ajustes do relógio podem deslocar a hora de boot e simular ou ocultar um reinício, especialmente nos registros legados sem contador. Se o relógio mudou, não confie nessa comparação para liberar uma tentativa antiga. Dados ausentes ou ambíguos, horários iguais e troca de PID não comprovam reinício.
+
+Com a prova, `recover` preserva o resultado final disponível ou registra a interrupção. O próximo `tick` reavalia o despacho dentro do limite de tentativas. A recuperação não funciona no WSL.
+
+Uma fila antiga pode ter reservado o gate antes de gravar a tentativa. Nesse caso, `status` mostra o comando em `gate_lease.reason` após o primeiro `tick`. Reinicie e use `recover --gate-lease --attempt <token>`. A operação libera apenas a reserva, sem consumir tentativa. Se houver um lock, ele precisa ser o mesmo arquivo que o marcador do token. Um lock de terceiros mantém a reserva intacta.
 
 ## Registro de tentativas
 
