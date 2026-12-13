@@ -1347,7 +1347,10 @@ class Queue:
         if "heavy_lock" in self.data:
             return
         try:
-            lock = str(load_gate_policy(self.directory, allowlist)[1])
+            data, lock = load_gate_policy(self.directory, allowlist)
+            if "heavy_lock" not in data:
+                return  # an omitted lock is only the default; do not pin it
+            lock = str(lock)
         except (OSError, ValueError, TypeError, RuntimeError):
             return  # gate dispatch reports an invalid allowlist
         self.data["heavy_lock"] = lock
