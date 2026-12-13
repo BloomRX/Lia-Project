@@ -197,6 +197,15 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(error.exception.code, 2)
         self.assertFalse(self.tasks())
 
+    def test_custom_codex_worker_reports_model_and_effort_from_arguments(self):
+        run_dir = self.root
+        (run_dir / "plan.json").write_text(json.dumps({"workers": [{
+            "id": "a", "provider": "custom", "command": "codex",
+            "args": ["exec", "-m", "gpt-test", "-c", 'model_reasoning_effort="medium"', "-"],
+        }]}), encoding="utf-8")
+        self.assertEqual(queue.resolved_workers(run_dir),
+                         [{"id": "a", "provider": "codex", "model": "gpt-test", "effort": "medium"}])
+
     def test_queued_plan_cannot_supply_a_custom_executable(self):
         plan = json.loads(self.plan.read_text(encoding="utf-8"))
         plan["workers"][0].update(provider=" CuStOm ", command=sys.executable, args=["-V"])

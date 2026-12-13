@@ -720,12 +720,21 @@ def resolved_workers(run_dir):
     for entry in plan["workers"]:
         if not isinstance(entry, dict):
             continue
+        provider = entry.get("provider")
         model = entry.get("model")
+        effort = entry.get("effort")
+        if provider == "custom" and entry.get("command") == "codex":
+            # Custom Codex plans carry model and effort in the command line.
+            provider = "codex"
+            args = entry.get("args") if isinstance(entry.get("args"), list) else []
+            for flag, value in zip(args, args[1:]):
+                if flag in ("-m", "--model"):
+                    model = value
+                elif flag == "-c" and isinstance(value, str) and value.startswith("model_reasoning_effort="):
+                    effort = value.split("=", 1)[1].strip('"')
         if (not isinstance(model, str) or not MODEL_LABEL.fullmatch(model)
                 or model.lower().startswith(("sk-", "sk_", "ghp_", "github_pat_", "akia", "aiza"))):
             model = None
-        provider = entry.get("provider")
-        effort = entry.get("effort")
         worker_id = entry.get("id")
         workers.append({
             "id": worker_id if isinstance(worker_id, str) and alethe.ID_PATTERN.fullmatch(worker_id) else None,
