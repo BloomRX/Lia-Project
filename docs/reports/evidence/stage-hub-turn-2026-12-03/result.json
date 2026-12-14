@@ -1,0 +1,17 @@
+{
+  "acceptance": "PASS",
+  "budgetBytes": 8192,
+  "selectedBytes": 7680,
+  "remaining": 512,
+  "promptBodyBytes": 13041,
+  "localHttpCalls": 1,
+  "revokedBeforeDispatch": true,
+  "reused": false,
+  "wallMs": 4438.7101999999995,
+  "provider": "synthetic loopback",
+  "tokenTelemetry": false,
+  "stageMainSha256": "bd129b5cfae3de23f74759fc96624abf7e8849fa5d03dad7cdee5f7979c21efa",
+  "testedCliSha256": "6c94f6e97f03bcb13de3b17ccba862bf42ef745d595744a3f1f6d474eb86a88e",
+  "stageCommit": "23867fe72a6316ec72a24c0a1d308666fc7000e8",
+  "hubCommit": "e3d832ed9400664f611bddd8bdae89a2e8aac6d0"
+}

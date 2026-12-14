@@ -275,6 +275,21 @@ const errors = {
   'memory-note-local-only': t('Use uma IA local para enviar a nota ou retire-a da mensagem.'),
   'markdown-note-unavailable': t('O trecho mudou ou está indisponível. Busque e revise novamente.'),
   'markdown-note-text-only': t('Envie o trecho com uma mensagem de texto ou retire-o do envio.'),
+  get 'skill-context-unavailable'() {
+    return document.documentElement.lang === 'en-US'
+      ? 'Select the Skill references again. A selection may have changed or been revoked.'
+      : 'Selecione novamente as referências de Skill. A seleção pode ter mudado ou sido revogada.'
+  },
+  get 'skill-context-budget'() {
+    return document.documentElement.lang === 'en-US'
+      ? 'The Skill references exceed the turn allowance.'
+      : 'As referências de Skill excedem o saldo do turno.'
+  },
+  get 'skill-context-local-only'() {
+    return document.documentElement.lang === 'en-US'
+      ? 'Skill context requires a local conversation model.'
+      : 'O contexto de Skills exige um modelo de conversa local.'
+  },
   'persona-unavailable': t('Este cartão não está disponível para esta conexão. Use IA local ou selecione a personalidade padrão.'),
   'proposal-unavailable': t('A sugestão ficou desatualizada. Envie a mensagem novamente.'),
   'markdown-text-only': t('Remova a imagem para buscar nas notas do projeto.'),
