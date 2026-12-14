@@ -1523,6 +1523,33 @@ with (cwd / "child.log").open("wb") as output:
         })
         self.assertTrue((self.directory / "heavy.lock").is_file())
 
+    def test_runner_timeout_uses_effective_policy_or_serial_worker_limits(self):
+        policy = self.root / "policy.json"
+        plan = {"defaultTimeoutSeconds": 13, "workers": [{}, {"timeoutSeconds": 17}]}
+        grace = 15 * 60 + 2 * 5 * 60
+        self.assertEqual(queue.runner_timeout(plan, policy), 13 + 17 + grace)
+        queue.alethe.atomic_write_json(policy, {"budget": {"maxWallSeconds": 7}})
+        self.assertEqual(queue.runner_timeout(plan, policy), 7 + grace)
+        plan["budget"] = {"maxWallSeconds": 11}
+        self.assertEqual(queue.runner_timeout(plan, policy), 11 + grace)
+        plan["workers"].append({})
+        self.assertEqual(queue.runner_timeout(plan, policy), 11 + grace + 5 * 60)
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte lock")
+    def test_supervisor_bounds_runner_without_certifying_failed_drain(self):
+        payload = queue.read_record(self.plan)
+        payload["budget"] = {"maxWallSeconds": 23}
+        queue.alethe.atomic_write_json(self.plan, payload)
+        with (self.contended_supervisor() as plan,
+              patch.object(queue, "run_gate", side_effect=queue.GateCleanupError("not empty")) as gate,
+              self.assertRaises(queue.GateCleanupError)):
+            queue.run_plan_process("_supervise", plan, self.root / "policy.json", object())
+        self.assertEqual(gate.call_args.args[0]["timeout_seconds"], 23 + 15 * 60 + 5 * 60)
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["attempt"]["cleanup"], "pending")
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+        self.assertFalse((plan.parent / "runner.json").exists())
+
     @unittest.skipUnless(os.name == "nt", "Windows byte lock")
     def test_supervisor_lock_timeout_keeps_reservation(self):
         with (self.contended_supervisor() as plan,
@@ -1579,6 +1606,8 @@ from pathlib import Path
 from threading import Event
 queue = runpy.run_path({str(Path(__file__).resolve())!r})["queue"]
 queue.SCRIPT = Path(__file__)
+queue.RUNNER_GRACE_SECONDS = 1
+queue.WORKER_GRACE_SECONDS = 0
 def batch(plan, *args, **kwargs):
     pids = [os.getppid(), os.getpid()]
     if {grandchild}:
@@ -1642,6 +1671,22 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.assertEqual(self.tasks()["A"]["state"], "interrupted")
         self.assertEqual(self.tasks()["A"]["attempt"]["cleanup"], "empty")
         self.assertFalse((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_stalled_runner_and_child_are_drained_before_retry(self):
+        plan = queue.read_record(self.plan)
+        plan["budget"] = {"maxWallSeconds": 2}
+        queue.alethe.atomic_write_json(self.plan, plan)
+        folder, guard = self.guarded_plan(grandchild=True)
+        guard.wait(timeout=12)
+        self.assertTrue((folder / "ready.json").exists(), guard.stderr.read())
+        for pid in queue.read_record(folder / "ready.json"):
+            self.assertIsNone(queue.windows_process_birth(pid))
+        for name in ("runner.json", "guard.json"):
+            self.assertIs(queue.read_record(folder / name)["job_empty"], True)
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["attempts"], 2)
 
     @unittest.skipUnless(os.name == "nt", "Windows Job Object")
     def test_guard_recovers_dead_supervisor(self):

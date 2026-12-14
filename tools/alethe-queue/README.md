@@ -17,6 +17,8 @@ Para planos, tanto a prévia XML quanto o registro exigem o Python base. Uma tar
 
 Cada plano tem um guardião destacado que cria um Job Object exclusivo e passa o handle original por herança ao supervisor. Ambos ficam fora desse Job. O supervisor cria o runner suspenso dentro dele. O runner confirma seu próprio PID e horário de criação em `runs/<tentativa>/runner.json` antes de executar os workers. O supervisor registra `job_empty` somente após a saída do runner e a drenagem do Job. O tick exige essa confirmação para concluir ou retomar o plano automaticamente, inclusive após recusa de franquia durante a execução. Na mesma fila, planos que escrevem sem isolamento no mesmo worktree aguardam a liberação do escritor anterior.
 
+O supervisor usa `maxWallSeconds` do plano ou da política ou, na ausência desse limite, a soma dos prazos dos workers. Nos dois casos, acrescenta 15 minutos para a inicialização anterior ao `BudgetTracker` e o encerramento, mais 5 minutos por worker para a preparação e dois snapshots Git de até 120 segundos cada. Esgotado o prazo, o supervisor encerra os processos do Job e verifica a drenagem. O prazo por si só nunca libera a reserva.
+
 Se faltar prova, a reserva continua em `running`. Aguarde a conclusão, rode outro `tick` e consulte `status`. Preserve os arquivos da tentativa, o checkpoint e o lock. Na instalação Windows de origem, use o ID e o token de 32 dígitos hexadecimais mostrados em `reason`.
 
 ```text

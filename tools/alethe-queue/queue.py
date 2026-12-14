@@ -56,6 +56,10 @@ COSTS = {
 QUOTA_RESERVE = 5
 MEMORY_RESERVE_MIB = 512
 SUPERVISOR_LOCK_TIMEOUT = 15 * 60
+# The supervisor starts before BudgetTracker and must also allow final cleanup.
+RUNNER_GRACE_SECONDS = 15 * 60
+# Two Git snapshots (up to 120 s each) plus setup, even with serial workers.
+WORKER_GRACE_SECONDS = 5 * 60
 
 
 def load_alethe():
@@ -1291,6 +1295,17 @@ def guard_plan(plan, policy):
             job.close()
 
 
+def runner_timeout(plan, policy):
+    budget = {**alethe.load_policy(policy)["budget"],
+              **alethe.validate_budget(plan.get("budget"), "plan.budget")}
+    wall = budget.get("maxWallSeconds")
+    if wall is None:
+        # Without a batch limit even a fully serial run must fit.
+        default = plan.get("defaultTimeoutSeconds", alethe.DEFAULT_TIMEOUT_SECONDS)
+        wall = sum(worker.get("timeoutSeconds", default) for worker in plan["workers"])
+    return wall + RUNNER_GRACE_SECONDS + len(plan["workers"]) * WORKER_GRACE_SECONDS
+
+
 def run_plan_process(mode, plan, policy, inherited_job=None):
     """Only the runner identifies itself. The guard never writes its handshake."""
     if os.name != "nt" or os.environ.get(alethe.WORKER_ENV_FLAG):
@@ -1313,8 +1328,9 @@ def run_plan_process(mode, plan, policy, inherited_job=None):
         startup.close()  # The suspended process is now counted in the named Job.
 
     # Isolate sys.path so the thread pool imports stdlib queue instead of this script.
+    prepared = alethe.read_json(plan)
     command = {"argv": [sys.executable, "-I", "-B", str(SCRIPT), "_runner", str(plan), str(policy)],
-               "cwd": str(Path.cwd()), "timeout_seconds": None}
+               "cwd": str(Path.cwd()), "timeout_seconds": runner_timeout(prepared, policy)}
     # Serialize authorization through attachment so a delayed supervisor cannot
     # start a runner after recover has released the reservation.
     with ExitStack() as startup:
