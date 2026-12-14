@@ -331,11 +331,17 @@ def attempt_job_name(token):
 
 
 class WindowsJob:
-    """Own a fresh Job. Never adopt or modify a pre-existing named object."""
+    """Create a fresh Job or use the exact handle inherited from the guard."""
 
-    def __init__(self, name):
+    def __init__(self, name, *, inherited=None):
         import ctypes
         from ctypes import wintypes as win
+
+        self.kernel = alethe.windows_kernel()
+        if inherited is not None:
+            os.set_handle_inheritable(inherited, False)
+            self.handle = inherited
+            return
 
         class BasicLimits(ctypes.Structure):
             _fields_ = [
@@ -352,7 +358,6 @@ class WindowsJob:
         limits = ExtendedLimits()
         # Set only KILL_ON_JOB_CLOSE, with neither breakaway flag.
         limits.basic.LimitFlags = alethe.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        self.kernel = alethe.windows_kernel()
         ctypes.set_last_error(0)
         self.handle = self.kernel.CreateJobObjectW(None, name)
         error = ctypes.get_last_error()
@@ -438,7 +443,7 @@ def drain_windows_gate_job(job):
         time.sleep(0.01)
 
 
-def run_gate(gate, output, record_child, job_empty=None, job_name=None):
+def run_gate(gate, output, record_child, job_empty=None, job_name=None, *, inherited_job=None):
     args, cwd = gate["argv"], Path(gate["cwd"])
     timeout = gate["timeout_seconds"]
     if os.name == "nt":
@@ -447,7 +452,7 @@ def run_gate(gate, output, record_child, job_empty=None, job_name=None):
         from ctypes import wintypes
 
         # The kernel attaches the suspended child before making it visible to the tick.
-        job = WindowsJob(job_name)
+        job = WindowsJob(job_name, inherited=inherited_job)
         process = None
         try:
             try:
@@ -1258,15 +1263,41 @@ def detach(plan, run_dir, profile):
         run_dir.mkdir()
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         with (run_dir / alethe.RUNNER_STDERR_FILE).open("xb") as errors:
-            subprocess.Popen([sys.executable, "-I", "-B", str(SCRIPT), "_supervise", str(plan), str(policy)],
+            subprocess.Popen([sys.executable, "-I", "-B", str(SCRIPT), "_guard", str(plan), str(policy)],
                              stdin=subprocess.DEVNULL, stdout=errors, stderr=errors, creationflags=flags)
 
 
-def run_plan_process(mode, plan, policy):
-    """A detached owner holds the Job across ticks. Only the runner identifies itself."""
+def guard_plan(plan, policy):
+    """Keep the original Job across supervisor death, including startup lock timeout."""
+    folder = plan.parent
+    # Exclusive creation also prevents a second guard from certifying a replacement Job.
+    with (folder / "run" / alethe.RUNNER_STDOUT_FILE).open("xb") as output:
+        job = WindowsJob(attempt_job_name(folder.name))
+        try:
+            os.set_handle_inheritable(job.handle, True)
+            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [job.handle]})
+            # Neither process joins this Job. Only the suspended runner does.
+            command = [sys.executable, "-I", "-B", str(SCRIPT), "_supervise",
+                       str(plan), str(policy), str(job.handle)]
+            with subprocess.Popen(command, startupinfo=startup, stdin=subprocess.DEVNULL, stdout=output,
+                                  stderr=sys.stderr, creationflags=subprocess.CREATE_NO_WINDOW) as owner:
+                code = owner.wait()
+            # No supervisor remains that could attach a runner after this check.
+            if job_active_processes(job.kernel, job.handle):
+                drain_windows_gate_job(job)
+            write_queue_state(folder / "guard.json", {"attempt_id": folder.name, "job_empty": True})
+            return code
+        finally:
+            job.close()
+
+
+def run_plan_process(mode, plan, policy, inherited_job=None):
+    """Only the runner identifies itself. The guard never writes its handshake."""
     if os.name != "nt" or os.environ.get(alethe.WORKER_ENV_FLAG):
         raise ValueError("plan process requires Windows outside a worker")
     require_base_python(None)
+    if mode == "_guard":
+        return guard_plan(plan, policy)
     run_dir = plan.parent / "run"
     handshake = plan.parent / "runner.json"
     if mode == "_runner":
@@ -1286,7 +1317,7 @@ def run_plan_process(mode, plan, policy):
                "cwd": str(Path.cwd()), "timeout_seconds": None}
     # Serialize authorization through attachment so a delayed supervisor cannot
     # start a runner after recover has released the reservation.
-    with ExitStack() as startup, (run_dir / alethe.RUNNER_STDOUT_FILE).open("xb") as output:
+    with ExitStack() as startup:
         directory = plan.parents[2]
         startup.enter_context(queue_lock(directory, timeout=SUPERVISOR_LOCK_TIMEOUT))
         # Recovery or a new attempt may have replaced our reservation while we waited.
@@ -1297,7 +1328,9 @@ def run_plan_process(mode, plan, policy):
                                   and task["attempt"].get("job_name") == name
                                   for task in journal["tasks"].values()):
             raise ValueError("no authorized plan reservation")
-        code, _ = run_gate(command, output, expect_runner, job_name=name)
+        if inherited_job is None:
+            raise ValueError("missing inherited plan Job")
+        code, _ = run_gate(command, sys.stdout, expect_runner, job_name=name, inherited_job=inherited_job)
     # run_gate returned only after terminating descendants and observing zero active processes.
     identity = read_record(handshake)
     if identity and identity.get("attempt_id") == plan.parent.name:
@@ -1757,11 +1790,14 @@ class Queue:
             if lease and lease["token"] == token:
                 self.clear_gate_lease()
         else:
-            # Termination alone says nothing about the result.
-            # Check even a late handshake before comparing the kernel boot time.
+            # Read the guard's proof first so we cannot miss a late runner handshake.
+            guard = read_record(Path(task["run_dir"]).parent / "guard.json")
+            guarded = (isinstance(guard, dict) and guard.get("attempt_id") == token
+                       and guard.get("job_empty") is True)
             identity = self.pin_runner(task, recovering=True)
             proof = recovery_proof(attempt, token, plan=True,
-                                   job_empty=identity is not None and identity.get("job_empty") is True)
+                                   job_empty=guarded or (identity is not None and identity.get("job_empty") is True))
+            # Termination alone says nothing about the result.
             state = self.runner_state(task)
             if state is not None:
                 try:
@@ -2235,6 +2271,8 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] in ("_supervise", "_runner"):
+    if len(sys.argv) == 5 and sys.argv[1] == "_supervise":
+        sys.exit(run_plan_process("_supervise", Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4])))
+    if len(sys.argv) == 4 and sys.argv[1] in ("_guard", "_runner"):
         sys.exit(run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])))
     sys.exit(main())

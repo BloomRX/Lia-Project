@@ -1508,13 +1508,16 @@ with (cwd / "child.log").open("wb") as output:
 
     @unittest.skipUnless(os.name == "nt", "Windows byte lock")
     def test_supervisor_outwaits_tick_and_records_runner(self):
-        def attach(command, output, record_child, *, job_name):
+        original = object()
+
+        def attach(command, output, record_child, *, job_name, inherited_job):
             self.assertEqual(job_name, queue.attempt_job_name(plan.parent.name))
+            self.assertIs(inherited_job, original)
             record_child(os.getpid())
             return 0, False
 
         with self.contended_supervisor() as plan, patch.object(queue, "run_gate", side_effect=attach):
-            queue.run_plan_process("_supervise", plan, self.root / "policy.json")
+            queue.run_plan_process("_supervise", plan, self.root / "policy.json", original)
         self.assertEqual(queue.read_record(plan.parent / "runner.json"), {
             "expected_pid": os.getpid(), "expected_birth": queue.windows_process_birth(os.getpid()),
         })
@@ -1561,6 +1564,124 @@ with (cwd / "child.log").open("wb") as output:
             queue.Queue(self.directory).recover("A", token)
         self.assertEqual(self.tasks()["A"]["state"], "running")
         self.assertTrue((self.directory / "heavy.lock").is_file())
+
+    def guarded_plan(self, grandchild=False, timeout=False):
+        self.add("A", heavy=True)
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.tick(launch=lambda plan, run_dir, profile: run_dir.mkdir())
+        folder = Path(self.tasks()["A"]["run_dir"]).parent
+        # The real supervisor and runner handshake, with a local stand-in for run_batch.
+        script = self.root / "fixture.py"
+        script.write_text(f"""
+import os, runpy, subprocess, sys
+from pathlib import Path
+from threading import Event
+queue = runpy.run_path({str(Path(__file__).resolve())!r})["queue"]
+queue.SCRIPT = Path(__file__)
+def batch(plan, *args, **kwargs):
+    pids = [os.getppid(), os.getpid()]
+    if {grandchild}:
+        child = subprocess.Popen([sys.executable, "-I", "-c", "from threading import Event; Event().wait(30)"])
+        pids.append(child.pid)
+    queue.write_queue_state(plan.parent / "ready.json", pids)
+    Event().wait(30)
+    return 0
+queue.alethe.run_batch = batch
+if {timeout}:
+    queue.SUPERVISOR_LOCK_TIMEOUT = 0
+sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:])))
+""", encoding="utf-8")
+        with ExitStack() as startup, patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}):
+            if timeout:
+                startup.enter_context(queue.queue_lock(self.directory))
+            guard = subprocess.Popen([sys._base_executable, "-I", "-B", str(script), "_guard",
+                                      str(folder / "plan.json"), str(self.root / "policy.json")],
+                                     stdin=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+            self.addCleanup(guard.stderr.close)
+            self.addCleanup(guard.wait, timeout=10)
+            self.addCleanup(guard.kill)
+            if timeout:
+                guard.wait(timeout=10)
+        return folder, guard
+
+    def crash_supervisor(self, *, grandchild=False, kill_guard=False):
+        import _winapi
+        from threading import Event
+
+        folder, guard = self.guarded_plan(grandchild)
+        ready = folder / "ready.json"
+        for _ in range(200):
+            if ready.exists() or guard.poll() is not None:
+                break
+            Event().wait(0.05)
+        if not ready.exists():
+            self.fail(guard.stderr.read() if guard.poll() is not None else "runner did not start")
+        with ExitStack() as stack:
+            handles = []
+            for pid in queue.read_record(ready):
+                handle = _winapi.OpenProcess(0x100001, False, pid)  # SYNCHRONIZE | PROCESS_TERMINATE
+                stack.callback(_winapi.CloseHandle, handle)
+                self.assertEqual(_winapi.WaitForSingleObject(handle, 0), _winapi.WAIT_TIMEOUT)
+                handles.append(handle)
+            if kill_guard:
+                guard.kill()
+                guard.wait(timeout=10)
+            _winapi.TerminateProcess(handles[0], 77)
+            guard.wait(timeout=10)
+            for handle in handles:
+                self.assertEqual(_winapi.WaitForSingleObject(handle, 5000), _winapi.WAIT_OBJECT_0)
+        self.tick()
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        return folder.name
+
+    def recover_guarded(self, token):
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).recover("A", token)
+        self.assertEqual(self.tasks()["A"]["state"], "interrupted")
+        self.assertEqual(self.tasks()["A"]["attempt"]["cleanup"], "empty")
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_guard_recovers_dead_supervisor(self):
+        self.recover_guarded(self.crash_supervisor())
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_guard_drains_live_grandchild_before_recovery(self):
+        self.recover_guarded(self.crash_supervisor(grandchild=True))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_dead_guard_and_supervisor_still_require_restart(self):
+        token = self.crash_supervisor(grandchild=True, kill_guard=True)
+        plan = self.directory / "runs" / token / "plan.json"
+        with (patch.object(subprocess, "Popen", side_effect=AssertionError("second supervisor")),
+              self.assertRaises(FileExistsError)):
+            queue.guard_plan(plan, self.root / "policy.json")
+        with queue.queue_lock(self.directory), self.assertRaisesRegex(ValueError, "restart"):
+            queue.Queue(self.directory).recover("A", token)
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        with queue.queue_lock(self.directory), simulated_restart():
+            queue.Queue(self.directory).recover("A", token)
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte lock")
+    def test_guard_proves_empty_after_supervisor_lock_timeout(self):
+        folder, guard = self.guarded_plan(timeout=True)
+        self.assertIn(b"timed out waiting", guard.stderr.read())
+        self.assertFalse((folder / "runner.json").exists())
+        self.tick()
+        self.recover_guarded(folder.name)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_recover_rejects_foreign_or_incomplete_guard_proof(self):
+        token = self.held_plan()
+        proof = self.directory / "runs" / token / "guard.json"
+        for attempt, empty in ((uuid.uuid4().hex, True), (token, False), (token, 1)):
+            queue.write_queue_state(proof, {"attempt_id": attempt, "job_empty": empty})
+            with queue.queue_lock(self.directory), self.assertRaisesRegex(ValueError, "restart"):
+                queue.Queue(self.directory).recover("A", token)
+            self.assertTrue((self.directory / "heavy.lock").exists())
 
     @unittest.skipUnless(os.name == "nt", "Windows Job Object")
     def test_recover_reused_empty_job_is_not_the_original(self):
@@ -2141,15 +2262,15 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
               patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: "", "ALETHE_ORCHESTRATE_POLICY": str(policy)}),
               queue.queue_lock(self.directory)):
             queue.Queue(self.directory).tick()
-        supervisor, = launched
-        supervisor.wait(timeout=20)
+        guard, = launched
+        guard.wait(timeout=20)
         run_dir = Path(self.tasks()["A"]["run_dir"])
         folder = run_dir.parent
         errors = (run_dir / queue.alethe.RUNNER_STDERR_FILE).read_text(encoding="utf-8")
         log = (run_dir / queue.alethe.RUNNER_STDOUT_FILE).read_text(encoding="utf-8")
-        self.assertEqual(supervisor.returncode, 0, errors + log)
+        self.assertEqual(guard.returncode, 0, errors + log)
         identity = queue.read_record(folder / "runner.json")
-        self.assertNotEqual(identity["pid"], supervisor.pid)
+        self.assertNotEqual(identity["pid"], guard.pid)
         self.assertEqual(identity["pid"], queue.read_record(run_dir / "state.json")["runnerPid"])
         self.assertGreater(identity["birth"], 0)
         self.assertIs(identity["job_empty"], True)
