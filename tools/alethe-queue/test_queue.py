@@ -1476,6 +1476,72 @@ with (cwd / "child.log").open("wb") as output:
             self.assertTrue((self.directory / "heavy.lock").is_file())
             self.assertEqual(instance.tasks["A"]["state"], "running")
 
+    @contextmanager
+    def contended_supervisor(self, *, release_after=11, recover=False):
+        import msvcrt
+
+        self.add("A", heavy=True)
+        with ExitStack() as tick:
+            tick.enter_context(queue.queue_lock(self.directory))
+            instance = queue.Queue(self.directory)
+            instance.tick(launch=lambda plan, run_dir, profile: run_dir.mkdir())
+            run_dir = Path(instance.tasks["A"]["run_dir"])
+            elapsed = 0
+
+            def advance(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+                if elapsed >= release_after:
+                    if recover:
+                        instance.reconcile(instance.tasks["A"], self.runner.births.get)
+                        with simulated_restart():
+                            instance.recover("A", run_dir.parent.name)
+                    tick.close()
+
+            # Keep the real byte lock, but skip the CRT's ten-second wait on contention.
+            clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+            with (patch.object(msvcrt, "LK_LOCK", msvcrt.LK_NBLCK),
+                  patch.object(queue, "time", clock),
+                  patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+                  patch.object(sys, "prefix", sys.base_prefix)):
+                yield run_dir.parent / "plan.json"
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte lock")
+    def test_supervisor_outwaits_tick_and_records_runner(self):
+        def attach(command, output, record_child, *, job_name):
+            self.assertEqual(job_name, queue.attempt_job_name(plan.parent.name))
+            record_child(os.getpid())
+            return 0, False
+
+        with self.contended_supervisor() as plan, patch.object(queue, "run_gate", side_effect=attach):
+            queue.run_plan_process("_supervise", plan, self.root / "policy.json")
+        self.assertEqual(queue.read_record(plan.parent / "runner.json"), {
+            "expected_pid": os.getpid(), "expected_birth": queue.windows_process_birth(os.getpid()),
+        })
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte lock")
+    def test_supervisor_lock_timeout_keeps_reservation(self):
+        with (self.contended_supervisor() as plan,
+              patch.object(queue, "SUPERVISOR_LOCK_TIMEOUT", 0.4),
+              patch.object(queue, "run_gate", side_effect=AssertionError("unlocked launch")),
+              self.assertRaisesRegex(TimeoutError, "queue lock")):
+            queue.run_plan_process("_supervise", plan, self.root / "policy.json")
+        self.assertFalse((plan.parent / "runner.json").exists())
+        task = self.tasks()["A"]
+        self.assertEqual(task["state"], "running")
+        self.assertEqual(task["attempt"]["cleanup"], "pending")
+        self.assertTrue((self.directory / "heavy.lock").is_file())
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte lock")
+    def test_supervisor_rechecks_reservation_after_waiting(self):
+        with (self.contended_supervisor(recover=True) as plan,
+              patch.object(queue, "run_gate", side_effect=AssertionError("recovered attempt launched")),
+              self.assertRaisesRegex(ValueError, "no authorized plan reservation")):
+            queue.run_plan_process("_supervise", plan, self.root / "policy.json")
+        self.assertFalse((plan.parent / "runner.json").exists())
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
     @unittest.skipUnless(os.name == "nt", "Windows Job Object")
     def test_supervisor_arriving_after_recovery_cannot_start_runner(self):
         token = self.held_plan()

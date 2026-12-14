@@ -55,6 +55,7 @@ COSTS = {
 }
 QUOTA_RESERVE = 5
 MEMORY_RESERVE_MIB = 512
+SUPERVISOR_LOCK_TIMEOUT = 15 * 60
 
 
 def load_alethe():
@@ -718,8 +719,30 @@ def write_queue_state(path, data):
         staged.unlink(missing_ok=True)
 
 
+def lock_windows_queue(handle, timeout):
+    import msvcrt
+
+    if timeout is None:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        return
+
+    # The dispatching tick can still be preparing other plans when we start.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("supervisor timed out waiting for the queue lock") from error
+            time.sleep(min(0.25, remaining))
+
+
 @contextmanager
-def queue_lock(directory):
+def queue_lock(directory, *, timeout=None):
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".queue.lock").open("a+b") as handle:
         if os.name == "nt":
@@ -727,7 +750,7 @@ def queue_lock(directory):
 
             # Windows allows locking a byte beyond EOF. Keep the lock file in place.
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            lock_windows_queue(handle, timeout)
             try:
                 yield
             finally:
@@ -1265,7 +1288,8 @@ def run_plan_process(mode, plan, policy):
     # start a runner after recover has released the reservation.
     with ExitStack() as startup, (run_dir / alethe.RUNNER_STDOUT_FILE).open("xb") as output:
         directory = plan.parents[2]
-        startup.enter_context(queue_lock(directory))
+        startup.enter_context(queue_lock(directory, timeout=SUPERVISOR_LOCK_TIMEOUT))
+        # Recovery or a new attempt may have replaced our reservation while we waited.
         journal = read_record(directory / "queue.json")
         name = attempt_job_name(plan.parent.name)
         if not journal or not any(task.get("run_dir") == str(run_dir) and task["state"] == "running"
