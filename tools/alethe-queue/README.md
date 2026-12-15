@@ -9,9 +9,33 @@ Use Python com `pythonw.exe` na mesma instalação. Na raiz do repositório, use
 
 Use um diretório local privado fora do Git para `queue.json`, `events.jsonl` e os artefatos de execução. Mantenha a fila no mesmo computador. Use planos e checkpoints de confiança, mantenha o checkout disponível para o agendador e rode o tick fora de um worker Alethe.
 
+O `add` confere a estrutura dos workers, IDs únicos inclusive sem distinção de maiúsculas e `mode` (`write` ou `read-only`). Um modo inválido, como `workspace-write`, identifica o índice do worker e impede o cadastro. O despacho repete essas verificações. A validação completa do Alethe ocorre antes de iniciar o guardião. A fila registra motivos reconhecidos de `PlanError` sem copiar caminhos, argumentos ou mensagens arbitrárias para os eventos.
+
+### Ocupação externa e tempos de espera
+
+O despacho recusa dois escritores sem isolamento na mesma worktree dentro de um plano, mesmo em subdiretórios diferentes. Workers customizados podem repetir o diretório de trabalho com `-C {cwd}` ou `--cd=.`. Sem isolamento, também podem indicar o caminho absoluto do próprio `cwd`. A fila recusa redirecionamentos para outro diretório.
+
+Antes de reservar uma escrita sem isolamento, a fila consulta no WMI se algum `codex.exe` menciona a raiz absoluta da worktree ou um subdiretório nos argumentos, inclusive em caminhos que misturam `/` e `\`. A consulta pede só IDs de processo e o PowerShell devolve apenas o indicador de ocupação. Uma correspondência, acesso negado, erro ou espera superior a oito segundos adia o despacho sem consumir tentativa.
+
+É uma verificação pontual. Uma referência ao caminho no texto pode causar adiamento. Diretório herdado, caminhos relativos, aliases, processos invisíveis e processos iniciados após a consulta podem passar despercebidos. A consulta nunca comprova saída nem libera reservas.
+
+O Agendador tem limite de 30 segundos por chamada. Se uma alteração exceder o prazo, confira `status --schedule` antes de repeti-la. Um timeout de lançamento mantém a reserva em `running`. A fila usa o interpretador em execução e o agendamento usa o `pythonw.exe` correspondente. Se o alias `py` travar antes de carregar o script, a fila não pode medir essa espera. Use diretamente o Python base e confira o estado antes de repetir o comando.
+
 ### Agendamentos existentes
 
 Para planos, tanto a prévia XML quanto o registro exigem o Python base. Uma tarefa antiga que aponta para o venv continuará falhando até a reinstalação. Com a fila ociosa, use o Python base e a mesma opção `--dir` em cada comando. Confira `status --schedule`, execute `remove-schedule`, confira a ação com `install-schedule` e registre com `install-schedule --apply`. Deixe `ALETHE_QUEUE_GATE_ALLOWLIST` sem valor para planos. O agendamento exclusivo de gates com allowlist continua aceitando venv.
+
+### Invariante e risco da retomada
+
+Depois de confirmar a saída da árvore, a fila preserva falhas e timeouts já publicados, mesmo se o runner tiver caído com outros workers pendentes. Nesses casos, encerra a tarefa e bloqueia os dependentes. Uma divergência de `workerStatus` entre estado e resultado mantém a reserva para revisão.
+
+Nas interrupções que permitem retomada, só os workers pendentes entram no replano. A fila determina a estratégia automática pelo plano completo para preservar a classificação do último leitor. A fila preserva os sucessos comprovados em tentativas anteriores da mesma tarefa. Dependentes aguardam sucesso do conjunto inteiro.
+
+Comparar só IDs pode reaproveitar um resultado depois de mudar o trabalho. Consultar só a última tentativa pode repetir trabalho concluído antes de outra queda ou recusa de franquia. A fila precisa conferir o conteúdo do plano, inclusive os textos de `taskFile`, e preservar a origem de cada sucesso. Evidências contraditórias impedem a retomada automática.
+
+O primeiro despacho incorpora os textos ao plano privado e fixa o SHA-256 do plano completo normalizado. Cada tentativa também tem o SHA-256 da versão enviada ao runner. Após interrupção, o recibo associa `completed_workers` ao `attempt_id`. A próxima tentativa usa a união desses recibos da mesma tarefa. O conjunto em `state.json` deve corresponder ao despacho, e cada sucesso precisa de `outcome.json` compatível. Uma queda entre a publicação do resultado e a atualização do estado do worker preserva o sucesso. Mudança no plano ou no texto exige revisão. Não há deduplicação retroativa de planos legados com vários workers sem essa evidência.
+
+Essas verificações cobrem os dados do plano. Não garantem que a worktree, os arquivos produzidos ou a política externa permaneçam iguais. Um worker que produziu efeitos antes de publicar o resultado pode ser retomado. Preserve os checkpoints.
 
 ### Recuperação de tentativas
 
@@ -25,7 +49,9 @@ Se faltar prova, a reserva continua em `running`. Aguarde a conclusão, rode out
 python tools/alethe-queue/queue.py --dir <fila-privada> recover <ID> --attempt <tentativa>
 ```
 
-**Sem reiniciar.** Quando o supervisor sai, inclusive se cair ou esgotar os 15 minutos de espera pelo lock da fila, o guardião encerra os processos restantes e consulta o handle original. Só depois de observar zero processos ativos grava `guard.json` na pasta da tentativa e sai. O comando `recover` aceita essa prova ou a confirmação do supervisor em `runner.json`. Gates continuam exigindo `cleanup=empty` na tentativa e na reserva. O comando não encerra processos.
+**Sem reiniciar.** O guardião inicia também um processo testemunha fora do Job. Ele herda o handle do Job original e um handle de espera do supervisor exato. Após a saída do supervisor, guardião e testemunha podem encerrar os processos restantes e verificar a drenagem independentemente. Cada um grava sua prova (`guard.json` ou `witness.json`) somente após observar zero processos ativos. Se guardião e supervisor caírem juntos, `recover` aceita a prova da testemunha para a tentativa indicada. A confirmação do supervisor em `runner.json` continua válida. Gates continuam exigindo `cleanup=empty` na tentativa e na reserva. O comando não encerra processos.
+
+O guardião, a testemunha, o supervisor e o runner são iniciados sem janela de console. Isso não impede que um programa externo crie sua própria janela. Não há varredura nem fechamento de consoles existentes.
 
 Cada plano ou gate novo grava `job_name` antes do lançamento. O Job é global entre sessões, exclusivo da tentativa e sem breakaway. Fechar o último handle inicia o encerramento da árvore. O nome pode desaparecer ou ser reutilizado enquanto o encerramento ainda está em curso. A consulta por nome só pode impedir a recuperação, por exemplo se houver processos ativos ou erro de consulta.
 

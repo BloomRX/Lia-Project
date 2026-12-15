@@ -33,6 +33,7 @@ EFFORT_LABELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ul
 WINDOWS = {300: "5h", 10080: "week"}
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATE_ALLOWLIST_ENV = "ALETHE_QUEUE_GATE_ALLOWLIST"
+CODEX_IMAGE = "codex.exe"
 GATE_FIELDS_V1 = {"argv", "cwd", "heavy", "timeout_seconds"}
 GATE_DEFAULTS = {
     "min_memory_mib": 512, "min_disk_mib": 256, "disk_paths": [], "evidence_paths": [],
@@ -1186,43 +1187,195 @@ def select_profile(task, cost, now, busy, quota_blocked, samples, backoff):
                       "other_rejections": list(dict.fromkeys(reasons))}), None
 
 
-def prepare_plan(task, target, running=()):
-    source = Path(task["plan"])
+class QueuePlanError(ValueError):
+    """Messages safe for the public attempt receipt."""
+
+
+def plan_error_reason(error):
+    # PlanError can interpolate filenames, arbitrary arguments and task content.
+    message = str(error)
+    worker = re.fullmatch(
+        r"worker [A-Za-z0-9._-]+[ .](mode must be read-only or write|must set exactly one of task or taskFile|"
+        r"only needs isolate in write mode|uses an unsafe flag without allowUnsafe|"
+        r"cannot combine resume with isolate|timeoutSeconds must be between 1 and 86400|"
+        r"cannot combine provider auto with model or effort|args must be an array of strings)", message)
+    if worker:
+        return "invalid worker: " + worker[1]
+    if message.startswith(("cannot read task file ", "task file ")):
+        return "invalid or unreadable worker task file"
+    if message.startswith("invalid JSON in "):
+        return "invalid JSON in plan or policy"
+    if message.startswith("unsupported provider "):
+        return "unsupported worker provider"
+    if message.startswith("unknown plan fields:"):
+        return "unknown plan fields"
+    if re.match(r"worker \S+ has unknown fields:", message):
+        return "unknown worker fields"
+    if re.fullmatch(r"(worker\.(provider|task|taskFile|cwd) must be a non-empty string|"
+                    r"plan.version must be \d+|maxConcurrent must be (an integer|between 1 and \d+)|"
+                    r"defaultTimeoutSeconds must be (an integer|between 1 and 86400))", message):
+        return message
+    if re.match(r"worker \S+ cwd is not a directory:", message):
+        return "worker cwd is not a directory"
+    if re.fullmatch(r"strategy (research accepts read-only workers only|parallel requires every writer to use isolate: true|"
+                    r"rescue requires exactly one worker with resume|[a-z]+ allows at most \d+ workers)|"
+                    r"no unconserved built-in provider can run a (read-only )?worker|"
+                    r"estimated prompt tokens \d+ exceed budget maxEstimatedPromptTokens \d+", message):
+        return message
+    return "Alethe PlanError during preflight (check plan, provider and policy)"
+
+
+def read_plan(source):
     plan = alethe.read_json(source)
     if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list) or not plan["workers"]:
-        raise ValueError("invalid Alethe plan")
+        raise QueuePlanError("invalid Alethe plan")
+    seen = set()
+    for index, worker in enumerate(plan["workers"]):
+        if not isinstance(worker, dict) or not isinstance(worker.get("id"), str):
+            raise QueuePlanError("invalid Alethe worker")
+        worker_id = worker["id"].strip()
+        if (not alethe.ID_PATTERN.fullmatch(worker_id) or worker_id.endswith(".")
+                or worker_id.lower() in seen):
+            raise QueuePlanError("invalid or duplicate worker ID")
+        worker["id"] = worker_id
+        seen.add(worker_id.lower())
+        if worker.get("mode", "read-only") not in ("read-only", "write"):
+            raise QueuePlanError(f"workers[{index}] mode must be read-only or write")
+    return plan
+
+
+def plan_digest(plan):
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+
+def external_writer_reason(worktrees):
+    """Advisory check for an explicit absolute worktree argument, never proof of exit."""
+    if not worktrees or os.name != "nt":
+        return None
+    matches = []
+    for root in worktrees:
+        # Escape LIKE metacharacters before inserting a character class per separator.
+        literal = "".join("[" + c + "]" if c in "[%_" else c for c in root)
+        literal = literal.replace("\\", "/").replace("/", r"[/\\]").replace("'", "\\'")
+        for prefix in ('[ "=]', '[ "]-C'):
+            for suffix in ("", r'[ "/\\]%'):
+                matches.append(f"CommandLine LIKE '%{prefix}{literal}{suffix}'")
+    query = f"SELECT ProcessId FROM Win32_Process WHERE Name='{CODEX_IMAGE}' AND (" + " OR ".join(matches) + ")"
+    # Keep the query out of the shell program. WMI returns only PIDs and PowerShell
+    # sends a fixed answer, never command lines, to the queue.
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "$query=[IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.Encoding]::UTF8).ReadToEnd();"
+        "try{if(Get-CimInstance -Query $query -OperationTimeoutSec 5){'busy'}else{'clear'}}"
+        "catch [Microsoft.Management.Infrastructure.CimException]{if([int]$_.Exception.StatusCode -eq 2){exit 13};exit 1}"
+    )
+    try:
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                input=query.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=8)
+    except subprocess.TimeoutExpired:
+        return "WMI timed out after 8s; worktree occupancy unconfirmed"
+    except (OSError, KeyError):
+        result = None
+    if result is not None and result.returncode == 13:
+        return "WMI access denied; worktree occupancy unconfirmed"
+    if result is None or result.returncode or result.stdout.strip() not in (b"busy", b"clear"):
+        return "WMI unavailable; worktree occupancy unconfirmed"
+    if result.stdout.strip() == b"busy":
+        return "possible external Codex on this worktree"
+    return None
+
+
+class WorktreeBusy(Exception):
+    pass
+
+
+def prepare_plan(task, target, running=()):
+    source = Path(task["plan"])
+    plan = read_plan(source)
+    for worker in plan["workers"]:
+        cwd = alethe.require_string(worker.get("cwd"), "worker.cwd")
+        worker["cwd"] = str((source.parent / Path(cwd).expanduser()).resolve())
+        provider = worker.get("provider")
+        if isinstance(provider, str) and provider.strip().lower() == "custom":
+            if worker.get("command") != "codex":
+                raise QueuePlanError("queued plans cannot choose a custom executable")
+            args = worker.get("args", [])
+            if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                raise QueuePlanError("invalid worker: args must be an array of strings")
+            arguments = iter(args)
+            for arg in arguments:
+                if arg in ("--cd", "-C"):
+                    value = next(arguments, "")
+                elif arg.startswith("--cd="):
+                    value = arg.removeprefix("--cd=")
+                elif arg.startswith("-C"):
+                    value = arg[2:].removeprefix("=")
+                else:
+                    continue
+                # Only the runner knows the actual cwd of an isolated worker.
+                if value not in (".", "{cwd}") and (worker.get("isolate") or Path(value) != Path(worker["cwd"])):
+                    raise QueuePlanError("custom worker must use the declared cwd")
+        # Freeze the actual brief before hashing. The runner must not reopen a mutable taskFile.
+        if worker.get("taskFile") is not None:
+            if worker.get("task") is not None:
+                raise QueuePlanError("worker must set exactly one of task or taskFile")
+            brief = source.parent / alethe.require_string(worker.pop("taskFile"), "worker.taskFile")
+            try:
+                worker["task"] = brief.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError) as error:
+                raise QueuePlanError("invalid or unreadable worker task file") from error
+
+    digest = plan_digest(plan)
+    if task.get("plan_digest", digest) != digest:
+        raise QueuePlanError("plan or task file changed since dispatch; review before requeueing")
+    completed = set()
+    if task["retry_from"]:
+        # Use the durable receipts, not a search across run folders or only the latest batch.
+        prior = [event for event in task["history"] if event.get("result") == "interrupted"]
+        if not prior or "plan_digest" not in task or any("completed_workers" not in event for event in prior):
+            # A legacy single-worker attempt cannot have a partial success.
+            previous = read_plan(Path(task["retry_from"]).parent / "plan.json")
+            if (len(plan["workers"]) != 1 or len(previous["workers"]) != 1
+                    or previous["workers"][0]["id"] != plan["workers"][0]["id"]):
+                raise QueuePlanError("legacy retry lacks original plan proof; review completed workers")
+        for event in prior:
+            completed.update(event.get("completed_workers", []))
+    if completed:
+        # Infer from the full batch so the last reader keeps its original tier.
+        key = "preset" if "preset" in plan else "strategy"
+        requested = plan[key] if key in plan else alethe.load_policy(alethe.default_policy_path())["defaultStrategy"]
+        if alethe.normalized_strategy(requested, "plan.strategy") == "auto":
+            workers = [{"mode": "read-only", "isolate": False, **worker} for worker in plan["workers"]]
+            plan[key] = alethe.infer_strategy(workers)[0]
+    plan["workers"] = [worker for worker in plan["workers"] if worker["id"] not in completed]
+    if not plan["workers"]:
+        raise QueuePlanError("no pending workers; review attempt history")
     worktrees = set()
     for worker in plan["workers"]:
-        if not isinstance(worker, dict):
-            raise ValueError("invalid Alethe worker")
-        provider = worker.get("provider")
-        if isinstance(provider, str) and provider.strip().lower() == "custom" and worker.get("command") != "codex":
-            raise ValueError("queued plans cannot choose a custom executable")
-        # Preserve the meaning of relative paths when storing the attempt plan elsewhere.
-        if isinstance(worker.get("cwd"), str) and worker["cwd"].strip():
-            worker["cwd"] = str(source.parent / Path(worker["cwd"]).expanduser())
-            if worker.get("mode") == "write" and not worker.get("isolate"):
-                cwd = Path(worker["cwd"]).resolve()
-                root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
-                worktrees.add(os.path.normcase(str(root)))
-        if task["retry_from"]:
-            if worker.get("taskFile") is not None and worker.get("task") is None:
-                task_file = source.parent / worker.pop("taskFile")
-                worker["task"] = task_file.read_text(encoding="utf-8").strip()
-            if isinstance(worker.get("task"), str) and worker["task"].strip():
-                worker["task"] += (
-                    f"\n\nRetomada após interrupção. Leia o checkpoint em {task['checkpoint']} "
-                    f"e os resultados e alterações da tentativa anterior em {task['retry_from']}. "
-                    "Preserve o que já foi feito e continue do ponto registrado, sem refazer trabalho."
-                )
-        elif isinstance(worker.get("taskFile"), str) and worker["taskFile"].strip():
-            worker["taskFile"] = str(source.parent / worker["taskFile"])
+        if worker.get("mode") == "write" and not worker.get("isolate"):
+            cwd = Path(worker["cwd"])
+            root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
+            key = os.path.normcase(str(root))
+            if key in worktrees:
+                raise QueuePlanError("multiple non-isolated writers in the same worktree")
+            worktrees.add(key)
+        if task["retry_from"] and isinstance(worker.get("task"), str) and worker["task"].strip():
+            worker["task"] += (
+                f"\n\nRetomada após interrupção. Leia o checkpoint em {task['checkpoint']} "
+                f"e os resultados e alterações da tentativa anterior em {task['retry_from']}. "
+                "Preserve o que já foi feito e continue do ponto registrado, sem refazer trabalho."
+            )
     for other in running:
         occupied = (other.get("attempt") or {}).get("worktrees")
         if worktrees and (occupied is None or worktrees.intersection(occupied)):
-            return None
+            raise WorktreeBusy("worktree already reserved by another writer")
+    reason = external_writer_reason(worktrees)
+    if reason:
+        raise WorktreeBusy(reason)
     alethe.atomic_write_json(target, plan)
-    return sorted(worktrees)
+    return sorted(worktrees), digest, plan_digest(plan)
 
 
 @contextmanager
@@ -1265,10 +1418,47 @@ def detach(plan, run_dir, profile):
         validated = alethe.validate_plan(alethe.read_json(plan), plan.resolve(), alethe.load_policy(policy))
         alethe.refuse_low_quota(validated["workers"], policy)
         run_dir.mkdir()
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         with (run_dir / alethe.RUNNER_STDERR_FILE).open("xb") as errors:
             subprocess.Popen([sys.executable, "-I", "-B", str(SCRIPT), "_guard", str(plan), str(policy)],
                              stdin=subprocess.DEVNULL, stdout=errors, stderr=errors, creationflags=flags)
+
+
+def start_witness(plan, policy, job, owner):
+    """Pass the original Job and a wait-only handle to this exact supervisor."""
+    import _winapi
+
+    current = _winapi.GetCurrentProcess()
+    supervisor = _winapi.DuplicateHandle(current, int(owner._handle), current, 0x100000, True, 0)
+    try:
+        startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [job.handle, supervisor]})
+        command = [sys.executable, "-I", "-B", str(SCRIPT), "_witness",
+                   str(plan), str(policy), str(job.handle), str(supervisor)]
+        return subprocess.Popen(command, startupinfo=startup, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=sys.stderr, creationflags=subprocess.CREATE_NO_WINDOW)
+    finally:
+        _winapi.CloseHandle(supervisor)
+
+
+def certify_empty(job, path):
+    # Only after supervisor exit. It can no longer attach a suspended process.
+    if job_active_processes(job.kernel, job.handle):
+        drain_windows_gate_job(job)
+    write_queue_state(path, {"attempt_id": path.parent.name, "job_empty": True})
+
+
+def witness_plan(plan, inherited_job, supervisor):
+    import _winapi
+
+    job = WindowsJob(attempt_job_name(plan.parent.name), inherited=inherited_job)
+    try:
+        if _winapi.WaitForSingleObject(supervisor, _winapi.INFINITE) != _winapi.WAIT_OBJECT_0:
+            raise OSError("supervisor exit unconfirmed")
+        certify_empty(job, plan.parent / "witness.json")
+        return 0
+    finally:
+        _winapi.CloseHandle(supervisor)
+        job.close()
 
 
 def guard_plan(plan, policy):
@@ -1285,11 +1475,16 @@ def guard_plan(plan, policy):
                        str(plan), str(policy), str(job.handle)]
             with subprocess.Popen(command, startupinfo=startup, stdin=subprocess.DEVNULL, stdout=output,
                                   stderr=sys.stderr, creationflags=subprocess.CREATE_NO_WINDOW) as owner:
+                try:
+                    witness = start_witness(plan, policy, job, owner)
+                except (OSError, ValueError, AttributeError):
+                    # Retain the original recovery path even if the additional process cannot start.
+                    witness = None
+                    print("Job witness unavailable; guard still active", file=sys.stderr)
                 code = owner.wait()
-            # No supervisor remains that could attach a runner after this check.
-            if job_active_processes(job.kernel, job.handle):
-                drain_windows_gate_job(job)
-            write_queue_state(folder / "guard.json", {"attempt_id": folder.name, "job_empty": True})
+            certify_empty(job, folder / "guard.json")
+            if witness is not None:
+                witness.wait(timeout=10)
             return code
         finally:
             job.close()
@@ -1306,13 +1501,15 @@ def runner_timeout(plan, policy):
     return wall + RUNNER_GRACE_SECONDS + len(plan["workers"]) * WORKER_GRACE_SECONDS
 
 
-def run_plan_process(mode, plan, policy, inherited_job=None):
+def run_plan_process(mode, plan, policy, inherited_job=None, supervisor=None):
     """Only the runner identifies itself. The guard never writes its handshake."""
     if os.name != "nt" or os.environ.get(alethe.WORKER_ENV_FLAG):
         raise ValueError("plan process requires Windows outside a worker")
     require_base_python(None)
     if mode == "_guard":
         return guard_plan(plan, policy)
+    if mode == "_witness":
+        return witness_plan(plan, inherited_job, supervisor)
     run_dir = plan.parent / "run"
     handshake = plan.parent / "runner.json"
     if mode == "_runner":
@@ -1342,6 +1539,7 @@ def run_plan_process(mode, plan, policy, inherited_job=None):
         if not journal or not any(task.get("run_dir") == str(run_dir) and task["state"] == "running"
                                   and task["authorized"] is True and task["attempt"].get("cleanup") == "pending"
                                   and task["attempt"].get("job_name") == name
+                                  and task["attempt"].get("plan_digest") == plan_digest(prepared)
                                   for task in journal["tasks"].values()):
             raise ValueError("no authorized plan reservation")
         if inherited_job is None:
@@ -1497,6 +1695,8 @@ class Queue:
             }
         elif result == "succeeded":
             backoff.pop(profile, None)
+        elif result == "interrupted" and not gate and "plan_digest" in attempt:
+            details["completed_workers"] = attempt.get("completed_workers", [])
         self.change(task, state, reason, attempt_id=run_dir.name if gate else run_dir.parent.name,
                     profile=profile, quota_before=attempt.get("quota_before", quota_snapshot({})),
                     quota_after=after, workers=None if gate else resolved_workers(run_dir),
@@ -1523,6 +1723,7 @@ class Queue:
         plan = Path(plan).resolve(strict=True)
         if not plan.is_file():
             raise ValueError("plan must be a file")
+        read_plan(plan)
         env = {"CODEX_HOME": str(profiles[0])} if len(profiles) == 1 else {}
         task = dict(id=task_id, plan=str(plan), env=env,
                     codex_homes=[str(profile) for profile in profiles], cost=cost,
@@ -1807,19 +2008,19 @@ class Queue:
                 self.clear_gate_lease()
         else:
             # Read the guard's proof first so we cannot miss a late runner handshake.
-            guard = read_record(Path(task["run_dir"]).parent / "guard.json")
-            guarded = (isinstance(guard, dict) and guard.get("attempt_id") == token
-                       and guard.get("job_empty") is True)
+            folder = Path(task["run_dir"]).parent
+            guarded = any(isinstance(record, dict) and record.get("attempt_id") == token
+                          and record.get("job_empty") is True
+                          for record in (read_record(folder / name) for name in ("guard.json", "witness.json")))
             identity = self.pin_runner(task, recovering=True)
             proof = recovery_proof(attempt, token, plan=True,
                                    job_empty=guarded or (identity is not None and identity.get("job_empty") is True))
             # Termination alone says nothing about the result.
             state = self.runner_state(task)
-            if state is not None:
-                try:
-                    result = self.plan_result(task, state)
-                except (KeyError, TypeError, AttributeError) as error:
-                    raise ValueError("inconsistent runner result") from error
+            try:
+                result = self.plan_result(task, state)
+            except (KeyError, TypeError, AttributeError) as error:
+                raise ValueError("inconsistent runner result") from error
             if result == "interrupted":
                 task["retry_from"] = task["run_dir"]
         attempt["cleanup"] = proof
@@ -1886,32 +2087,60 @@ class Queue:
 
     @staticmethod
     def plan_result(task, state):
+        run_dir = Path(task["run_dir"])
+        expected = task["attempt"].get("plan_digest")
+        if expected is not None:
+            plan = read_plan(run_dir.parent / "plan.json")
+            if plan_digest(plan) != expected:
+                raise ValueError("attempt plan changed")
+            ids = {w["id"] for w in plan["workers"]}
+            if state is not None and (not isinstance(state["workers"], dict) or set(state["workers"]) != ids):
+                raise ValueError("runner worker set changed")
         if state is None:
-            result = "interrupted"
-        else:
-            run_dir = Path(task["run_dir"])
-            status = state["status"]
-            outcomes = []
-            for worker_id, worker in state["workers"].items():
-                item = read_record(run_dir / "workers" / worker_id / "outcome.json")
-                outcomes.append(item if status == "interrupted" else item or worker)
-            if status == "interrupted":
-                # The runner can be interrupted after publishing every final outcome.
-                if outcomes and all(item is not None and item.get("status") == "succeeded" for item in outcomes):
-                    result = finished_state(outcomes)
-                    if result == "quota":
-                        raise ValueError("conflicting success and quota outcomes")
-                    return result
-                return "interrupted"
-            if status == "stopped":
-                result = "skipped"
-            elif outcomes and all(item.get("status") in
-                                  ("succeeded", "failed", "timed_out", "timeout", "skipped", "stopped")
-                                  for item in outcomes):
-                result = finished_state(outcomes)
-            else:
-                result = {"done": "succeeded", "partial": "failed", "failed": "failed",
-                          "running": "interrupted"}[status]
+            if (run_dir / "state.json").exists() or (run_dir / "workers").exists():
+                raise ValueError("worker artifacts without runner state")
+            return "interrupted"
+        status = state["status"]
+        if not state["workers"] or status not in ("running", "interrupted", "done", "stopped", "partial", "failed"):
+            raise ValueError("inconsistent runner state")
+        terminal = ("succeeded", "failed", "timed_out", "timeout", "skipped", "stopped")
+        outcomes, successes = [], []
+        for worker_id, worker in state["workers"].items():
+            if not alethe.ID_PATTERN.fullmatch(worker_id) or worker.get("id", worker_id) != worker_id:
+                raise ValueError("invalid worker ID in state")
+            path = run_dir / "workers" / worker_id / "outcome.json"
+            item = read_record(path)
+            if item is not None:
+                if item.get("id") != worker_id or item.get("status") not in terminal:
+                    raise ValueError("outcome does not match worker")
+                # The runner writes outcome.json before updating the worker in state.json.
+                if worker.get("status") not in ("queued", "running", "interrupted", item["status"]):
+                    raise ValueError("conflicting worker status")
+                for field in ("workerStatus", "failureKind", "timedOut", "exitCode", "readOnlyViolation"):
+                    if worker.get(field) is not None and worker[field] != item.get(field):
+                        raise ValueError("conflicting worker outcome")
+                if item["status"] == "succeeded":
+                    if item.get("failureKind") or item.get("timedOut") or item.get("exitCode") not in (None, 0):
+                        raise ValueError("conflicting worker success")
+                    successes.append(item)
+            elif path.exists() or status == "done" or worker.get("status") == "succeeded":
+                raise ValueError("missing or invalid final outcome")
+            outcomes.append(item or worker)
+        if successes and finished_state(successes) != "succeeded":
+            return "failed"
+        if status == "stopped":
+            return "skipped"
+        # A late interruption cannot reopen a finished batch or replay a terminal failure.
+        if (all(item.get("status") in terminal for item in outcomes)
+                or any(item.get("status") in ("failed", "timed_out", "timeout") for item in outcomes)):
+            return finished_state(outcomes)
+        result = {"done": "succeeded", "partial": "failed", "failed": "failed",
+                  "running": "interrupted", "interrupted": "interrupted"}[status]
+        if result == "interrupted" and successes:
+            if expected is None:
+                raise ValueError("legacy partial result lacks plan identity")
+            # Saved together with the interruption receipt, never before Job proof.
+            task["attempt"]["completed_workers"] = [item["id"] for item in successes]
         return result
 
     def dispatch(self, task, profile, selection, launch):
@@ -1921,11 +2150,17 @@ class Queue:
         try:
             running = (other for other in self.tasks.values() if other["state"] == "running"
                        and other.get("kind") != "gate")
-            worktrees = prepare_plan(task, plan, running)
-            if worktrees is None:
-                self.change(task, task["state"], "worktree already reserved by another writer")
-                return
-        except (OSError, ValueError, TypeError, alethe.PlanError):
+            worktrees, digest, attempt_digest = prepare_plan(task, plan, running)
+        except WorktreeBusy as error:
+            self.change(task, "interrupted" if task["retry_from"] else "queued", str(error))
+            return
+        except QueuePlanError as error:
+            self.change(task, "failed", str(error))
+            return
+        except alethe.PlanError as error:
+            self.change(task, "failed", plan_error_reason(error))
+            return
+        except (OSError, ValueError, TypeError):
             self.change(task, "failed", "invalid or unreadable plan")
             return
         if task["heavy"]:
@@ -1950,8 +2185,9 @@ class Queue:
             for name, window in selection["windows"].items() if window["state"] == "active"
         })
         label = "codex-" + profile_key(profile)[:16]
-        task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1,
-                    attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before,
+        task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1, plan_digest=digest,
+                    attempt={"plan_digest": attempt_digest, "reserved_at": alethe.now_iso(),
+                             "profile": label, "quota_before": before,
                              **restart_baseline(attempt_dir.name), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)
         self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
@@ -1959,16 +2195,19 @@ class Queue:
         started = time.monotonic()
         try:
             launch(plan, run_dir, profile)
-        except (OSError, ValueError, alethe.PlanError) as error:
+        except (subprocess.TimeoutExpired, TimeoutError):
+            self.hold(task, "runner launch timed out; start unconfirmed")
+            return
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
             if not isinstance(error, alethe.PlanError) or run_dir.exists():
                 self.hold(task, "runner launch unconfirmed")
                 return
             task["attempt"]["cleanup"] = "not_started"
-            if "at or past the" in str(error):
+            if re.search(r"at or past the (?:quota|\d+(?:\.\d+)?%) stop line", str(error)):
                 self.finish_attempt(task, "quota", duration=time.monotonic() - started)
             else:
                 self.finish_attempt(task, "failed", duration=time.monotonic() - started,
-                                    reason="runner did not start")
+                                    reason=plan_error_reason(error))
             return
         try:
             self.pin_runner(task)
@@ -2121,8 +2360,12 @@ def system_tool(name, *args):
     if os.name != "nt":
         raise ValueError("Windows Task Scheduler is only available on Windows")
     executable = Path(os.environ["SystemRoot"]) / "System32" / name
-    return subprocess.run([str(executable), *args], stdin=subprocess.DEVNULL, capture_output=True,
-                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+    try:
+        return subprocess.run([str(executable), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+    except subprocess.TimeoutExpired:
+        label = "Task Scheduler" if name == "schtasks.exe" else name
+        raise ValueError(f"{label} timed out after 30s; result unconfirmed") from None
 
 
 def parse_schedule_xml(output):
@@ -2287,6 +2530,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 6 and sys.argv[1] == "_witness":
+        sys.exit(run_plan_process("_witness", Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])))
     if len(sys.argv) == 5 and sys.argv[1] == "_supervise":
         sys.exit(run_plan_process("_supervise", Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4])))
     if len(sys.argv) == 4 and sys.argv[1] in ("_guard", "_runner"):

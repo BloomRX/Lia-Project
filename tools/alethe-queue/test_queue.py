@@ -1,10 +1,12 @@
 import datetime as dt
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from fnmatch import fnmatchcase
 import importlib.util
 from io import StringIO
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -63,7 +65,8 @@ class FakeRunner:
         })
         queue.alethe.atomic_write_json(run_dir / "state.json", {
             "runnerPid": pid, "startedAt": queue.alethe.now_iso(),
-            "status": "running", "workers": {"worker": {"status": "running"}},
+            "status": "running", "workers": {w["id"]: {"status": "running"}
+                                            for w in queue.read_record(plan)["workers"]},
         })
 
     def drained(self, call):
@@ -73,10 +76,11 @@ class FakeRunner:
     def finish(self, call, status, failure_kind=None):
         _, run_dir, _, pid = self.calls[call]
         self.births.pop(pid)
-        queue.alethe.atomic_write_json(run_dir / "workers/worker/outcome.json", {
-            "status": status, "failureKind": failure_kind,
-        })
         state = queue.read_record(run_dir / "state.json")
+        for worker in state["workers"]:
+            queue.alethe.atomic_write_json(run_dir / "workers" / worker / "outcome.json", {
+                "id": worker, "status": status, "failureKind": failure_kind,
+            })
         state["status"] = "done" if status == "succeeded" else "failed"
         started = queue.alethe.timestamp(state["startedAt"])
         state["finishedAt"] = (started + dt.timedelta(seconds=2.5)).isoformat()
@@ -96,7 +100,7 @@ class QueueTest(unittest.TestCase):
         self.plan = self.root / "plan.json"
         self.checkpoint = self.root / "checkpoint.md"
         self.plan.write_text(json.dumps({"version": 1, "workers": [{
-            "id": "worker", "cwd": ".", "taskFile": "brief.md",
+            "id": "worker", "cwd": ".", "taskFile": "brief.md", "provider": "codex",
             "mode": "write", "isolate": True,
         }]}), encoding="utf-8")
         (self.root / "brief.md").write_text("Original brief.", encoding="utf-8")
@@ -435,6 +439,38 @@ class QueueTest(unittest.TestCase):
         target = self.directory / "prepared.json"
         queue.prepare_plan(task, target)
         self.assertTrue(target.is_file())
+
+    def test_custom_worker_can_repeat_its_cwd(self):
+        plan = queue.read_record(self.plan)
+        worker = plan["workers"][0]
+        worker.update(provider="custom", command="codex", isolate=False)
+        target = self.root / "prepared.json"
+        for args in (["-C", "{cwd}"], ["--cd=."], ["-C{cwd}"], ["--cd", str(self.root.resolve())]):
+            with self.subTest(args=args), patch.object(queue, "external_writer_reason", return_value=None):
+                worker["args"] = ["exec", *args, "-"]
+                queue.alethe.atomic_write_json(self.plan, plan)
+                queue.prepare_plan({"plan": self.plan, "retry_from": None}, target)
+                self.assertEqual(queue.read_record(target)["workers"][0]["args"], worker["args"])
+
+    @patch.object(queue, "external_writer_reason", return_value=None)
+    def test_custom_worker_cannot_redirect_reserved_worktree(self, probe):
+        other = self.root / "other"
+        (other / ".git").mkdir(parents=True)
+        plan = queue.read_record(self.plan)
+        worker = plan["workers"][0]
+        worker.update(provider=" CuStOm ", command="codex", isolate=False)
+        for index, args in enumerate((["--cd", str(other)], ["--cd=other"], ["-C", "other"], ["-Cother"])):
+            with self.subTest(args=args):
+                worker["args"] = ["exec", *args, "-"]
+                queue.alethe.atomic_write_json(self.plan, plan)
+                name = f"A{index}"
+                self.add(name)
+                self.tick()
+                task = self.tasks()[name]
+                self.assertEqual((task["state"], task["attempts"]), ("failed", 0))
+                self.assertIn("cwd", task["reason"])
+        probe.assert_not_called()
+        self.assertFalse(self.runner.calls)
 
     def test_gate_rejects_unknown_id_internal_policy_and_relative_executable(self):
         policy = self.gate_policy("raise SystemExit(0)")
@@ -1135,6 +1171,213 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual([self.tasks()[name]["state"] for name in "ABCD"],
                          ["failed", "blocked", "blocked", "running"])
 
+    def test_invalid_mode_rejected_at_add_and_after_plan_edit(self):
+        self.add("A")
+        raw = queue.read_record(self.plan)
+        raw["workers"][0]["mode"] = "workspace-write"
+        queue.alethe.atomic_write_json(self.plan, raw)
+        with self.assertRaisesRegex(ValueError, "mode must be read-only or write"):
+            self.add("B")
+        self.tick()
+        self.assertNotIn("B", self.tasks())
+        self.assertIn("mode must be read-only or write", self.tasks()["A"]["reason"])
+        self.assertFalse(self.runner.calls)
+
+    def test_preflight_preserves_safe_plan_error_without_private_arguments(self):
+        self.add("A")
+        self.add("B")
+        errors = [queue.alethe.PlanError("worker worker mode must be read-only or write"),
+                  queue.alethe.PlanError("cannot read task file private-brief: private-detail")]
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).tick(Mock(side_effect=errors))
+        self.assertIn("mode must be read-only or write", self.receipts("A")[0]["reason"])
+        self.assertIn("task file", self.receipts("B")[0]["reason"])
+        self.assertNotIn("private-", (self.directory / "events.jsonl").read_text())
+
+    def multi_plan(self, count=2):
+        raw = queue.read_record(self.plan)
+        raw["workers"] = [dict(raw["workers"][0], id=f"w{i}") for i in range(count)]
+        queue.alethe.atomic_write_json(self.plan, raw)
+        self.add("A", ["profile-a", "profile-b"], max_attempts=4, heavy=True)
+        self.add("B", "profile-c", depends_on=["A"])
+        self.tick()
+
+    def interrupt_partial(self, worker, status="interrupted", **fields):
+        _, folder, _, pid = self.runner.calls[-1]
+        del self.runner.births[pid]
+        state = queue.read_record(folder / "state.json")
+        state["status"] = status
+        queue.alethe.atomic_write_json(folder / "state.json", state)
+        queue.alethe.atomic_write_json(folder / "workers" / worker / "outcome.json",
+                                       {"id": worker, "status": "succeeded", **fields})
+        self.runner.drained(-1)
+        return folder
+
+    def worker_ids(self):
+        return [[w["id"] for w in queue.read_record(plan)["workers"]] for plan, *_ in self.runner.calls]
+
+    def test_replan_accumulates_success_across_crashes_and_quota(self):
+        self.multi_plan(3)
+        first = self.interrupt_partial("w0", status="running")
+        self.tick()
+        self.runner.finish(1, "skipped", "quota_low")
+        self.tick()
+        last = self.interrupt_partial("w1")
+        self.tick()
+        self.assertEqual(self.worker_ids(), [["w0", "w1", "w2"], ["w1", "w2"], ["w1", "w2"], ["w2"]])
+        self.assertEqual([(r["attempt_id"], r["completed_workers"]) for r in self.receipts("A")
+                          if r["result"] == "interrupted"], [(first.parent.name, ["w0"]), (last.parent.name, ["w1"])])
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        self.runner.finish(3, "succeeded")
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+
+    def test_replan_preserves_auto_strategy_and_tier_for_last_reader(self):
+        plan = {"version": 1, "strategy": "auto", "workers": [
+            {"id": "reader", "provider": "codex", "cwd": ".", "task": "Read."},
+        ]}
+        queue.alethe.atomic_write_json(self.plan, plan)
+        self.multi_plan()
+        self.interrupt_partial("w0")
+        self.tick()
+        self.assertEqual(self.worker_ids(), [["w0", "w1"], ["w1"]])
+        for path, *_ in self.runner.calls:
+            validated = queue.alethe.validate_plan(queue.read_record(path), path, policy_path=self.root / "policy.json")
+            self.assertEqual((validated["strategy"], validated["workers"][-1]["tier"]), ("research", "standard"))
+
+    def test_replan_refuses_changed_task_file_even_with_same_ids(self):
+        self.multi_plan()
+        self.interrupt_partial("w0")
+        (self.root / "brief.md").write_text("Different work.", encoding="utf-8")
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertIn("changed", self.tasks()["A"]["reason"])
+
+    def test_replan_rejects_conflicting_success_and_incomplete_manifest(self):
+        self.multi_plan()
+        folder = self.interrupt_partial("w0", id="w1")
+        self.tick()
+        state = queue.read_record(folder / "state.json")
+        del state["workers"]["w1"]
+        queue.alethe.atomic_write_json(folder / "state.json", state)
+        queue.alethe.atomic_write_json(folder / "workers/w0/outcome.json", {"id": "w0", "status": "succeeded"})
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+
+    def test_replan_never_turns_blocked_worker_into_success(self):
+        self.multi_plan()
+        self.interrupt_partial("w0", workerStatus="BLOCKED")
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.tasks()["A"]["state"], "failed")
+        self.assertEqual(self.tasks()["B"]["state"], "blocked")
+
+    def test_blocked_worker_cannot_hide_conflict_in_either_order(self):
+        self.multi_plan()
+        folder = self.interrupt_partial("w0", workerStatus="BLOCKED")
+        queue.alethe.atomic_write_json(folder / "workers/w1/outcome.json", {
+            "id": "w1", "status": "succeeded", "workerStatus": "DONE",
+        })
+        state = queue.read_record(folder / "state.json")
+        state["workers"]["w1"].update(status="succeeded", workerStatus="BLOCKED")
+        for order in (("w0", "w1"), ("w1", "w0")):
+            state["workers"] = {key: state["workers"][key] for key in order}
+            with self.subTest(order=order), self.assertRaisesRegex(ValueError, "conflicting worker outcome"):
+                queue.Queue.plan_result(self.tasks()["A"], state)
+
+    def test_interrupted_batch_preserves_published_timeout(self):
+        self.multi_plan()
+        folder = self.interrupt_partial("w0")
+        queue.alethe.atomic_write_json(folder / "workers/w1/outcome.json", {
+            "id": "w1", "status": "timed_out", "timedOut": True, "failureKind": "timed_out",
+        })
+        self.tick()
+        self.tick()
+        self.assertEqual(self.worker_ids(), [["w0", "w1"]])
+        self.assertEqual([r["result"] for r in self.receipts("A")], ["timeout"])
+        self.assertEqual(self.tasks()["A"]["state"], "timeout")
+        self.assertEqual(self.tasks()["B"]["state"], "blocked")
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    def test_running_batch_with_pending_worker_cannot_replay_terminal_timeout(self):
+        self.multi_plan(3)
+        folder = self.interrupt_partial("w0", status="running")
+        queue.alethe.atomic_write_json(folder / "workers/w1/outcome.json", {
+            "id": "w1", "status": "timed_out", "timedOut": True,
+        })
+        self.tick()
+        self.assertEqual(self.worker_ids(), [["w0", "w1", "w2"]])
+        self.assertEqual(self.tasks()["A"]["state"], "timeout")
+        self.assertEqual(self.tasks()["B"]["state"], "blocked")
+
+    def test_conflicting_worker_handoffs_hold_reservation_and_dependents(self):
+        self.multi_plan()
+        folder = self.interrupt_partial("w0", workerStatus="DONE")
+        state = queue.read_record(folder / "state.json")
+        state["workers"]["w0"].update(status="succeeded", workerStatus="BLOCKED")
+        queue.alethe.atomic_write_json(folder / "state.json", state)
+        self.tick()
+        self.assertEqual(self.worker_ids(), [["w0", "w1"]])
+        self.assertFalse(self.receipts("A"))
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        queue.alethe.atomic_write_json(folder / "workers/w1/outcome.json", {"id": "w1", "status": "succeeded"})
+        state["status"] = "done"
+        queue.alethe.atomic_write_json(folder / "state.json", state)
+        self.tick()
+        self.assertFalse(self.receipts("A"))
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+
+    def test_replan_requires_final_results_even_on_last_reduced_batch(self):
+        self.multi_plan()
+        self.interrupt_partial("w0")
+        self.tick()
+        self.runner.finish(1, "succeeded")
+        (self.runner.calls[1][1] / "workers/w1/outcome.json").unlink()
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+
+    def test_replan_cannot_skip_worker_with_null_or_contradictory_evidence(self):
+        self.multi_plan()
+        folder = self.interrupt_partial("w0")
+        outcome = folder / "workers/w0/outcome.json"
+        queue.alethe.atomic_write_json(outcome, None)
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        queue.alethe.atomic_write_json(outcome, {"id": "w0", "status": "succeeded"})
+        state = queue.read_record(folder / "state.json")
+        state["workers"]["w0"]["status"] = "failed"
+        queue.alethe.atomic_write_json(folder / "state.json", state)
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertTrue((self.directory / "heavy.lock").exists())
+
+    def test_replan_does_not_repeat_workers_if_attempt_plan_was_replaced(self):
+        self.multi_plan()
+        folder = self.interrupt_partial("w0")
+        queue.alethe.atomic_write_json(folder.parent / "plan.json", queue.read_record(self.plan))
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertTrue((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job proof")
+    def test_replan_after_operator_recovery(self):
+        self.multi_plan()
+        folder = self.interrupt_partial("w0")
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.tick(self.runner.launch, Mock(side_effect=PermissionError))
+            instance.recover("A", folder.parent.name)
+        self.tick()
+        self.assertEqual(self.worker_ids(), [["w0", "w1"], ["w1"]])
+
     def test_pid_reuse_retries_once_with_checkpoint_and_previous_run(self):
         self.add("A")
         self.add("B", depends_on=["A"])
@@ -1606,6 +1849,9 @@ from pathlib import Path
 from threading import Event
 queue = runpy.run_path({str(Path(__file__).resolve())!r})["queue"]
 queue.SCRIPT = Path(__file__)
+import ctypes
+queue.write_queue_state(Path(sys.argv[2]).parent / (sys.argv[1] + ".console"),
+                        bool(ctypes.windll.kernel32.GetConsoleWindow()))
 queue.RUNNER_GRACE_SECONDS = 1
 queue.WORKER_GRACE_SECONDS = 0
 def batch(plan, *args, **kwargs):
@@ -1680,6 +1926,8 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         folder, guard = self.guarded_plan(grandchild=True)
         guard.wait(timeout=12)
         self.assertTrue((folder / "ready.json").exists(), guard.stderr.read())
+        for mode in ("_guard", "_supervise", "_runner", "_witness"):
+            self.assertIs(queue.read_record(folder / (mode + ".console")), False)
         for pid in queue.read_record(folder / "ready.json"):
             self.assertIsNone(queue.windows_process_birth(pid))
         for name in ("runner.json", "guard.json"):
@@ -1697,18 +1945,77 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.recover_guarded(self.crash_supervisor(grandchild=True))
 
     @unittest.skipUnless(os.name == "nt", "Windows Job Object")
-    def test_dead_guard_and_supervisor_still_require_restart(self):
+    def test_dead_guard_and_supervisor_need_original_job_witness(self):
+        from threading import Event
+
         token = self.crash_supervisor(grandchild=True, kill_guard=True)
         plan = self.directory / "runs" / token / "plan.json"
+        witness = plan.parent / "witness.json"
+        for _ in range(100):
+            if witness.exists():
+                break
+            Event().wait(0.05)
+        self.assertEqual(queue.read_record(witness), {"attempt_id": token, "job_empty": True})
+        self.assertFalse((plan.parent / "guard.json").exists())
         with (patch.object(subprocess, "Popen", side_effect=AssertionError("second supervisor")),
               self.assertRaises(FileExistsError)):
             queue.guard_plan(plan, self.root / "policy.json")
-        with queue.queue_lock(self.directory), self.assertRaisesRegex(ValueError, "restart"):
-            queue.Queue(self.directory).recover("A", token)
+        read = queue.read_record
+        for invalid in (None, {"attempt_id": uuid.uuid4().hex, "job_empty": True},
+                        {"attempt_id": token, "job_empty": 1}):
+            with (patch.object(queue, "read_record", side_effect=lambda p: invalid if p == witness else read(p)),
+                  queue.queue_lock(self.directory), self.assertRaisesRegex(ValueError, "restart")):
+                queue.Queue(self.directory).recover("A", token)
+            self.assertTrue((self.directory / "heavy.lock").exists())
+        self.recover_guarded(token)
+
+    def test_timeout_after_launch_retains_slot_across_ticks(self):
+        self.add("A", heavy=True)
+        self.add("B")
+
+        def delayed(plan, run_dir, profile):
+            self.runner.launch(plan, run_dir, profile)
+            raise subprocess.TimeoutExpired(["private-command"], 7)
+
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).tick(delayed, self.runner.births.get)
+        self.assertIn("timed out", self.tasks()["A"]["reason"])
+        self.assertNotIn("private-command", self.tasks()["A"]["reason"])
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
         self.assertTrue((self.directory / "heavy.lock").exists())
-        with queue.queue_lock(self.directory), simulated_restart():
-            queue.Queue(self.directory).recover("A", token)
-        self.assertFalse((self.directory / "heavy.lock").exists())
+        self.assertFalse(self.receipts("A"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Task Scheduler")
+    def test_scheduler_timeout_never_implies_absence(self):
+        with (patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["private"], 30)) as run,
+              self.assertRaisesRegex(ValueError, "Task Scheduler.*timed out.*unconfirmed")):
+            queue.schedule(self.directory, "remove-schedule")
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.kwargs["timeout"], 30)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Task Scheduler")
+    @patch.object(sys, "prefix", sys.base_prefix)
+    def test_scheduler_mutation_timeout_leaves_result_unconfirmed(self):
+        self.directory.mkdir()
+        pythonw = self.root / "pythonw.exe"
+        pythonw.touch()
+        marker = queue.schedule_identity(self.directory)[1]
+        xml = queue.schedule_xml(self.directory, marker, "sid", pythonw)
+        installed = subprocess.CompletedProcess([], 0, ET.tostring(xml))
+        absent = subprocess.CompletedProcess([], 1, b"")
+        identity = subprocess.CompletedProcess([], 0, b'"test","S-1-5-21-1"')
+        for action, command, before in (("remove-schedule", "/Delete", [installed]),
+                                        ("install-schedule", "/Create", [absent, identity])):
+            responses = [*before, subprocess.TimeoutExpired(["private"], 30)]
+            with (self.subTest(action=action), patch.object(sys, "executable", str(self.root / "python.exe")),
+                  patch.object(subprocess, "run", side_effect=responses) as run):
+                with self.assertRaisesRegex(ValueError, "Task Scheduler.*timed out.*unconfirmed"):
+                    queue.schedule(self.directory, action, apply=True)
+                self.assertEqual(run.call_count, len(responses))
+                self.assertEqual(run.call_args.args[0][1], command)
+                self.assertEqual(run.call_args.kwargs["timeout"], 30)
+                self.assertFalse(list(self.directory.glob(".schedule-*.xml")))
 
     @unittest.skipUnless(os.name == "nt", "Windows byte lock")
     def test_guard_proves_empty_after_supervisor_lock_timeout(self):
@@ -1860,7 +2167,116 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.tick()
         self.assertEqual(len(self.runner.calls), 2)
 
-    def test_two_profiles_cannot_write_the_same_worktree(self):
+    @unittest.skipUnless(os.name == "nt", "Windows WMI")
+    def test_external_codex_or_wmi_timeout_defers_writer_without_reservation(self):
+        (self.root / ".git").mkdir()
+        plan = queue.read_record(self.plan)
+        plan["workers"][0]["isolate"] = False
+        queue.alethe.atomic_write_json(self.plan, plan)
+        self.add("A", heavy=True)
+        results = [subprocess.CompletedProcess([], 0, b"busy"),
+                   subprocess.TimeoutExpired(["private"], 8),
+                   subprocess.CompletedProcess([], 1, b""),
+                   subprocess.CompletedProcess([], 0, b"clear")]
+        with patch.object(subprocess, "run", side_effect=results) as run:
+            for reason in ("Codex", "WMI timed out", "WMI unavailable"):
+                self.tick()
+                task = self.tasks()["A"]
+                self.assertEqual((task["state"], task["attempts"]), ("queued", 0))
+                self.assertIn(reason, task["reason"])
+                self.assertFalse((self.directory / "heavy.lock").exists())
+                self.assertFalse(self.runner.calls)
+            self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(run.call_args.kwargs["timeout"], 8)
+        self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+        self.assertIn(b"SELECT ProcessId FROM Win32_Process", run.call_args.kwargs["input"])
+        self.assertNotIn("private", str(self.events()))
+
+    def wmi_matches(self, root):
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"clear")) as run:
+            self.assertIsNone(queue.external_writer_reason([root]))
+        query = run.call_args.kwargs["input"].decode()
+        # These inputs use only LIKE character classes and % wildcards.
+        patterns = [s.replace("\\\\", "\\").replace("%", "*") for s in re.findall(r"LIKE '([^']+)'", query)]
+
+        def matches(command):
+            return any(fnmatchcase(command, pattern) for pattern in patterns)
+
+        return matches
+
+    @unittest.skipUnless(os.name == "nt", "Windows WMI")
+    def test_wmi_detects_attached_short_cwd_argument(self):
+        matches = self.wmi_matches(r"X:\repo")
+        self.assertTrue(matches("worker -CX:/repo"))
+        self.assertTrue(matches('worker "-CX:/repo/subdir"'))
+        self.assertFalse(matches("worker -CX:/repo-other"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows WMI")
+    def test_wmi_accepts_either_separator_at_each_path_boundary(self):
+        matches = self.wmi_matches(r"X:\first\second\repo_1")
+        self.assertTrue(matches(r"worker --cd X:/first\second/repo_1"))
+        self.assertTrue(matches(r'worker --cd="X:\first/second\repo_1/subdir"'))
+        self.assertFalse(matches(r'worker --cd "X:/first\second/repo_1-other"'))
+        self.assertFalse(matches(r"worker --cd X:\first\second\repoX1"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows WMI")
+    def test_wmi_detects_explicit_worktree_with_local_stand_in(self):
+        prefix = self.root / "synthetic folder_1"
+        prefix.mkdir()
+        target = self.root / "synthetic folder_1-other"
+        target.mkdir()
+        mixed = self.root.as_posix() + "\\" + target.name
+        with patch.object(queue, "CODEX_IMAGE", Path(sys.executable).name):
+            with subprocess.Popen([sys.executable, "-I", "-B", "-c", "import sys; sys.stdin.read()",
+                                   "--cd", mixed], stdin=subprocess.PIPE,
+                                  creationflags=subprocess.CREATE_NO_WINDOW) as process:
+                try:
+                    reason = queue.external_writer_reason([str(target)])
+                    if reason and reason.startswith("WMI access denied"):
+                        self.skipTest(reason)
+                    self.assertIn("Codex", reason or "")
+                    self.assertIsNone(queue.external_writer_reason([str(prefix)]))
+                finally:
+                    process.stdin.close()
+                    process.wait(timeout=10)
+
+    @patch.object(queue, "external_writer_reason", return_value=None)
+    def test_same_plan_cannot_reserve_two_writers_in_one_worktree(self, probe):
+        (self.root / ".git").touch()
+        (self.root / "subdir").mkdir()
+        plan = queue.read_record(self.plan)
+        writer = plan["workers"][0]
+        writer["isolate"] = False
+        plan["workers"].append(dict(writer, id="second", cwd="subdir"))
+        queue.alethe.atomic_write_json(self.plan, plan)
+        self.add("A", heavy=True)
+        self.tick()
+        task = self.tasks()["A"]
+        self.assertEqual((task["state"], task["attempts"]), ("failed", 0))
+        self.assertIn("worktree", task["reason"])
+        probe.assert_not_called()
+        self.assertFalse(self.runner.calls)
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    @patch.object(queue, "external_writer_reason", return_value=None)
+    def test_same_plan_reserves_distinct_worktrees_and_ignores_isolated_writer(self, probe):
+        other = self.root / "other"
+        (self.root / ".git").touch()
+        (other / ".git").mkdir(parents=True)
+        plan = queue.read_record(self.plan)
+        writer = plan["workers"][0]
+        plan["workers"].extend([dict(writer, id="first", isolate=False),
+                                dict(writer, id="second", isolate=False, cwd="other")])
+        queue.alethe.atomic_write_json(self.plan, plan)
+        self.add("A")
+        self.tick()
+        expected = {os.path.normcase(str(path.resolve())) for path in (self.root, other)}
+        probe.assert_called_once_with(expected)
+        self.assertEqual(self.tasks()["A"]["attempt"]["worktrees"], sorted(expected))
+
+    @patch.object(queue, "external_writer_reason", return_value=None)
+    def test_two_profiles_cannot_write_the_same_worktree(self, _probe):
         plan = queue.read_record(self.plan)
         plan["workers"][0]["isolate"] = False
         queue.alethe.atomic_write_json(self.plan, plan)
@@ -2285,7 +2701,9 @@ globals().update(runpy.run_path({str(queue.RUNNER)!r}))
 def synthetic_worker(worker, run_id, run_dir, *args):
     child = subprocess.Popen([sys.executable, "-I", "-c", "from threading import Event; Event().wait(30)"])
     (run_dir / "child").write_text(str(child.pid))
-    return {{"status": "succeeded", "failureKind": None}}
+    result = {{"id": worker["id"], "status": "succeeded", "failureKind": None}}
+    atomic_write_json(run_dir / "workers" / worker["id"] / "outcome.json", result)
+    return result
 run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: None,
                              quota_samples=lambda *_: [])
 """, encoding="utf-8")
@@ -2299,6 +2717,9 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
         popen = subprocess.Popen
 
         def capture(*args, **kwargs):
+            self.assertEqual(args[0][0], sys._base_executable)
+            self.assertTrue(kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
+            self.assertFalse(kwargs["creationflags"] & subprocess.DETACHED_PROCESS)
             launched.append(popen(*args, **kwargs))
             return launched[-1]
 
