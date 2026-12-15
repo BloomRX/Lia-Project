@@ -59,6 +59,9 @@ COSTS = {
 }
 QUOTA_RESERVE = 5
 MEMORY_RESERVE_MIB = 512
+HEAVY_MEMORY_ENV = "ALETHE_QUEUE_MIN_AVAILABLE_MIB"
+DEFAULT_HEAVY_MEMORY_MIB = 2048
+MAX_MEMORY_DEFERRALS = 3
 SUPERVISOR_LOCK_TIMEOUT = 15 * 60
 # The supervisor starts before BudgetTracker and must also allow final cleanup.
 RUNNER_GRACE_SECONDS = 15 * 60
@@ -80,6 +83,7 @@ def load_module(name, path):
 
 
 alethe = load_module("alethe_runner", RUNNER)
+metrics = load_module("alethe_memory", SCRIPT.with_name("memory_metrics.py"))
 
 
 def read_record(path):
@@ -451,7 +455,7 @@ def drain_windows_gate_job(job):
         time.sleep(0.01)
 
 
-def run_gate(gate, output, record_child, job_empty=None, job_name=None, *, inherited_job=None):
+def run_gate(gate, output, record_child, job_empty=None, job_name=None, *, inherited_job=None, metrics_dir=None):
     args, cwd = gate["argv"], Path(gate["cwd"])
     timeout = gate["timeout_seconds"]
     if os.name == "nt":
@@ -466,25 +470,42 @@ def run_gate(gate, output, record_child, job_empty=None, job_name=None, *, inher
             try:
                 process = create_windows_gate_process(job, args, cwd, output)
                 record_child(process.pid)
+                metrics.record_job(metrics_dir, job, "attached")
                 resume = job.kernel.ResumeThread
                 resume.argtypes, resume.restype = [wintypes.HANDLE], wintypes.DWORD
                 if resume(process.thread) == 0xFFFFFFFF:
                     raise ctypes.WinError(ctypes.get_last_error())
-                remaining = timeout * 1000 if timeout is not None else _winapi.INFINITE
-                while remaining:
-                    interval = min(remaining, _winapi.INFINITE - 1)
+                # Sampling runs while the child is live. Never extend its deadline.
+                deadline = time.monotonic() + timeout if timeout is not None else None
+                interval = 1000
+                sample_seconds = 0
+                timed_out = False
+                while True:
+                    if deadline is not None:
+                        # A sample can span the deadline. A zero-time poll would
+                        # then accept a child that exited late during the sample.
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            timed_out = True
+                            break
+                        interval = min(interval, math.ceil(remaining * 1000))
                     if _winapi.WaitForSingleObject(process.handle, interval) == _winapi.WAIT_OBJECT_0:
+                        timed_out = deadline is not None and time.monotonic() > deadline
                         break
-                    if timeout is not None:
-                        remaining -= interval
+                    interval = 60000
+                    started = time.monotonic()
+                    # Skip another sample if its last measured cost won't fit.
+                    if deadline is None or started + sample_seconds < deadline:
+                        metrics.record_job(metrics_dir, job, "active")
+                        sample_seconds = time.monotonic() - started
             finally:
                 try:
-                    drain_windows_gate_job(job)
+                    drain_observed_job(job, metrics_dir)
                     if job_empty is not None:
                         job_empty()
                 except (OSError, KeyboardInterrupt) as error:
                     raise GateCleanupError("gate Job could not be confirmed empty. Heavy lock retained.") from error
-            return _winapi.GetExitCodeProcess(process.handle), remaining == 0
+            return _winapi.GetExitCodeProcess(process.handle), timed_out
         finally:
             job.close()
             if process is not None:
@@ -513,25 +534,25 @@ def profile_path(value):
 
 
 def available_memory_mib():
-    if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
+    return metrics.system_memory()["available_mib"]
 
-    class MemoryStatus(ctypes.Structure):
-        _fields_ = [
-            ("length", wintypes.DWORD), ("load", wintypes.DWORD),
-            ("total_physical", ctypes.c_ulonglong), ("available_physical", ctypes.c_ulonglong),
-            ("total_page_file", ctypes.c_ulonglong), ("available_page_file", ctypes.c_ulonglong),
-            ("total_virtual", ctypes.c_ulonglong), ("available_virtual", ctypes.c_ulonglong),
-            ("available_extended_virtual", ctypes.c_ulonglong),
-        ]
 
-    status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
-    query = alethe.windows_kernel().GlobalMemoryStatusEx
-    query.argtypes = [ctypes.POINTER(MemoryStatus)]
-    query.restype = wintypes.BOOL
-    return status.available_physical // (1024 ** 2) if query(ctypes.byref(status)) else None
+def memory_intensive(task):
+    return task["heavy"] or task.get("cost") == "large"
+
+
+def drain_observed_job(job, folder):
+    try:
+        metrics.record_job(folder, job, "before_cleanup", inspect=True)
+    finally:
+        # Only the original, exclusively created/inherited handle authorizes termination.
+        # Never act on a sampled PID, process name, network endpoint or named lookup.
+        try:
+            drain_windows_gate_job(job)
+        except (OSError, KeyboardInterrupt):
+            metrics.record_job(folder, job, "cleanup_unconfirmed", inspect=True)
+            raise
+        metrics.record_job(folder, job, "after_cleanup", inspect=True)
 
 
 def gate_process_birth(pid):
@@ -862,25 +883,13 @@ def windows_system_birth():
     # SYSTEM_PROCESS_INFORMATION through UniqueProcessId, with native alignment.
     # Verify the layout against GetProcessTimes on our own process on every read.
     header = struct.Struct("@I28xq16xHHPlP")
-    query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
-    size = ctypes.c_ulong()
-    capacity = 1024 * 1024
-    while capacity <= 64 * 1024 * 1024:
-        buffer = ctypes.create_string_buffer(capacity)
-        status = query(5, buffer, capacity, ctypes.byref(size))  # SystemProcessInformation
-        if status == 0 and 0 < size.value <= capacity:
-            break
-        if (status & 0xffffffff) != 0xc0000004:  # STATUS_INFO_LENGTH_MISMATCH
-            raise OSError("Windows process information unavailable")
-        capacity = max(capacity * 2, size.value)
-    else:
-        raise OSError("Windows process snapshot too large")
+    buffer, size = metrics.process_buffer()
 
     current = os.getpid()
     births = {}
     offset = 0
     while True:
-        if offset + header.size > size.value:
+        if offset + header.size > size:
             raise ValueError("incomplete Windows process snapshot")
         step, created, *_, pid = header.unpack_from(buffer, offset)
         if pid in (4, current):
@@ -1590,7 +1599,7 @@ def start_witness(plan, policy, job, owner):
 def certify_empty(job, path):
     # Only after supervisor exit. It can no longer attach a suspended process.
     if job_active_processes(job.kernel, job.handle):
-        drain_windows_gate_job(job)
+        drain_observed_job(job, path.parent)
     write_queue_state(path, {"attempt_id": path.parent.name, "job_empty": True})
 
 
@@ -1691,7 +1700,8 @@ def run_plan_process(mode, plan, policy, inherited_job=None, supervisor=None):
             raise ValueError("no authorized plan reservation")
         if inherited_job is None:
             raise ValueError("missing inherited plan Job")
-        code, _ = run_gate(command, sys.stdout, expect_runner, job_name=name, inherited_job=inherited_job)
+        code, _ = run_gate(command, sys.stdout, expect_runner, job_name=name, inherited_job=inherited_job,
+                           metrics_dir=plan.parent)
     # run_gate returned only after terminating descendants and observing zero active processes.
     identity = read_record(handshake)
     if identity and identity.get("attempt_id") == plan.parent.name:
@@ -1937,11 +1947,52 @@ class Queue:
             return
         alethe.atomic_write_text(path, content)
 
+    def memory_token(self, task):
+        # Validate the journal entry lexically, without opening an untrusted path.
+        if not isinstance(task.get("run_dir"), str):
+            return None
+        token = self.attempt_token(task)
+        if not valid_uuid_hex(token):
+            return None
+        folder = self.directory / "runs" / token
+        expected = folder if task.get("kind") == "gate" else folder / "run"
+        return token if Path(task["run_dir"]) == expected else None
+
+    def attempt_tree(self, task, snapshot=metrics.processes):
+        attempt = task.get("attempt") or {}
+        if attempt.get("cleanup") in ("empty", "reboot", "not_started"):
+            return metrics.totals([])
+        token = self.memory_token(task)
+        if os.name != "nt" or token is None:
+            return None
+        name = attempt_job_name(token)
+        if name != attempt.get("job_name"):
+            return None
+        return metrics.optional(metrics.named_tree, name, snapshot)
+
+    def record_tick(self):
+        rows = None
+
+        def snapshot():
+            nonlocal rows
+            if rows is None:
+                rows = metrics.processes()
+            return rows
+
+        attempts = {token: self.attempt_tree(task, snapshot) for task in self.tasks.values()
+                    if task["state"] == "running" and (token := self.memory_token(task)) is not None}
+        metrics.record(self.directory, "tick", attempts=attempts)
+
     def append_event(self, task, kind, **details):
         self.event_sequence += 1
         self.data["event_sequence"] = self.event_sequence
+        memory = metrics.system_memory()
+        if task.get("run_dir") and (kind == "running" or "result" in details):
+            memory["tree"] = self.attempt_tree(task)
+        elif kind == "dispatch":
+            memory["tree"] = metrics.totals([])  # Durable reservation precedes launch.
         event = {"at": alethe.now_iso(), "id": task["id"], "event": kind,
-                 "sequence": self.event_sequence, **details}
+                 "sequence": self.event_sequence, "memory": memory, **details}
         task["history"].append(event)
         return event
 
@@ -2137,7 +2188,7 @@ class Queue:
         self.change(task, "blocked", "operator gate definition or control files changed. Restore or reapprove the gate")
         return None
 
-    def dispatch_gate(self, task, allowlist):
+    def dispatch_gate(self, task, allowlist, *, exclusive=False):
         gate = self.approved_gate(task, allowlist, migrate=True)
         if gate is None:
             return
@@ -2148,7 +2199,10 @@ class Queue:
 
         reason = "heavy slot busy" if self.data.get("gate_lease") else gate_headroom(gate, self.directory)
         if reason:
-            self.change(task, "queued", reason)
+            if exclusive and reason == "local memory headroom":
+                self.change(task, "blocked", f"local memory: gate requires {gate['min_memory_mib']} MiB")
+            else:
+                self.change(task, "queued", reason)
             return
         try:
             commit, dirty = gate_revision(gate["cwd"])
@@ -2177,12 +2231,15 @@ class Queue:
             # Re-read the approval inputs after Git and lock preparation, before recording the launch.
             if self.approved_gate(task, allowlist) is None:
                 return
+            task.pop("memory_deferrals", None)
             task.update(run_dir=str(run_dir), log=str(log), attempts=task["attempts"] + 1,
                         state="running", reason=None, exit_code=None, diagnostic=None,
                         attempt={"owner": owner, "reserved_at": alethe.now_iso(), **restart_baseline(run_dir.name),
                                  "cleanup": "not_started"},
                         commit=commit, dirty=dirty, cwd=gate["cwd"],
                         evidence_paths=gate["evidence_paths"])
+            if exclusive:
+                task["attempt"]["memory_exclusive"] = True
             self.event(task, "dispatch", attempt=task["attempts"], gate_id=task["gate_id"],
                        gate_digest=task["gate_digest"], attempt_id=run_dir.name,
                        commit=commit, dirty=dirty, log=log.relative_to(self.directory).as_posix())
@@ -2208,7 +2265,7 @@ class Queue:
                 run_dir.mkdir(parents=True)
                 with log.open("xb") as output:
                     task["exit_code"], timed_out = run_gate(
-                        gate, output, record_child, job_empty, task["attempt"].get("job_name"))
+                        gate, output, record_child, job_empty, task["attempt"].get("job_name"), metrics_dir=run_dir)
             except GateCleanupError:
                 lease["cleanup_unconfirmed"] = True
                 self.hold(task, "gate Job cleanup unconfirmed")
@@ -2471,7 +2528,7 @@ class Queue:
             task["attempt"]["completed_workers"] = [item["id"] for item in successes]
         return result
 
-    def dispatch(self, task, profile, selection, launch):
+    def dispatch(self, task, profile, selection, launch, *, exclusive=False):
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
         run_dir = attempt_dir / "run"
         plan = attempt_dir / "plan.json"
@@ -2492,7 +2549,7 @@ class Queue:
         except (OSError, ValueError, TypeError):
             self.change(task, "failed", "invalid or unreadable plan")
             return
-        if task["heavy"]:
+        if memory_intensive(task):
             lease = {"lock": self.data.get("heavy_lock", str(self.directory / "heavy.lock")),
                      "token": attempt_dir.name,
                      "task": task["id"]}
@@ -2514,11 +2571,14 @@ class Queue:
             for name, window in selection["windows"].items() if window["state"] == "active"
         })
         label = "codex-" + profile_key(profile)[:16]
+        task.pop("memory_deferrals", None)
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1, plan_digest=digest,
                     attempt={"plan_digest": attempt_digest, "staged_plan": staging, "reserved_at": alethe.now_iso(),
                              "profile": label,
                              **restart_baseline(attempt_dir.name), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)
+        if exclusive:
+            task["attempt"]["memory_exclusive"] = True
         self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
                    profile=label, quota_before=before, cost=task.get("cost", "small"), selection=selection)
         started = time.monotonic()
@@ -2562,7 +2622,31 @@ class Queue:
         self.data["heavy_lock"] = lock
         self.save()
 
+    def defer_for_memory(self, task, pending, available, estimate, minimum):
+        count = task.get("memory_deferrals", 0)
+        if count >= MAX_MEMORY_DEFERRALS:
+            return False
+        task["memory_deferrals"] = count + 1
+        if not count:
+            self.change(task, pending, "local memory headroom", warning="low_memory",
+                        available_mib=available, estimated_available_mib=estimate, minimum_mib=minimum)
+            if sys.stderr:
+                print(f"warning: {task['id']} deferred, estimated available memory "
+                      f"{estimate} MiB < {minimum} MiB", file=sys.stderr)
+        else:
+            self.save()  # Each scheduled tick reloads the journal. Emit the warning only once.
+        return True
+
     def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None, gates_only=False):
+        self.record_tick()
+        try:
+            minimum = int(os.environ.get(HEAVY_MEMORY_ENV, DEFAULT_HEAVY_MEMORY_MIB))
+            if minimum < 0:
+                raise ValueError
+        except ValueError:
+            minimum = DEFAULT_HEAVY_MEMORY_MIB
+            if sys.stderr:
+                print(f"warning: invalid {HEAVY_MEMORY_ENV}, using {minimum} MiB", file=sys.stderr)
         if gate_allowlist:
             self.remember_heavy_lock(gate_allowlist)
         self.recover_gate_lease()
@@ -2584,14 +2668,18 @@ class Queue:
                     quota_blocked.add(Path(task["env"]["CODEX_HOME"]))
         self.recover_plan_lease()
         running = [task for task in self.tasks.values() if task["state"] == "running"]
+        if any((task.get("attempt") or {}).get("memory_exclusive") for task in running):
+            return
         busy = {Path(task["env"]["CODEX_HOME"]) for task in running if task.get("kind") != "gate"}
         heavy_running = (self.data.get("gate_lease") is not None
-                         or any(task["heavy"] or task.get("kind") == "gate" for task in running))
+                         or any(memory_intensive(task) or task.get("kind") == "gate" for task in running))
         cpu_slots = max(COSTS["large"].cpu_slots, (os.cpu_count() or 1) // 2)
         cpu_slots -= sum(COSTS[task.get("cost", "small")].cpu_slots for task in running)
         memory_mib = available_memory_mib()
         samples = {}
         now = dt.datetime.now(dt.timezone.utc)
+        # Give a waiting task the first free slot, even with a stream of small plans.
+        initial_tasks.sort(key=lambda task: task.get("memory_deferrals", 0) < MAX_MEMORY_DEFERRALS)
         for task in initial_tasks:
             is_gate = task.get("kind") == "gate"
             if task["id"] in running_gates or (gates_only and not is_gate) or (is_gate and gate_allowlist is None):
@@ -2610,13 +2698,30 @@ class Queue:
             if not all(dep["state"] == "succeeded" for dep in deps) or task["authorized"] is not True:
                 self.change(task, pending, "authorization pending" if not task["authorized"] else "dependencies pending")
                 continue
-            if (is_gate or task["heavy"]) and heavy_running:
+            if (is_gate or memory_intensive(task)) and heavy_running:
                 self.change(task, pending, "heavy slot busy")
                 continue
+            exclusive = False
+            estimate = memory_mib
+            if minimum and memory_intensive(task):
+                available = available_memory_mib()
+                estimate = min((v for v in (available, memory_mib) if v is not None), default=None)
+                if estimate is not None and estimate < minimum:
+                    if self.defer_for_memory(task, pending, available, estimate, minimum):
+                        continue
+                    if running or busy:
+                        self.change(task, pending, "local memory: waiting for exclusive slot")
+                        return
+                    exclusive = True
+            if not exclusive and task.pop("memory_deferrals", None) is not None:
+                self.save()
             if is_gate:
-                self.dispatch_gate(task, gate_allowlist)
+                attempts = task["attempts"]
+                self.dispatch_gate(task, gate_allowlist, exclusive=exclusive)
+                if exclusive and task["attempts"] != attempts:
+                    return
                 continue
-            if task["heavy"] and os.path.lexists(self.directory / "heavy.lock"):
+            if memory_intensive(task) and os.path.lexists(self.directory / "heavy.lock"):
                 self.change(task, pending, "heavy slot busy")
                 continue
             if task["heavy"] or task.get("operation") or task.get("disk_paths"):
@@ -2628,8 +2733,12 @@ class Queue:
             if cost.cpu_slots > cpu_slots:
                 self.change(task, pending, "local CPU slots busy")
                 continue
-            if memory_mib is not None and memory_mib < cost.memory_mib + MEMORY_RESERVE_MIB:
-                self.change(task, pending, "local memory headroom")
+            required = cost.memory_mib + MEMORY_RESERVE_MIB
+            if estimate is not None and estimate < required:
+                if exclusive:
+                    self.change(task, "blocked", f"local memory: plan requires {required} MiB including reserve")
+                else:
+                    self.change(task, pending, "local memory headroom")
                 continue
             while True:
                 choice, reason = select_profile(task, cost, now, busy, quota_blocked, samples,
@@ -2638,11 +2747,13 @@ class Queue:
                     self.change(task, "failed" if reason == "invalid CODEX_HOME" else pending, reason)
                     break
                 profile, selection = choice
-                self.dispatch(task, profile, selection, launch)
+                self.dispatch(task, profile, selection, launch, exclusive=exclusive)
                 self.recover_plan_lease()
                 if task["state"] == "running":
+                    if exclusive:
+                        return
                     busy.add(profile)
-                    heavy_running = heavy_running or task["heavy"]
+                    heavy_running = heavy_running or memory_intensive(task)
                     cpu_slots -= cost.cpu_slots
                     if memory_mib is not None:
                         memory_mib -= cost.memory_mib
@@ -2786,11 +2897,13 @@ def schedule(directory, action, apply=False, *, gate_allowlist=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dir", required=True, type=Path)
+    parser.add_argument("--dir", type=Path)
     parser.add_argument("--gate-allowlist", type=lambda path: Path(path) if path else None,
                         default=os.environ.get(GATE_ALLOWLIST_ENV) or None,
                         help="absolute path to the operator's gate allowlist")
     commands = parser.add_subparsers(dest="command", required=True)
+    memory = commands.add_parser("memoria", help="show Windows memory and MCP duplicates as JSON")
+    memory.add_argument("--mcp-command", action="append", default=[], help="extra public MCP command name")
     add = commands.add_parser("add")
     add.add_argument("id")
     add.add_argument("--plan", required=True, type=Path)
@@ -2824,8 +2937,13 @@ def main():
     commands.add_parser("install-schedule").add_argument("--apply", action="store_true")
     commands.add_parser("remove-schedule")
     args = parser.parse_args()
-    directory = args.dir.resolve()
+    if args.dir is None and args.command != "memoria":
+        parser.error("--dir is required for queue operations")
     try:
+        if args.command == "memoria":
+            print(json.dumps(metrics.report(args.mcp_command), indent=2))
+            return 0
+        directory = args.dir.resolve()
         if args.command in ("tick", "recover") and os.name != "nt":
             raise ValueError(f"{args.command} requires Windows")
         if args.command == "report":

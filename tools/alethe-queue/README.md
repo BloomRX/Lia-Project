@@ -12,6 +12,26 @@ Use um diretório local privado fora do Git para `queue.json`, `events.jsonl` e 
 
 O `add` confere a estrutura dos workers, IDs únicos inclusive sem distinção de maiúsculas e `mode` (`write` ou `read-only`). Um modo inválido, como `workspace-write`, identifica o índice do worker e impede o cadastro. O despacho repete essas verificações. A validação completa do Alethe ocorre antes de iniciar o guardião. A fila registra motivos reconhecidos de `PlanError` sem copiar caminhos, argumentos ou mensagens arbitrárias para os eventos.
 
+### Memória no Windows
+
+Na raiz, rode `python -B tools/alethe-queue/queue.py memoria` para obter um instantâneo JSON. Ele dispensa `--dir`, não abre a fila e não inicia workers. A memória física disponível, a comprometida e o limite de compromisso estão em MiB. Os campos de processo usam bytes. `private_bytes` mede o compromisso privado e `private_working_set_bytes` mede apenas as páginas privadas residentes. Páginas compartilhadas ficam fora da soma.
+
+Em `categories`, consulte os totais de cada categoria e `by_name`. Em `by_tree`, cada processo das categorias monitoradas entra uma vez, sob o ancestral monitorado mais alto ainda identificável por PID e horário de criação. As duas visões cobrem os mesmos processos. Aplicativos com executáveis renomeados podem ficar de fora.
+
+`mcp.by_command` informa instâncias e duplicatas além da primeira. A detecção usa nomes de executáveis MCP e filtros de comandos conhecidos. Para incluir outro nome público, repita `--mcp-command nome-do-servidor`. Use apenas o nome do comando ou pacote, sem argumentos. O Windows filtra localmente e retorna apenas PIDs. Um processo iniciador com o mesmo comando de um descendente é descontado. Comandos diferentes que usam o mesmo nome podem ser agrupados. Se o WMI estiver indisponível, `command_filter_available` fica falso, a lista por executável é parcial e o total de duplicatas fica `null`.
+
+O tick e o supervisor existentes fazem a coleta sem serviço adicional. Para comparar a fila ociosa, a carga e a liberação, use o mesmo `attempt_id` nas três fontes privadas.
+
+- `memory.jsonl` na fila recebe uma linha por tick, inclusive ocioso. `attempts` agrupa as árvores de Jobs em execução no início do tick. Só entram UUIDs válidos de `runs/<attempt_id>/run` para planos e `runs/<attempt_id>` para gates desta fila.
+- `events.jsonl` traz `memory` nas transições. O despacho registra a reserva antes de criar o processo. O resultado registra a árvore vazia após confirmação de saída.
+- `runs/<attempt_id>/memory.jsonl` mostra a entrada no Job, a carga após um segundo e a cada minuto enquanto o processo aguarda, inclusive em gates síncronos. Compare `before_cleanup` com `after_cleanup`. Incluem processos, handles, memória, hosts de console sem janela visível e contagens de endpoints TCP e UDP, sem endereços. A leitura do sistema pode demorar a refletir a liberação. Confira também o tick seguinte.
+
+Uma leitura indisponível ou instável fica `null`. Os dados são diagnósticos. Somente o handle original do Job da tentativa permite encerrar os processos que sobraram nele. A fila preserva a reserva se não conseguir provar a drenagem. O instantâneo, as relações de parentesco, as janelas e as conexões nunca autorizam encerramento.
+
+Antes de um plano pesado, plano de custo `large` ou gate marcado `heavy`, o tick compara a memória disponível com `ALETHE_QUEUE_MIN_AVAILABLE_MIB` (padrão 2048). A estimativa inclui as reservas dos planos já despachados no tick. Para ajustar no PowerShell, defina, por exemplo, `$env:ALETHE_QUEUE_MIN_AVAILABLE_MIB = '3072'` no ambiente do tick. Zero desativa o aviso e o adiamento adicionais. Planos `large` compartilham o lock pesado mesmo sem `--heavy`.
+
+Abaixo do limiar, a fila registra `low_memory` e adia a tarefa por até três ticks elegíveis sem consumir tentativa. No quarto, se a pressão continuar, a tarefa tem prioridade, aguarda a saída das demais e roda sozinha na fila. O plano ainda precisa da memória estimada para seu custo mais 512 MiB de reserva. O gate precisa do mínimo da allowlist. Se faltar memória para esse mínimo obrigatório, a tarefa fica `blocked` com o valor exigido e a fila reavalia a cada tick. As demais verificações de recursos e autorização continuam valendo.
+
 ### Espaço livre e retenção
 
 Para cópia, build, download ou render pesado, acrescente ao `add` a operação e o diretório de destino existente, por exemplo `--operation build --disk-path D:/saida --min-disk-mib 4096`. As operações `copy`, `build`, `download` e `render` reservam o slot pesado. Repita `--disk-path` para cada destino, inclusive temporários em outro volume. Informe caminhos absolutos. A fila não infere destinos pelo texto da tarefa.

@@ -120,6 +120,254 @@ class QueueTest(unittest.TestCase):
         with queue.queue_lock(self.directory):
             queue.Queue(self.directory).tick(self.runner.launch, self.runner.births.get, **kwargs)
 
+    def memory_rows(self, directory):
+        return [json.loads(line) for line in (directory / "memory.jsonl").read_text().splitlines()]
+
+    @unittest.skipUnless(os.name == "nt", "Windows gate wait")
+    def test_gate_deadline_after_active_sample(self):
+        import _winapi
+
+        def wait(handle, milliseconds):
+            nonlocal now
+            until = now + milliseconds / 1000
+            if until >= finish:
+                now = max(now, finish)
+                return _winapi.WAIT_OBJECT_0
+            now = until
+            return _winapi.WAIT_TIMEOUT
+
+        def sample(folder, job, event):
+            nonlocal now
+            if event == "active":
+                now += duration
+
+        for timeout, duration, finish, expired in [
+            (2, 1.2, 2.1, True),
+            (2, 0.5, 1.9, False),
+            (64, 2, 63.5, False),  # At 63 s another two-second sample would overrun.
+        ]:
+            gate = {"argv": [], "cwd": ".", "timeout_seconds": timeout}
+            now = 0
+            with (self.subTest(duration=duration),
+                  patch.object(queue, "WindowsJob"),
+                  patch.object(queue, "create_windows_gate_process"),
+                  patch.object(queue, "drain_observed_job") as drain,
+                  patch.object(queue, "time", SimpleNamespace(monotonic=lambda: now)),
+                  patch.object(queue.metrics, "record_job", side_effect=sample),
+                  patch.object(_winapi, "WaitForSingleObject", side_effect=wait),
+                  patch.object(_winapi, "GetExitCodeProcess", return_value=0),
+                  patch.object(_winapi, "CloseHandle")):
+                self.assertEqual(queue.run_gate(gate, None, Mock(), metrics_dir=self.root), (0, expired))
+                drain.assert_called_once()
+
+    def test_memory_tick_and_receipt_keep_aggregate_metrics_only(self):
+        self.add("A")
+        self.tick()
+        token = queue.Queue.attempt_token(self.tasks()["A"])
+        with patch.object(queue.metrics, "named_tree", side_effect=PermissionError):
+            self.tick()
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.tick()
+        ticks = self.memory_rows(self.directory)
+        self.assertEqual(len(ticks), 4)
+        self.assertFalse(ticks[0]["attempts"])
+        self.assertEqual(ticks[1]["attempts"], {token: None})
+        self.assertFalse(ticks[-1]["attempts"])
+        for event in self.events():
+            self.assertIn("available_mib", event["memory"])
+            self.assertIn("committed_mib", event["memory"])
+        self.assertEqual(self.receipts("A")[0]["memory"]["tree"], queue.metrics.totals([]))
+        self.assertNotIn(str(self.root), json.dumps(ticks))
+
+    def test_memory_tick_omits_invalid_run_directories(self):
+        self.add("A")
+        self.add_gate(self.gate_policy("pass"))
+        journal = queue.Queue(self.directory)
+        runs = self.directory / "runs"
+        token = uuid.uuid4().hex
+        for task in journal.tasks.values():
+            task["state"] = "running"
+        for plan, gate in (
+            (runs / "private-plan" / "run", runs / "private-gate"),
+            (runs / token / "wrong", self.root / token),
+            (runs / ("0" * 32) / "run", runs / ("0" * 32)),
+            (42, ["private-gate"]),
+        ):
+            journal.tasks["A"]["run_dir"] = str(plan) if isinstance(plan, Path) else plan
+            journal.tasks["G"]["run_dir"] = str(gate) if isinstance(gate, Path) else gate
+            journal.record_tick()
+            self.assertEqual(self.memory_rows(self.directory)[-1]["attempts"], {})
+        journal.tasks["G"]["run_dir"] = str(runs / token)
+        journal.record_tick()
+        self.assertEqual(self.memory_rows(self.directory)[-1]["attempts"], {token: None})
+        self.assertNotIn("private-", (self.directory / "memory.jsonl").read_text())
+
+    def test_memory_pressure_defers_heavy_plan_and_gate_once_with_no_reservation(self):
+        self.add("A", heavy=True)
+        policy = self.gate_policy("pass", heavy=True)
+        self.add_gate(policy)
+        self.add("B", "profile-b")
+        self.memory.return_value = 2999
+        with patch.dict(os.environ, {queue.HEAVY_MEMORY_ENV: "3000"}), redirect_stderr(StringIO()) as warnings:
+            self.tick(gate_allowlist=policy)
+            self.tick(gate_allowlist=policy)
+            for key in ("A", "G"):
+                task = self.tasks()[key]
+                self.assertEqual((task["state"], task["attempts"]), ("queued", 0))
+                self.assertEqual(task["history"][-1]["minimum_mib"], 3000)
+                self.assertEqual(task["history"][-1]["warning"], "low_memory")
+            self.assertEqual(warnings.getvalue().count("deferred"), 2)
+            self.assertFalse((self.directory / "heavy.lock").exists())
+            self.assertEqual(self.tasks()["B"]["state"], "running")
+            self.memory.return_value = 3000
+            self.tick()
+            self.assertEqual(self.tasks()["A"]["state"], "running")
+
+    @patch.dict(os.environ, {queue.HEAVY_MEMORY_ENV: "2048"})
+    def test_memory_pressure_bounded_wait_and_exclusive_dispatch(self):
+        self.memory.return_value = 1800
+        self.add("A", heavy=True, cost="large")
+        self.add("B", "profile-b", depends_on=["A"])
+        self.add("C", "profile-c", heavy=True)
+        with redirect_stderr(StringIO()):
+            for _ in range(3):
+                self.tick()
+                self.assertFalse(self.runner.calls)
+        self.add("D", "profile-d")
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertEqual(self.tasks()["C"]["state"], "running")
+        self.assertEqual(len(self.runner.calls), 2)
+        self.runner.finish(1, "succeeded")
+        self.tick()
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+        self.assertEqual(self.tasks()["D"]["state"], "running")
+
+    @patch.dict(os.environ, {queue.HEAVY_MEMORY_ENV: "2048"})
+    def test_memory_pressure_preserves_hard_limits_and_waits_for_drain(self):
+        self.memory.return_value = 1800
+        self.add("A", "profile-a")
+        self.add("B", "profile-b", cost="large")
+        with redirect_stderr(StringIO()):
+            for _ in range(4):
+                self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.runner.finish(0, "succeeded")
+        with patch.object(queue, "available_memory_mib", side_effect=[1800, 1535]):
+            self.tick()
+        self.assertEqual(self.tasks()["B"]["state"], "blocked")
+        self.assertIn("1536 MiB", self.tasks()["B"]["reason"])
+        self.assertEqual(self.tasks()["B"]["attempts"], 0)
+        self.tick()
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+
+    def test_large_plan_shares_heavy_lock_even_without_memory_pressure(self):
+        self.add("A", cost="large")
+        self.add("B", "profile-b", heavy=True)
+        self.tick()
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["B"]["reason"], "heavy slot busy")
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+
+    @patch.dict(os.environ, {queue.HEAVY_MEMORY_ENV: "2048"})
+    def test_memory_pressure_gate_keeps_approved_minimum(self):
+        policy = self.gate_policy("pass", heavy=True, min_memory_mib=1900)
+        self.add_gate(policy)
+        self.memory.return_value = 1800
+        with redirect_stderr(StringIO()):
+            for _ in range(4):
+                self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "blocked")
+        self.assertEqual(self.tasks()["G"]["attempts"], 0)
+        self.memory.return_value = 1900
+        self.add("B", depends_on=["G"])
+        self.tick(gate_allowlist=policy)
+        self.assertEqual(self.tasks()["G"]["state"], "succeeded")
+        self.assertFalse(self.runner.calls)
+        self.tick()
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+
+    def test_memory_groups_disjoint_trees_pid_reuse_and_mcp_wrappers(self):
+        metrics = queue.metrics
+        rows = {p.pid: p for p in (
+            metrics.Process(1, 0, 10, "claude", 30, 20, 4),
+            metrics.Process(2, 1, 11, "node", 20, 10, 5),
+            metrics.Process(3, 2, 11, "node", 10, 7, 2),
+            metrics.Process(4, 1, 5, "node", 50, 9, 6),
+            metrics.Process(5, 0, 20, "unrelated", 900, 500, 50),
+        )}
+        report = metrics.group_processes(rows)
+        self.assertEqual(report["categories"]["Node"]["by_name"]["node"]["private_bytes"], 80)
+        first, second = report["by_tree"]
+        self.assertEqual((first["private_bytes"], first["private_working_set_bytes"], first["handles"]), (60, 37, 11))
+        self.assertEqual(second["root_pid"], 4)
+        self.assertNotIn("unrelated", json.dumps(report))
+        mcp = metrics.mcp_counts(rows, {2: "mcp-a", 3: "mcp-a", 4: "mcp-a", 1: "mcp-b"})
+        self.assertEqual(mcp["by_command"]["mcp-a"], {"instances": 2, "duplicates": 1})
+        self.assertEqual(mcp["duplicates"], 1)
+
+    @unittest.skipUnless(os.name == "nt", "native memory counters")
+    def test_memoria_without_queue_never_projects_arguments(self):
+        with (patch.object(sys, "argv", ["queue.py", "memoria"]),
+              patch.object(subprocess, "run", side_effect=PermissionError) as run,
+              redirect_stdout(StringIO()) as output):
+            self.assertEqual(queue.main(), 0)
+        result = json.loads(output.getvalue())
+        self.assertGreater(result["committed_mib"], 0)
+        self.assertGreater(result["categories"]["Python"]["private_working_set_bytes"], 0)
+        self.assertFalse(result["mcp"]["command_filter_available"])
+        self.assertIsNone(result["mcp"]["duplicates"])
+        for query in run.call_args.kwargs["input"].splitlines():
+            self.assertTrue(query.startswith(b"SELECT ProcessId FROM Win32_Process WHERE "))
+        self.assertFalse(self.directory.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows WMI command filtering")
+    def test_memory_mcp_queries_return_only_numeric_matches(self):
+        metrics = queue.metrics
+        response = subprocess.CompletedProcess([], 0, b"0 100\n0 200\n1 100\n")
+        with patch.object(subprocess, "run", return_value=response) as run:
+            self.assertEqual(metrics.mcp_matches(["mcp-extra", "mcp-other"]), {100: "mcp-extra", 200: "mcp-extra"})
+        self.assertNotIn("mcp-extra", str(run.call_args.args))
+        self.assertNotIn(b"SELECT CommandLine", run.call_args.kwargs["input"])
+        with self.assertRaises(ValueError):
+            metrics.report(["unsafe' OR CommandLine LIKE '%"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows WMI command filtering")
+    def test_memory_wmi_counts_two_local_stand_ins(self):
+        command = "synthetic-mcp-" + uuid.uuid4().hex
+        with ExitStack() as children:
+            for _ in range(2):
+                child = children.enter_context(subprocess.Popen(
+                    [sys.executable, "-I", "-B", "-c", "import sys; sys.stdin.read()", command],
+                    stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW))
+                children.callback(child.stdin.close)
+            try:
+                matches = queue.metrics.mcp_matches([command])
+            except subprocess.CalledProcessError as error:
+                if error.returncode == 13:
+                    self.skipTest("WMI access denied")
+                raise
+            result = queue.metrics.mcp_counts(queue.metrics.processes(), matches)
+            self.assertEqual(result["by_command"][command], {"instances": 2, "duplicates": 1})
+
+    def test_memory_missing_counters_never_prevent_job_drain(self):
+        job = SimpleNamespace(handle=1)
+        with (patch.object(queue.metrics, "job_pids", side_effect=PermissionError),
+              patch.object(queue, "drain_windows_gate_job") as drain):
+            queue.drain_observed_job(job, self.root)
+            drain.assert_called_once_with(job)
+        readings = self.memory_rows(self.root)
+        self.assertEqual([row["tree"] for row in readings], [None, None])
+        self.assertEqual([row["attempt_id"] for row in readings], [None, None])
+
     def gate_policy(self, script, *, heavy=False, timeout=30, lock=None, **options):
         self.cwd = self.root / "gate cwd"
         self.cwd.mkdir(exist_ok=True)
@@ -370,7 +618,7 @@ class QueueTest(unittest.TestCase):
         self.add_gate(policy)
         load = queue.load_gate_policy
 
-        def run_with_lock(*args):
+        def run_with_lock(*args, metrics_dir):
             self.assertTrue(lock.is_file())
             return 0, False
 
@@ -510,7 +758,9 @@ class QueueTest(unittest.TestCase):
         script = (
             "import subprocess, sys; "
             "child = subprocess.Popen([sys.executable, '-B', '-c', "
-            "'from threading import Event; Event().wait()']); "
+            "'import socket; from threading import Event; s=socket.socket(); "
+            's.bind(("127.0.0.1",0)); s.listen(); print(1,flush=True); Event().wait(30)\'], '
+            "stdout=subprocess.PIPE); assert child.stdout.readline(); "
             "print(child.pid, flush=True)"
         )
         policy = self.gate_policy(script, timeout=5)
@@ -538,6 +788,17 @@ class QueueTest(unittest.TestCase):
                 self.tick(gate_allowlist=policy)
             self.assertEqual(observed, [("succeeded", True, None)])
             self.assertFalse(lock.exists())
+            readings = self.memory_rows(Path(self.tasks()["G"]["run_dir"]))
+            before, after = readings[-2:]
+            self.assertEqual((before["event"], after["event"]), ("before_cleanup", "after_cleanup"))
+            self.assertGreaterEqual(before["tree"]["processes"], 1)
+            self.assertGreater(before["tree"]["private_bytes"], 0)
+            self.assertGreater(before["tree"]["handles"], 0)
+            self.assertGreaterEqual(before["tree"]["tcp_endpoints"], 1)
+            self.assertEqual(after["tree"]["processes"], 0)
+            self.assertEqual(after["tree"]["tcp_endpoints"], 0)
+            self.assertEqual(after["tree"]["hidden_console_hosts"], 0)
+            self.assertNotIn("127.0.0.1", json.dumps(readings))
 
     @unittest.skipUnless(os.name == "nt", "native Windows process creation and Job Object")
     def test_windows_gate_child_dies_if_parent_is_killed_on_creation(self):
@@ -847,7 +1108,7 @@ with (cwd / "child.log").open("wb") as output:
             "spec = importlib.util.spec_from_file_location('queue_fixture', sys.argv[1])\n"
             "queue = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(queue)\n"
             "queue.available_memory_mib = lambda: 8192\n"
-            "queue.run_gate = lambda *args: os._exit(77)\n"
+            "queue.run_gate = lambda *args, **kwargs: os._exit(77)\n"
             "directory = Path(sys.argv[2])\n"
             "with queue.queue_lock(directory):\n"
             "    queue.Queue(directory).tick(gate_allowlist=Path(sys.argv[3]), gates_only=True)\n"
@@ -2164,7 +2425,7 @@ with (cwd / "child.log").open("wb") as output:
     def test_supervisor_outwaits_tick_and_records_runner(self):
         original = object()
 
-        def attach(command, output, record_child, *, job_name, inherited_job):
+        def attach(command, output, record_child, *, job_name, inherited_job, metrics_dir):
             self.assertEqual(job_name, queue.attempt_job_name(plan.parent.name))
             self.assertIs(inherited_job, original)
             record_child(os.getpid())
@@ -2304,6 +2565,11 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
             Event().wait(0.05)
         if not ready.exists():
             self.fail(guard.stderr.read() if guard.poll() is not None else "runner did not start")
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).record_tick()
+        tree = self.memory_rows(self.directory)[-1]["attempts"][folder.name]
+        self.assertGreaterEqual(tree["processes"], 2 if grandchild else 1)
+        self.assertGreater(tree["private_working_set_bytes"], 0)
         with ExitStack() as stack:
             handles = []
             for pid in queue.read_record(ready):
@@ -2337,6 +2603,10 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         folder, guard = self.guarded_plan(grandchild=True)
         guard.wait(timeout=12)
         self.assertTrue((folder / "ready.json").exists(), guard.stderr.read())
+        readings = self.memory_rows(folder)
+        self.assertTrue(any(row["event"] == "active" and row["tree"]["processes"] >= 1 for row in readings))
+        self.assertGreaterEqual(readings[-2]["tree"]["processes"], 2)
+        self.assertEqual(readings[-1]["tree"]["processes"], 0)
         for mode in ("_guard", "_supervise", "_runner", "_witness"):
             self.assertIs(queue.read_record(folder / (mode + ".console")), False)
         for pid in queue.read_record(folder / "ready.json"):
@@ -2586,7 +2856,7 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         queue.alethe.atomic_write_json(self.plan, plan)
         self.add("A", heavy=True)
         results = [subprocess.CompletedProcess([], 0, b"busy"),
-                   subprocess.TimeoutExpired(["private"], 8),
+                   subprocess.TimeoutExpired(["private-wmi-argument"], 8),
                    subprocess.CompletedProcess([], 1, b""),
                    subprocess.CompletedProcess([], 0, b"clear")]
         with patch.object(subprocess, "run", side_effect=results) as run:
@@ -2602,7 +2872,7 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.assertEqual(run.call_args.kwargs["timeout"], 8)
         self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
         self.assertIn(b"SELECT ProcessId FROM Win32_Process", run.call_args.kwargs["input"])
-        self.assertNotIn("private", str(self.events()))
+        self.assertNotIn("private-wmi-argument", str(self.events()))
 
     def wmi_matches(self, root):
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"clear")) as run:
@@ -3107,6 +3377,7 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         script = self.root / "tools/alethe-queue/queue.py"
         script.parent.mkdir(parents=True)
         shutil.copyfile(SCRIPT, script)
+        shutil.copyfile(SCRIPT.with_name("memory_metrics.py"), script.with_name("memory_metrics.py"))
         runner = self.root / ".agents/skills/alethe/scripts/orchestrate.py"
         runner.parent.mkdir(parents=True)
         # Exercise run_batch and its thread pool without invoking an agent or reading real quotas.
