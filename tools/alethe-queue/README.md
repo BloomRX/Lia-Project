@@ -5,11 +5,22 @@ Use Python com `pythonw.exe` na mesma instalação. Na raiz do repositório, use
 - `add A --plan <plano.json> --codex-home <perfil-dedicado> --checkpoint <checkpoint.md> --authorized`. Cadastre as dependências primeiro e repita `--depends-on ID` conforme necessário. Use `--heavy` para tarefas pesadas. Sem `--authorized`, a tarefa fica na fila.
 - `tick` reconcilia os resultados do Alethe e despacha tarefas elegíveis. Para planos, use o `python.exe` da instalação base do Windows. A fila recusa o executável de um venv nesse modo porque o redirecionador pode ter um PID diferente do runner. Só interrupções são retomadas automaticamente, até duas tentativas no total por padrão (`--max-attempts`). Na retomada, o plano recebe os caminhos do checkpoint e da última tentativa.
 - `status` exibe a fila. `block ID` e `unblock ID` controlam tarefas pendentes. A fila reserva um slot por perfil. Planos pesados reservam `<fila-privada>/heavy.lock` antes do despacho e o retêm até a saída do runner, inclusive se o tick cair. Um lock externo adia o despacho até o dono removê-lo. Aguarde o fim dos planos pesados já em execução antes de atualizar uma fila antiga.
+- `report` resume os recibos e as esperas em JSON. Lê somente o histórico de `queue.json`, sem iniciar processos da fila, consultar perfis ou regravar arquivos.
 - `install-schedule` mostra o XML. `install-schedule --apply` registra um tick oculto a cada cinco minutos na sessão do usuário atual. A ação fixa o modo e o caminho da allowlist informada pela opção ou pelo ambiente na instalação. A instalação compara executável, argumentos e diretório de trabalho com o XML retornado pelo agendador, inclusive para uma tarefa já instalada. Uma ação antiga ou divergente exige remoção explícita pelo operador antes de reinstalar. `status --schedule` consulta o marcador de propriedade via XML e `remove-schedule` usa esse marcador para identificar a tarefa.
 
 Use um diretório local privado fora do Git para `queue.json`, `events.jsonl` e os artefatos de execução. Mantenha a fila no mesmo computador. Use planos e checkpoints de confiança, mantenha o checkout disponível para o agendador e rode o tick fora de um worker Alethe.
 
 O `add` confere a estrutura dos workers, IDs únicos inclusive sem distinção de maiúsculas e `mode` (`write` ou `read-only`). Um modo inválido, como `workspace-write`, identifica o índice do worker e impede o cadastro. O despacho repete essas verificações. A validação completa do Alethe ocorre antes de iniciar o guardião. A fila registra motivos reconhecidos de `PlanError` sem copiar caminhos, argumentos ou mensagens arbitrárias para os eventos.
+
+### Espaço livre e retenção
+
+Para cópia, build, download ou render pesado, acrescente ao `add` a operação e o diretório de destino existente, por exemplo `--operation build --disk-path D:/saida --min-disk-mib 4096`. As operações `copy`, `build`, `download` e `render` reservam o slot pesado. Repita `--disk-path` para cada destino, inclusive temporários em outro volume. Informe caminhos absolutos. A fila não infere destinos pelo texto da tarefa.
+
+O `add` recusa arquivos e diretórios inexistentes em `--disk-path`. O mínimo padrão é 256 MiB por volume. Cada tick verifica os destinos na ordem declarada e por último o diretório da fila. O número no motivo de espera segue essa ordem. Sem espaço ou sem medição, a tentativa fica pendente sem consumir o limite. A verificação mede o espaço disponível naquele instante, sem reservar bytes. Planos antigos com apenas `--heavy` verificam o volume da fila. Gates continuam usando `disk_paths` e `min_disk_mib` da allowlist.
+
+Após registrar sucesso e confirmar o Job vazio, a fila só descarta a cópia de entrada `runs/<tentativa>/plan.json` que criou exclusivamente para o despacho. Confere a tentativa, a identidade do arquivo e o SHA-256. Usa a proteção contra redirecionamento do DevFlow e preserva cópias com múltiplos links ou prova incompleta. O plano original, `run/plan.json`, logs, worktrees, arquivos dos workers e tentativas sem sucesso ficam preservados. O recibo de sucesso e o `report` indicam em `freed_bytes` os bytes lógicos removidos. A variação física do espaço livre pode ser diferente.
+
+No Windows, a fila remove o marcador de reserva e a cópia de entrada pelo mesmo handle usado para verificá-los. Em sistemas sem essa operação, preserva os arquivos.
 
 ### Ocupação externa e tempos de espera
 
@@ -33,7 +44,7 @@ Nas interrupções que permitem retomada, só os workers pendentes entram no rep
 
 Comparar só IDs pode reaproveitar um resultado depois de mudar o trabalho. Consultar só a última tentativa pode repetir trabalho concluído antes de outra queda ou recusa de franquia. A fila precisa conferir o conteúdo do plano, inclusive os textos de `taskFile`, e preservar a origem de cada sucesso. Evidências contraditórias impedem a retomada automática.
 
-O primeiro despacho incorpora os textos ao plano privado e fixa o SHA-256 do plano completo normalizado. Cada tentativa também tem o SHA-256 da versão enviada ao runner. Após interrupção, o recibo associa `completed_workers` ao `attempt_id`. A próxima tentativa usa a união desses recibos da mesma tarefa. O conjunto em `state.json` deve corresponder ao despacho, e cada sucesso precisa de `outcome.json` compatível. Uma queda entre a publicação do resultado e a atualização do estado do worker preserva o sucesso. Mudança no plano ou no texto exige revisão. Não há deduplicação retroativa de planos legados com vários workers sem essa evidência.
+O primeiro despacho incorpora os textos ao plano privado e fixa o SHA-256 do plano completo normalizado. Cada tentativa também tem o SHA-256 da versão enviada ao runner. Após interrupção, `completed_workers` usa rótulos anônimos locais ao recibo. A retomada reúne os IDs originais por `attempt_id` no campo privado `completed_by_attempt` da tarefa em `queue.json`. O comando `status` omite esse campo. O conjunto em `state.json` deve corresponder ao despacho, e cada sucesso precisa de `outcome.json` compatível. Uma queda entre a publicação do resultado e a atualização do estado do worker preserva o sucesso. Mudança no plano ou no texto exige revisão. Não há deduplicação retroativa de planos legados com vários workers sem essa evidência.
 
 Essas verificações cobrem os dados do plano. Não garantem que a worktree, os arquivos produzidos ou a política externa permaneçam iguais. Um worker que produziu efeitos antes de publicar o resultado pode ser retomado. Preserve os checkpoints.
 
@@ -69,13 +80,27 @@ Uma fila antiga pode ter reservado o gate antes de gravar a tentativa. Nesse cas
 
 O `events.jsonl` e o histórico do `status` ligam o despacho ao resultado pelo `attempt_id`, inclusive quando uma recusa de franquia permite tentar outro perfil sem consumir uma tentativa do limite. `profile` é o rótulo opaco e estável do perfil Codex entregue ao runner. Em planos com outros provedores, esse rótulo identifica apenas o contexto Codex da fila. A lista `workers` traz o provedor, o modelo e o esforço resolvidos no plano gravado pelo Alethe. Valores padrão que o runner delega ao CLI ficam `null`.
 
-`queue.json` guarda o histórico durável. Ao abrir a fila, o comando recompõe `events.jsonl` se ele estiver ausente, incompleto ou divergente. O tick recupera o recibo do sucesso antes de despachar dependentes. Um modelo recebido como argumento do CLI só entra no recibo quando tem formato de modelo do Codex; qualquer outro valor fica `null`.
+`queue.json` guarda o histórico durável. Ao abrir a fila, os comandos operacionais recompõem `events.jsonl` se ele estiver ausente, incompleto ou divergente. O tick recupera o recibo do sucesso antes de despachar dependentes. Um modelo recebido como argumento do CLI só entra no recibo quando tem formato de modelo do Codex. Qualquer outro valor fica `null`.
 
-`quota_before` e `quota_after` trazem `5h` e `week`, com percentual restante e data de renovação das janelas ativas observadas. A leitura posterior usa o mesmo perfil e exige uma observação com data própria após a reserva, disponível na reconciliação. Os percentuais são leituras da conta e podem refletir uso simultâneo fora da fila. Janelas sem leitura válida ficam `null`. `duration_seconds` vem dos horários registrados pelo runner ou do tempo decorrido medido no tick para gates e falhas de lançamento. Sem medida disponível, fica `null`.
+Cada recibo registra a posição no limite da tarefa (`attempt` e `max_attempts`) e a ordem dos despachos (`dispatch_number`), que avança mesmo em recusas de franquia. `exit_code` é o código do gate ou do runner observado pelo supervisor após a drenagem. `worker_exit_codes` e `workers` compartilham rótulos anônimos como `worker-1`, válidos apenas dentro do recibo. `duration_seconds` vem dos horários do runner ou do tempo medido no tick para gates e falhas de lançamento. Uma interrupção sem horário de término fica sem duração.
+
+`reported_tokens` vem de `budgetUsage.reportedTokens` em `run/state.json`. Sem esse total, a fila soma apenas as medições disponíveis em `metrics.usage` dos workers, segundo a regra de contagem do Alethe. Se a única evidência for leitura de cache, o valor fica `null`, inclusive quando o runner preencher os demais contadores com zero. O valor pode cobrir somente parte do trabalho. Estimativas de prompt ficam de fora.
+
+A amostra de seleção do perfil (`quota_before`) permanece no despacho. No recibo final novo, suas janelas ficam `null`. `quota_after` usa a última observação válida de cada janela (`5h` e `week`) registrada pelos workers do perfil Codex em `outcome.json` ou no estado da execução, entre o início e o fim do plano e com renovação posterior ao término. Os percentuais indicam saldo da conta e podem refletir uso simultâneo. Dados ausentes ficam `null`. Recibos anteriores continuam com a semântica original de leitura do perfil.
 
 Uma janela ativa com franquia insuficiente adia o despacho até a renovação. Uma recusa do runner também impõe espera por perfil entre ticks, mesmo sem leitura local válida. A espera começa em 10 minutos, dobra a cada recusa consecutiva, chega a no máximo 120 minutos e é zerada por uma execução bem-sucedida.
 
 Para planos, o registro usa rótulos, estados e valores numéricos. Para gates, o recibo inclui o identificador e o digest da definição, SHA, indicador de alterações locais, duração, código de saída e caminho relativo do log. Os campos de perfil, franquia e workers ficam em `null`. Os caminhos operacionais e o diagnóstico filtrado ficam nos detalhes privados da tarefa. A abertura da fila retira campos sensíveis dos recibos antigos e atualiza o log local. Cópias anteriores continuam exigindo o mesmo cuidado que os arquivos privados da fila.
+
+## Relatório da fila
+
+```text
+python tools/alethe-queue/queue.py --dir <fila-privada> report
+```
+
+O resumo conta tarefas, despachos, recibos e resultados, inclusive recusas. `p95_duration_seconds` usa o valor na posição ⌈0,95 × N⌉ das durações em ordem crescente, contando a partir de 1. `duration_samples` e `token_samples` mostram a cobertura. Sem amostras, o p95 ou a soma de tokens fica `null`.
+
+`idle_periods` cobre os intervalos com tarefas pendentes e nenhuma reserva em execução. A contagem muda quando mudam as causas, como `quota`, `dependencies`, `manual` ou `heavy_slot`. Uma espera simultânea conta uma vez em `idle_seconds`. Até haver um motivo registrado, a categoria é `awaiting_dispatch`. Motivos não reconhecidos ficam em `unknown`. Um período aberto tem `end: null` e duração até a consulta. Os horários refletem as transições observadas pela fila, com a reserva mantida até a confirmação de término. O relatório não mede a ociosidade física da máquina.
 
 ## Gates locais
 

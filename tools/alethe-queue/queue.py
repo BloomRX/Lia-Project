@@ -2,12 +2,14 @@
 
 import argparse
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 import datetime as dt
 import errno
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -35,6 +37,7 @@ NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATE_ALLOWLIST_ENV = "ALETHE_QUEUE_GATE_ALLOWLIST"
 CODEX_IMAGE = "codex.exe"
 GATE_FIELDS_V1 = {"argv", "cwd", "heavy", "timeout_seconds"}
+DISK_OPERATIONS = ("copy", "build", "download", "render")
 GATE_DEFAULTS = {
     "min_memory_mib": 512, "min_disk_mib": 256, "disk_paths": [], "evidence_paths": [],
     "max_attempts": 2, "correction_gate": None, "diagnostic_lines": [],
@@ -63,8 +66,8 @@ RUNNER_GRACE_SECONDS = 15 * 60
 WORKER_GRACE_SECONDS = 5 * 60
 
 
-def load_alethe():
-    spec = importlib.util.spec_from_file_location("alethe_runner", RUNNER)
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
     runner = importlib.util.module_from_spec(spec)
     # The skill checkout is read-only.
     previous = sys.dont_write_bytecode
@@ -76,7 +79,7 @@ def load_alethe():
     return runner
 
 
-alethe = load_alethe()
+alethe = load_module("alethe_runner", RUNNER)
 
 
 def read_record(path):
@@ -574,7 +577,7 @@ def acquire_heavy_lock(lease):
     return True
 
 
-def unlink_windows_lock(lock, expected):
+def unlink_windows_lock(lock, expected, *, temporary=None, marker_token=None):
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -585,16 +588,26 @@ def unlink_windows_lock(lock, expected):
                           wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
     open_file.restype = wintypes.HANDLE
     # Hold the checked link against replacement, and open reparse points as entries.
-    handle = open_file(str(lock), 0x10000 | 0x80, 0x1 | 0x2, None, 3, 0x200000, None)
+    access = 0x10000 | 0x80
+    verify_contents = temporary is not None or marker_token is not None
+    if verify_contents:
+        access |= 0x80000000  # GENERIC_READ, deny concurrent writers during verification
+    handle = open_file(str(lock), access, 1 if verify_contents else 3, None, 3, 0x200000, None)
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
     except BaseException:
         kernel.CloseHandle(handle)
         raise
     try:
-        if not os.path.samestat(os.fstat(fd), expected):
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or not info.st_ino or not os.path.samestat(info, expected)
+                or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return False
+        if marker_token is not None and os.read(fd, 33) != marker_token.encode("ascii"):
+            return False
+        if temporary is not None and not verified_temporary(fd, temporary):
             return False
         set_info = kernel.SetFileInformationByHandle
         set_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
@@ -619,18 +632,20 @@ def lock_marker_identity(marker, token):
     return None
 
 
-def unlink_owned_lock(lock, expected):
+def unlink_owned_lock(lock, expected, *, temporary=None):
     try:
         entry = lock.lstat()
         if expected is None or not os.path.samestat(entry, expected):
             return False
-        if os.name == "nt":
-            return unlink_windows_lock(lock, expected)
-        lock.unlink()
+        # POSIX unlink (including dir_fd) resolves the name again after verification.
+        if os.name != "nt":
+            return False
+        if temporary is not None:
+            return unlink_windows_lock(lock, expected, temporary=temporary)
+        return unlink_windows_lock(lock, expected)
     except FileNotFoundError:
         # A legacy reservation may have been saved before the link was published.
-        pass
-    return True
+        return temporary is None
 
 
 def release_heavy_lock(lease, *, require_owned=False):
@@ -641,8 +656,29 @@ def release_heavy_lock(lease, *, require_owned=False):
         return
     if not unlink_owned_lock(lock, expected) and require_owned:
         raise ValueError("gate lock ownership unconfirmed")
-    if expected is not None:
-        marker.unlink(missing_ok=True)
+    if expected is not None and os.name == "nt":
+        try:
+            unlink_windows_lock(marker, expected, marker_token=lease["token"])
+        except FileNotFoundError:
+            pass
+
+
+def plan_headroom(task, directory):
+    paths = task.get("disk_paths", [])
+    minimum = task.get("min_disk_mib", GATE_DEFAULTS["min_disk_mib"])
+    if (type(minimum) is not int or minimum < 1 or not isinstance(paths, list)
+            or (task.get("operation") and not paths)):
+        return "local disk requirements invalid"
+    try:
+        for index, path in enumerate([*paths, str(directory.absolute())]):
+            target = absolute_path(path, "disk_path")
+            if not target.is_dir():
+                return f"local disk destination {index + 1} unavailable"
+            if shutil.disk_usage(target).free < minimum * 1024 ** 2:
+                return f"local disk destination {index + 1} requires {minimum} MiB free"
+    except (OSError, ValueError):
+        return f"local disk measurement unavailable for destination {index + 1}"
+    return None
 
 
 def gate_headroom(gate, directory):
@@ -1055,9 +1091,8 @@ def quota_windows(limits):
             yield WINDOWS[minutes], used, reset
 
 
-def latest_windows(profile, *, after=None):
+def latest_windows(profile):
     latest = None
-    now = dt.datetime.now(dt.timezone.utc) if after is not None else None
     for path in (profile / "sessions").rglob("rollout*.jsonl"):
         try:
             modified = alethe.timestamp(path.stat().st_mtime)
@@ -1077,10 +1112,7 @@ def latest_windows(profile, *, after=None):
                         limits = event.get("rate_limits")
                     if not isinstance(limits, dict) or limits.get("limit_id", "codex") != "codex":
                         continue
-                    observed = alethe.timestamp(event.get("timestamp"))
-                    if after is not None and (observed is None or not after < observed <= now):
-                        continue
-                    observed = observed or modified
+                    observed = alethe.timestamp(event.get("timestamp")) or modified
                     if latest is None or (observed, modified) >= latest[:2]:
                         latest = observed, modified, {
                             name: (used, reset) for name, used, reset in quota_windows(limits)
@@ -1094,20 +1126,70 @@ def quota_snapshot(windows):
     return {name: windows.get(name) for name in WINDOWS.values()}
 
 
-def quota_after(profile, reserved_at):
-    reserved = alethe.timestamp(reserved_at)
-    if reserved is None:
-        return quota_snapshot({})
-    try:
-        sample = latest_windows(profile, after=reserved)
-    except OSError:
-        return quota_snapshot({})
-    now = dt.datetime.now(dt.timezone.utc)
-    return quota_snapshot({
-        name: {"remaining_percent": 100 - used, "resets_at": reset.isoformat()}
-        for name, (used, reset) in sample.items()
-        if used is not None and reset is not None and reset > now
-    })
+def reported_tokens(state):
+    budget = state.get("budgetUsage")
+    total = budget.get("reportedTokens") if isinstance(budget, dict) else None
+    if type(total) is int and total > 0:
+        return total
+    # Without a batch total, count only measured worker usage, once per worker.
+    observed = []
+    cache_only = False
+    for worker in state.get("workers", {}).values():
+        metrics = worker.get("metrics")
+        usage = metrics.get("usage") if isinstance(metrics, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        # The runner pads missing parts with zeros and can propagate that zero to the batch.
+        cached = any(type(usage.get(key)) is int and usage[key] > 0
+                     for key in ("cacheReadTokens", "cache_read_input_tokens", "cached_input_tokens"))
+        if any(key in usage for key in alethe.TOKEN_PARTS):
+            fields = ("inputTokens", "cacheWriteTokens", "outputTokens")
+        elif any(key in usage for key in alethe.RAW_TOKEN_PARTS):
+            fields = ("input_tokens", "cache_creation_input_tokens", "output_tokens")
+        else:
+            fields = ("total_tokens", "totalTokens")
+        values = [usage[key] for key in fields if key in usage]
+        if not values:
+            cache_only |= cached
+            continue
+        if any(type(value) is not int or value < 0 for value in values):
+            continue
+        try:
+            count = alethe.reported_total_tokens(usage)
+        except (ValueError, OverflowError):
+            continue
+        if count == 0 and cached:
+            cache_only = True
+        elif count is not None:
+            observed.append(count)
+    if type(total) is int and total == 0 and (observed or not cache_only):
+        return 0
+    return sum(observed) if observed else None
+
+
+def quota_after(state):
+    """Only project fresh Codex windows captured by this run, never scan the profile."""
+    start = alethe.timestamp(state.get("startedAt"))
+    end = alethe.timestamp(state.get("finishedAt"))
+    samples = {}
+    for worker in state.get("workers", {}).values():
+        quota = worker.get("quota")
+        if (not isinstance(quota, dict) or quota.get("provider") != "codex"
+                or worker.get("provider") != "codex" or not isinstance(quota.get("windows"), dict)):
+            continue
+        observed = alethe.timestamp(quota.get("observedAt"))
+        if not start or not end or not observed or not start <= observed <= end:
+            continue
+        for name in WINDOWS.values():
+            window = quota["windows"].get(name)
+            if not isinstance(window, dict):
+                continue
+            used = window.get("usedPercent")
+            reset = alethe.timestamp(window.get("resetsAt"))
+            if (type(used) in (int, float) and 0 <= used <= 100 and reset and reset > end
+                    and (name not in samples or observed > samples[name][0])):
+                samples[name] = observed, {"remaining_percent": 100 - used, "resets_at": reset.isoformat()}
+    return quota_snapshot({name: value for name, (_, value) in samples.items()})
 
 
 def assess_quota(sample, now, cost):
@@ -1291,7 +1373,58 @@ class WorktreeBusy(Exception):
     pass
 
 
-def prepare_plan(task, target, running=()):
+def temporary_identity(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def verified_temporary(fd, proof):
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or not info.st_ino or info.st_nlink != 1
+            or temporary_identity(info) != proof["identity"]
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return False
+    digest = hashlib.sha256()
+    while chunk := os.read(fd, 65536):
+        digest.update(chunk)
+    return digest.hexdigest() == proof["sha256"]
+
+
+def discard_staged_plan(directory, task):
+    """Only the queue's exclusive input copy, never the runner's plan or a directory."""
+    try:
+        attempt = task["attempt"]
+        proof = attempt.get("staged_plan")
+        if not proof or attempt.get("cleanup") != "empty":
+            return 0
+        token = proof["attempt_id"]
+        if not UUID_HEX.fullmatch(token):
+            return 0
+        folder = directory / "runs" / token
+        target = folder / "plan.json"
+        if Path(task["run_dir"]) != folder / "run" or not target.is_absolute():
+            return 0
+        # DevFlow retention guard, applied lexically before opening anything.
+        filesystem = load_module("devflow_filesystem", SCRIPT.parents[1] / "devflow/filesystem.py")
+        for path in (*reversed(target.parents), target):
+            if filesystem.is_redirection(path):
+                return 0
+        for parent in (directory / "runs", folder):
+            try:
+                (parent / ".git").lstat()
+            except FileNotFoundError:
+                continue
+            return 0
+        entry = target.lstat()
+        if (stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1
+                and temporary_identity(entry) == proof["identity"]
+                and unlink_owned_lock(target, entry, temporary=proof)):
+            return entry.st_size
+    except (OSError, ValueError, TypeError, KeyError, ImportError, AttributeError):
+        pass  # Missing proof or unavailable retention guard: keep the file.
+    return 0
+
+
+def prepare_plan(task, target, running=(), *, staging=None):
     source = Path(task["plan"])
     plan = read_plan(source)
     for worker in plan["workers"]:
@@ -1332,16 +1465,18 @@ def prepare_plan(task, target, running=()):
         raise QueuePlanError("plan or task file changed since dispatch; review before requeueing")
     completed = set()
     if task["retry_from"]:
-        # Use the durable receipts, not a search across run folders or only the latest batch.
+        # Public labels are local to a receipt. Only private IDs can identify work across retries.
         prior = [event for event in task["history"] if event.get("result") == "interrupted"]
-        if not prior or "plan_digest" not in task or any("completed_workers" not in event for event in prior):
+        by_attempt = task.get("completed_by_attempt", {})
+        if (not prior or "plan_digest" not in task
+                or any(event.get("attempt_id") not in by_attempt for event in prior)):
             # A legacy single-worker attempt cannot have a partial success.
             previous = read_plan(Path(task["retry_from"]).parent / "plan.json")
             if (len(plan["workers"]) != 1 or len(previous["workers"]) != 1
                     or previous["workers"][0]["id"] != plan["workers"][0]["id"]):
                 raise QueuePlanError("legacy retry lacks original plan proof; review completed workers")
         for event in prior:
-            completed.update(event.get("completed_workers", []))
+            completed.update(by_attempt.get(event.get("attempt_id"), []))
     if completed:
         # Infer from the full batch so the last reader keeps its original tier.
         key = "preset" if "preset" in plan else "strategy"
@@ -1374,7 +1509,19 @@ def prepare_plan(task, target, running=()):
     reason = external_writer_reason(worktrees)
     if reason:
         raise WorktreeBusy(reason)
-    alethe.atomic_write_json(target, plan)
+    if staging is None:
+        alethe.atomic_write_json(target, plan)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=False)
+        payload = json.dumps(plan, ensure_ascii=False).encode("utf-8")
+        with target.open("xb") as stream:
+            stream.write(payload)
+            stream.flush()
+            created = os.fstat(stream.fileno())
+        entry = target.lstat()  # Windows finalizes mtime on close.
+        if os.path.samestat(created, entry):
+            staging.update(attempt_id=target.parent.name, identity=temporary_identity(entry),
+                           sha256=hashlib.sha256(payload).hexdigest())
     return sorted(worktrees), digest, plan_digest(plan)
 
 
@@ -1548,7 +1695,7 @@ def run_plan_process(mode, plan, policy, inherited_job=None, supervisor=None):
     # run_gate returned only after terminating descendants and observing zero active processes.
     identity = read_record(handshake)
     if identity and identity.get("attempt_id") == plan.parent.name:
-        write_queue_state(handshake, {**identity, "job_empty": True})
+        write_queue_state(handshake, {**identity, "job_empty": True, "exit_code": code})
     return code
 
 
@@ -1602,24 +1749,164 @@ def resolved_workers(run_dir):
     return workers or None
 
 
+def anonymize_worker_labels(event):
+    """Keep the correspondence between workers and exit codes local to one receipt."""
+    labels = {}
+
+    def label(key):
+        return labels.setdefault(key, f"worker-{len(labels) + 1}")
+
+    changed = False
+    for worker in event.get("workers") or ():
+        key = worker.get("id")
+        if isinstance(key, str):
+            worker["id"] = label(key)
+            changed |= worker["id"] != key
+    codes = event.get("worker_exit_codes")
+    if codes:
+        safe = {label(key): code for key, code in codes.items() if type(code) is int}
+        if codes != safe:
+            event["worker_exit_codes"] = safe or None
+            changed = True
+    if "completed_workers" in event:
+        completed = event["completed_workers"]
+        event["completed_workers"] = [label(key) for key in completed]
+        changed |= completed != event["completed_workers"]
+        # A missing private record must never turn public labels into retry evidence.
+        changed |= event.get("completed_workers_anonymized") is not True
+        event["completed_workers_anonymized"] = True
+    return changed
+
+
+def queue_data(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "tasks": {}}
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("tasks"), dict):
+        raise ValueError("invalid queue format or version")
+    return data
+
+
+def wait_causes(event):
+    """Use fixed categories. A legacy reason can contain private text."""
+    reason = event.get("reason")
+    if not reason:
+        return {"retry" if event["event"] == "interrupted" else "awaiting_dispatch"}
+    labels = {
+        "manual": "manual", "authorization pending": "authorization", "dependencies": "dependencies",
+        "account busy": "account_busy", "runner quota": "quota", "quota ": "quota",
+        "heavy slot busy": "heavy_slot", "heavy lock": "heavy_lock", "local CPU": "cpu",
+        "local memory": "memory", "local disk": "disk", "local resource": "resource_check",
+        "worktree": "worktree", "possible external": "worktree", "WMI": "worktree_check",
+        "gate interrupted": "retry", "checkout revision": "checkout", "operator gate": "gate_approval",
+        "gate control": "gate_approval", "required gate": "gate_approval", "gate heavy": "heavy_lock",
+    }
+    return {next((label for prefix, label in labels.items() if part.startswith(prefix)), "unknown")
+            for part in reason.split("; ")}
+
+
+def idle_periods(events, tasks, now):
+    """Sweep queue transitions once. A reservation, including a hold, excludes idle time."""
+    running, waiting = set(), {}
+    counts = Counter()
+    periods = []
+    start, causes = None, []
+    for event in events:
+        at = alethe.timestamp(event.get("at"))
+        if at is None:
+            continue
+        key, kind = event["id"], event["event"]
+        if kind == "gate approval migrated":
+            continue
+        running.discard(key)
+        counts.subtract(waiting.pop(key, ()))
+        if kind in ("dispatch", "running"):
+            running.add(key)
+        elif kind in ("added", "queued", "blocked", "interrupted"):
+            # Older receipts have no attempt counter. Use the current task only for its last event.
+            task = tasks[key]
+            last = event is task["history"][-1]
+            attempt = event.get("attempt", task.get("attempts", 0) if last else 0)
+            limit = event.get("max_attempts", task.get("max_attempts", math.inf))
+            exhausted = kind == "interrupted" and event.get("result") != "quota" and attempt >= limit
+            if not exhausted:
+                waiting[key] = wait_causes(event)
+                counts.update(waiting[key])
+        current = sorted(label for label, count in counts.items() if count) if not running else []
+        if current == causes:
+            continue
+        if start is not None and at > start:
+            periods.append({"start": start.isoformat(), "end": at.isoformat(),
+                            "seconds": (at - start).total_seconds(), "causes": causes})
+        start, causes = at if current else None, current
+    if start is not None and now >= start:
+        periods.append({"start": start.isoformat(), "end": None,
+                        "seconds": (now - start).total_seconds(), "causes": causes})
+    return periods
+
+
+def queue_events(tasks):
+    return sorted((e for task in tasks.values() for e in task["history"]),
+                  key=lambda e: (e.get("sequence", 0), e.get("at", "")))
+
+
+def queue_report(tasks, now):
+    events = queue_events(tasks)
+    results = Counter()
+    durations, tokens = [], []
+    freed = 0
+    known = ("succeeded", "failed", "interrupted", "timeout", "skipped", "quota")
+    for event in events:
+        if "result" not in event:
+            continue
+        result = event["result"]
+        size = event.get("freed_bytes")
+        if result == "succeeded" and type(size) is int and size > 0:
+            freed += size
+        results[result if result in known else "unknown"] += 1
+        duration = event.get("duration_seconds")
+        if type(duration) in (int, float) and 0 <= duration < math.inf:
+            durations.append(duration)
+        reported = event.get("reported_tokens")
+        if type(reported) is int and reported >= 0:
+            tokens.append(reported)
+    durations.sort()
+    periods = idle_periods(events, tasks, now)
+    return {
+        "tasks": len(tasks), "dispatches": sum(e["event"] == "dispatch" for e in events),
+        "receipts": sum(results.values()), "results": results,
+        "freed_bytes": freed,
+        "duration_samples": len(durations),
+        "p95_duration_seconds": durations[math.ceil(.95 * len(durations)) - 1] if durations else None,
+        "token_samples": len(tokens), "reported_tokens": sum(tokens) if tokens else None,
+        "idle_seconds": sum(period["seconds"] for period in periods), "idle_periods": periods,
+    }
+
+
 class Queue:
     """Access under queue_lock for the entire read, update and dispatch."""
 
     def __init__(self, directory):
         self.directory = directory
         self.path = directory / "queue.json"
-        try:
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            self.data = {"version": 1, "tasks": {}}
-        if (not isinstance(self.data, dict) or self.data.get("version") != 1
-                or not isinstance(self.data.get("tasks"), dict)):
-            raise ValueError("invalid queue format or version")
+        self.data = queue_data(self.path)
         self.tasks = self.data["tasks"]
         self.event_sequence = self.data.get("event_sequence", 0)
         migrated = False
         for task in self.tasks.values():
             if task.get("kind") != "gate":
+                attempt = task.get("attempt") or {}
+                if "completed_workers" in attempt:
+                    del attempt["completed_workers"]
+                    migrated = True
+                for event in task["history"]:
+                    if "result" in event:
+                        if "completed_workers" in event and not event.get("completed_workers_anonymized"):
+                            by_attempt = task.setdefault("completed_by_attempt", {})
+                            by_attempt[event["attempt_id"]] = event["completed_workers"]
+                            migrated = True
+                        migrated |= anonymize_worker_labels(event)
                 continue
             if "argv" in task:
                 del task["argv"]
@@ -1641,10 +1928,7 @@ class Queue:
 
     def rebuild_events(self):
         path = self.directory / "events.jsonl"
-        events = sorted(
-            (event for task in self.tasks.values() for event in task["history"]),
-            key=lambda event: (event.get("sequence", 0), event.get("at", "")),
-        )
+        events = queue_events(self.tasks)
         content = "".join(json.dumps(event) + "\n" for event in events)
         if path.exists():
             if path.read_bytes().replace(b"\r\n", b"\n") == content.encode("utf-8"):
@@ -1653,12 +1937,16 @@ class Queue:
             return
         alethe.atomic_write_text(path, content)
 
-    def event(self, task, kind, **details):
+    def append_event(self, task, kind, **details):
         self.event_sequence += 1
         self.data["event_sequence"] = self.event_sequence
         event = {"at": alethe.now_iso(), "id": task["id"], "event": kind,
                  "sequence": self.event_sequence, **details}
         task["history"].append(event)
+        return event
+
+    def event(self, task, kind, **details):
+        self.append_event(task, kind, **details)
         self.save()
         self.rebuild_events()
 
@@ -1676,11 +1964,13 @@ class Queue:
         attempt = task.get("attempt") or {}
         gate = task.get("kind") == "gate"
         profile = attempt.get("profile")
-        after = quota_snapshot({})
+        number = task["attempts"]
+        run = run_state or {}
+        worker_codes = {key: worker["exitCode"] for key, worker in run.get("workers", {}).items()
+                        if type(worker.get("exitCode")) is int}
+        details.setdefault("exit_code", attempt.get("exit_code"))
         if run_state is not None:
             duration = alethe.seconds_between(run_state.get("startedAt"), run_state.get("finishedAt"))
-        if profile is not None:
-            after = quota_after(Path(task["env"]["CODEX_HOME"]), attempt.get("reserved_at"))
         state = result
         backoff = self.data.get("quota_backoff", {})
         if result == "quota":
@@ -1695,13 +1985,30 @@ class Queue:
             }
         elif result == "succeeded":
             backoff.pop(profile, None)
+            details["freed_bytes"] = 0
         elif result == "interrupted" and not gate and "plan_digest" in attempt:
-            details["completed_workers"] = attempt.get("completed_workers", [])
-        self.change(task, state, reason, attempt_id=run_dir.name if gate else run_dir.parent.name,
-                    profile=profile, quota_before=attempt.get("quota_before", quota_snapshot({})),
-                    quota_after=after, workers=None if gate else resolved_workers(run_dir),
-                    duration_seconds=duration if duration is not None and duration >= 0 else None,
-                    result=result, **details)
+            completed = attempt.pop("completed_workers", [])
+            task.setdefault("completed_by_attempt", {})[run_dir.parent.name] = completed
+            details["completed_workers"] = completed
+        task.update(state=state, reason=reason)
+        receipt = self.append_event(
+            task, state, reason=reason, attempt_id=run_dir.name if gate else run_dir.parent.name,
+            attempt=number, max_attempts=task["max_attempts"],
+            dispatch_number=sum(e.get("event") == "dispatch" for e in task["history"]) or None,
+            profile=profile, quota_before=quota_snapshot({}), quota_after=quota_after(run),
+            reported_tokens=reported_tokens(run),
+            worker_exit_codes=worker_codes or None, workers=None if gate else resolved_workers(run_dir),
+            duration_seconds=duration if duration is not None and duration >= 0 else None,
+            result=result, **details)
+        anonymize_worker_labels(receipt)
+        # Persist success first. A crash must never leave an active attempt without its input.
+        self.save()
+        if result == "succeeded" and not gate:
+            freed = discard_staged_plan(self.directory, task)
+            if freed:
+                receipt["freed_bytes"] = freed
+                self.save()
+        self.rebuild_events()
 
     def validate_new_task(self, task_id, depends_on):
         if not TASK_ID.fullmatch(task_id) or task_id in self.tasks:
@@ -1710,8 +2017,21 @@ class Queue:
             raise ValueError("add dependencies before their dependents")
 
     def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
-            authorized=False, max_attempts=2, cost="small"):
+            authorized=False, max_attempts=2, cost="small", *, operation=None,
+            disk_paths=(), min_disk_mib=None):
         self.validate_new_task(task_id, depends_on)
+        if operation is not None and (operation not in DISK_OPERATIONS or not disk_paths):
+            raise ValueError("disk operation requires a destination directory (--disk-path)")
+        if min_disk_mib is not None and (type(min_disk_mib) is not int or min_disk_mib < 1):
+            raise ValueError("min_disk_mib must be a positive integer")
+        if min_disk_mib is not None and not (heavy or disk_paths):
+            raise ValueError("min_disk_mib requires --disk-path or --heavy")
+        destinations = []
+        for index, path in enumerate(disk_paths, 1):
+            target = absolute_path(str(path), "disk_path")
+            if not target.is_dir():
+                raise ValueError(f"--disk-path {index} must be an existing directory")
+            destinations.append(str(target))
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
         homes = home if isinstance(home, (list, tuple)) else [home]
@@ -1727,7 +2047,9 @@ class Queue:
         env = {"CODEX_HOME": str(profiles[0])} if len(profiles) == 1 else {}
         task = dict(id=task_id, plan=str(plan), env=env,
                     codex_homes=[str(profile) for profile in profiles], cost=cost,
-                    depends_on=list(depends_on), heavy=heavy, authorized=authorized,
+                    depends_on=list(depends_on), heavy=heavy or operation is not None, authorized=authorized,
+                    operation=operation, disk_paths=destinations,
+                    min_disk_mib=min_disk_mib or GATE_DEFAULTS["min_disk_mib"],
                     max_attempts=max_attempts, checkpoint=str(Path(checkpoint).resolve()),
                     state="queued", reason=None, run_dir=None, history=[], attempt=None,
                     attempts=0, retry_from=None, manual_block=False)
@@ -1936,6 +2258,8 @@ class Queue:
                               True, min(remaining, correction["max_attempts"]))
         child["correction_for"] = task["id"]
         task["correction_task"] = task_id
+        # Publish the addition and the parent's failure in the same journal update.
+        self.append_event(child, "added", gate_id=correction_id, gate_digest=child["gate_digest"])
 
     def reconcile_gate(self, task):
         lease = self.data.get("gate_lease") or {}
@@ -2051,6 +2375,8 @@ class Queue:
             attempt.update(runner_pid=pid, runner_birth=birth)
             if not recovering:
                 self.save()
+        if record.get("job_empty") is True and type(record.get("exit_code")) is int:
+            attempt["exit_code"] = record["exit_code"]
         return record
 
     def reconcile(self, task, probe):
@@ -2123,6 +2449,8 @@ class Queue:
                     if item.get("failureKind") or item.get("timedOut") or item.get("exitCode") not in (None, 0):
                         raise ValueError("conflicting worker success")
                     successes.append(item)
+                # Use the validated outcome even if the runner died before updating state.json.
+                state["workers"][worker_id] = {**worker, **item}
             elif path.exists() or status == "done" or worker.get("status") == "succeeded":
                 raise ValueError("missing or invalid final outcome")
             outcomes.append(item or worker)
@@ -2150,7 +2478,8 @@ class Queue:
         try:
             running = (other for other in self.tasks.values() if other["state"] == "running"
                        and other.get("kind") != "gate")
-            worktrees, digest, attempt_digest = prepare_plan(task, plan, running)
+            staging = {}
+            worktrees, digest, attempt_digest = prepare_plan(task, plan, running, staging=staging)
         except WorktreeBusy as error:
             self.change(task, "interrupted" if task["retry_from"] else "queued", str(error))
             return
@@ -2186,8 +2515,8 @@ class Queue:
         })
         label = "codex-" + profile_key(profile)[:16]
         task.update(run_dir=str(run_dir), attempts=task["attempts"] + 1, plan_digest=digest,
-                    attempt={"plan_digest": attempt_digest, "reserved_at": alethe.now_iso(),
-                             "profile": label, "quota_before": before,
+                    attempt={"plan_digest": attempt_digest, "staged_plan": staging, "reserved_at": alethe.now_iso(),
+                             "profile": label,
                              **restart_baseline(attempt_dir.name), "cleanup": "pending", "worktrees": worktrees},
                     state="running", reason=None)
         self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
@@ -2279,7 +2608,7 @@ class Queue:
                 continue
             pending = "interrupted" if task["retry_from"] else "queued"
             if not all(dep["state"] == "succeeded" for dep in deps) or task["authorized"] is not True:
-                self.change(task, pending)
+                self.change(task, pending, "authorization pending" if not task["authorized"] else "dependencies pending")
                 continue
             if (is_gate or task["heavy"]) and heavy_running:
                 self.change(task, pending, "heavy slot busy")
@@ -2290,6 +2619,11 @@ class Queue:
             if task["heavy"] and os.path.lexists(self.directory / "heavy.lock"):
                 self.change(task, pending, "heavy slot busy")
                 continue
+            if task["heavy"] or task.get("operation") or task.get("disk_paths"):
+                reason = plan_headroom(task, self.directory)
+                if reason:
+                    self.change(task, pending, reason)
+                    continue
             cost = COSTS[task.get("cost", "small")]
             if cost.cpu_slots > cpu_slots:
                 self.change(task, pending, "local CPU slots busy")
@@ -2467,6 +2801,9 @@ def main():
     add.add_argument("--checkpoint", required=True, type=Path)
     add.add_argument("--depends-on", action="append", default=[])
     add.add_argument("--heavy", action="store_true")
+    add.add_argument("--operation", choices=DISK_OPERATIONS)
+    add.add_argument("--disk-path", action="append", default=[], help="absolute destination directory, repeatable")
+    add.add_argument("--min-disk-mib", type=int)
     add.add_argument("--authorized", action="store_true")
     add.add_argument("--max-attempts", type=int, default=2)
     add_gate = commands.add_parser("add-gate")
@@ -2483,6 +2820,7 @@ def main():
     recover.add_argument("--attempt", required=True)
     commands.add_parser("tick").add_argument("--gates-only", action="store_true")
     commands.add_parser("status").add_argument("--schedule", action="store_true")
+    commands.add_parser("report", help="summarize attempt receipts and queue idle periods as JSON")
     commands.add_parser("install-schedule").add_argument("--apply", action="store_true")
     commands.add_parser("remove-schedule")
     args = parser.parse_args()
@@ -2490,6 +2828,13 @@ def main():
     try:
         if args.command in ("tick", "recover") and os.name != "nt":
             raise ValueError(f"{args.command} requires Windows")
+        if args.command == "report":
+            # On Windows an open journal can prevent the tick's atomic replacement.
+            # Lock only for the snapshot, without migrations or event rebuilds.
+            with queue_lock(directory):
+                tasks = queue_data(directory / "queue.json")["tasks"]
+            print(json.dumps(queue_report(tasks, dt.datetime.now(dt.timezone.utc)), indent=2))
+            return 0
         if args.command == "install-schedule" and not args.apply:
             print(schedule(directory, args.command, gate_allowlist=args.gate_allowlist))
             return 0
@@ -2503,7 +2848,8 @@ def main():
             queue = Queue(directory)
             if args.command == "add":
                 queue.add(args.id, args.plan, args.codex_home, args.checkpoint, args.depends_on,
-                          args.heavy, args.authorized, args.max_attempts, args.cost)
+                          args.heavy, args.authorized, args.max_attempts, args.cost,
+                          operation=args.operation, disk_paths=args.disk_path, min_disk_mib=args.min_disk_mib)
             elif args.command == "add-gate":
                 queue.add_gate(args.id, args.gate, args.gate_allowlist, args.depends_on, args.authorized)
             elif args.command in ("block", "unblock"):
@@ -2517,7 +2863,10 @@ def main():
                 queue.tick(gate_allowlist=args.gate_allowlist,
                            gates_only=args.gates_only or args.gate_allowlist is not None)
             else:
-                output = queue.data
+                output = {**queue.data, "tasks": {
+                    key: {k: v for k, v in task.items() if k != "completed_by_attempt"}
+                    for key, task in queue.tasks.items()
+                }}
                 if args.schedule:
                     output = {**output, "schedule": schedule(directory, "status")}
                 print(json.dumps(output, indent=2))

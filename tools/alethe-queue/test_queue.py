@@ -188,6 +188,8 @@ class QueueTest(unittest.TestCase):
             self.assertTrue({"argv", "cwd", "evidence_paths", "diagnostic"}.isdisjoint(record))
             self.assertNotIn(str(self.root), str(record))
         self.assertEqual(receipt["exit_code"], 0)
+        self.assertEqual((receipt["attempt"], receipt["dispatch_number"]), (1, 1))
+        self.assertIsNone(receipt["reported_tokens"])
         self.assertIsNone(receipt["profile"])
         self.assertIsNone(receipt["workers"])
         self.assertEqual(receipt["quota_before"], {"5h": None, "week": None})
@@ -861,6 +863,24 @@ with (cwd / "child.log").open("wb") as output:
         self.tick(gate_allowlist=policy)
         self.assertEqual((self.tasks()["G"]["state"], self.tasks()["G"]["attempts"]), ("succeeded", 2))
 
+    def test_release_preserves_marker_replaced_after_identity_check(self):
+        lock = self.root / "heavy.lock"
+        token = uuid.uuid4().hex
+        lease = {"lock": str(lock), "token": token}
+        self.assertTrue(queue.acquire_heavy_lock(lease))
+        marker = queue.lease_marker(lock, token)
+        unlink = queue.unlink_owned_lock
+
+        def swap_after_check(path, expected, **kwargs):
+            if path == lock:
+                marker.rename(self.root / "original")
+                marker.write_text("other owner", encoding="ascii")
+            return unlink(path, expected, **kwargs)
+
+        with patch.object(queue, "unlink_owned_lock", side_effect=swap_after_check):
+            queue.release_heavy_lock(lease)
+        self.assertEqual(marker.read_text(), "other owner")
+
     def test_gate_preserves_foreign_replacement_even_when_its_own_marker_exists(self):
         lock = self.root / "heavy.lock"
         policy = self.gate_policy("raise SystemExit(0)", lock=lock)
@@ -881,10 +901,11 @@ with (cwd / "child.log").open("wb") as output:
         self.abandon_gate(policy, lock, claim_lock=True)
         unlink = queue.unlink_windows_lock
 
-        def replace_before_open(path, expected):
-            path.unlink()
-            path.write_text("other operator", encoding="ascii")
-            unlink(path, expected)
+        def replace_before_open(path, expected, **kwargs):
+            if path == lock:
+                path.unlink()
+                path.write_text("other operator", encoding="ascii")
+            return unlink(path, expected, **kwargs)
 
         with (patch.object(queue, "gate_process_birth", return_value=None),
               patch.object(queue, "unlink_windows_lock", side_effect=replace_before_open)):
@@ -1026,6 +1047,151 @@ with (cwd / "child.log").open("wb") as output:
     def tasks(self):
         return queue.Queue(self.directory).tasks
 
+    def test_storage_destination_defers_and_retries(self):
+        destination = self.root / "output"
+        destination.mkdir()
+        self.add("A", operation="build", disk_paths=[self.root, destination], min_disk_mib=400)
+        self.add("B", "profile-b")
+
+        def space(path):
+            return SimpleNamespace(free=(399 if path == destination else 400) * 1024 ** 2)
+
+        with patch.object(queue.shutil, "disk_usage", side_effect=space):
+            self.tick()
+        task = self.tasks()["A"]
+        self.assertEqual((task["state"], task["attempts"]), ("queued", 0))
+        self.assertIn("destination 2 requires 400 MiB", task["reason"])
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+        with patch.object(queue.shutil, "disk_usage", side_effect=OSError("private")):
+            self.tick()
+        self.assertEqual(self.tasks()["A"]["reason"], "local disk measurement unavailable for destination 1")
+        with patch.object(queue.shutil, "disk_usage", return_value=SimpleNamespace(free=400 * 1024 ** 2)):
+            self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+
+    def test_add_refuses_file_destination_before_enqueuing(self):
+        with self.assertRaisesRegex(ValueError, "--disk-path.*directory"):
+            self.add("A", operation="build", disk_paths=[self.root, self.plan])
+        self.assertFalse(self.tasks())
+
+    def test_storage_default_and_invalid_declarations(self):
+        for options in ({"operation": "copy"}, {"disk_paths": ["relative"]},
+                        {"min_disk_mib": 0}, {"min_disk_mib": True}):
+            with self.assertRaises(ValueError):
+                self.add("invalid", **options)
+        for name in queue.DISK_OPERATIONS:
+            self.add(name, operation=name, disk_paths=[self.root])
+        with patch.object(queue.shutil, "disk_usage", return_value=SimpleNamespace(free=256 * 1024 ** 2 - 1)):
+            self.tick()
+        self.assertFalse(self.runner.calls)
+        self.assertTrue(all("256 MiB" in task["reason"] for task in self.tasks().values()))
+
+    def test_storage_success_removes_only_staging_copy(self):
+        self.add("A")
+        self.tick()
+        staged, run, _, _ = self.runner.calls[0]
+        size = staged.stat().st_size
+        kept = [run / name for name in ("plan.json", "asset.tmp", "failure.log", ".env", ".git")]
+        for path in kept:
+            path.write_bytes(b"fixture")
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertEqual(staged.exists(), os.name != "nt")
+        if os.name != "nt":
+            size = 0
+        self.assertTrue(self.plan.exists())
+        self.assertTrue(all(path.exists() for path in kept))
+        self.assertEqual(self.tasks()["A"]["history"][-1]["freed_bytes"], size)
+        self.assertEqual(queue.queue_report(self.tasks(), dt.datetime.now(dt.timezone.utc))["freed_bytes"], size)
+
+    def test_storage_keeps_verified_file_without_handle_deletion(self):
+        info = self.plan.stat()
+        proof = {"identity": queue.temporary_identity(info),
+                 "sha256": queue.hashlib.sha256(self.plan.read_bytes()).hexdigest()}
+        with patch.object(queue.os, "name", "posix"):
+            self.assertFalse(queue.unlink_owned_lock(self.plan, info, temporary=proof))
+        self.assertTrue(self.plan.exists())
+
+    def test_success_without_cleanup_publishes_receipt_once(self):
+        self.add("A")
+        self.tick()
+        staged, _, _, _ = self.runner.calls[0]
+        other = self.root / "other"
+        os.link(staged, other)
+        self.runner.finish(0, "succeeded")
+        with (patch.object(queue, "write_queue_state", wraps=queue.write_queue_state) as writes,
+              patch.object(queue.alethe, "atomic_write_text", wraps=queue.alethe.atomic_write_text) as logs):
+            self.tick()
+        self.assertEqual(writes.call_count, 1)
+        self.assertEqual(logs.call_count, 1)
+        receipt, = self.receipts("A")
+        self.assertEqual((receipt["result"], receipt["freed_bytes"]), ("succeeded", 0))
+        self.assertTrue(staged.samefile(other))
+
+    def test_storage_preserves_failure(self):
+        self.add("A")
+        self.tick()
+        self.runner.finish(0, "failed")
+        self.tick()
+        self.assertTrue(self.runner.calls[0][0].exists())
+        self.assertEqual(self.tasks()["A"]["state"], "failed")
+
+    def test_storage_refuses_uncertain_ownership(self):
+        self.add("A")
+        self.tick()
+        task = self.tasks()["A"]
+        staged = self.runner.calls[0][0]
+        discard = queue.discard_staged_plan
+        self.assertEqual(discard(self.directory, task), 0)
+        task["attempt"]["cleanup"] = "empty"
+        marker = staged.parent / ".git"
+        marker.touch()
+        self.assertEqual(discard(self.directory, task), 0)
+        marker.unlink()
+        with patch.object(queue, "load_module", return_value=SimpleNamespace(
+                is_redirection=lambda path: path == staged.parent)):
+            self.assertEqual(discard(self.directory, task), 0)
+        link = self.root / "other"
+        os.link(staged, link)
+        self.assertEqual(discard(self.directory, task), 0)
+        link.unlink()
+        info = staged.stat()
+        staged.write_bytes(b"x" * info.st_size)
+        os.utime(staged, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertEqual(discard(self.directory, task), 0)
+        staged.rename(link)
+        staged.write_bytes(link.read_bytes())
+        self.assertEqual(discard(self.directory, task), 0)
+        self.assertTrue(staged.exists())
+
+    def test_storage_refuses_redirected_parent(self):
+        self.add("A")
+        self.tick()
+        task = self.tasks()["A"]
+        task["attempt"]["cleanup"] = "empty"
+        folder = self.runner.calls[0][0].parent
+        moved = self.root / "outside"
+        folder.rename(moved)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(moved), str(folder))
+        else:
+            folder.symlink_to(moved, target_is_directory=True)
+        self.assertEqual(queue.discard_staged_plan(self.directory, task), 0)
+        self.assertTrue((moved / "plan.json").exists())
+
+    def test_storage_refuses_symlink_before_open(self):
+        self.add("A")
+        self.tick()
+        task = self.tasks()["A"]
+        task["attempt"]["cleanup"] = "empty"
+        staged = self.runner.calls[0][0]
+        with (patch.object(Path, "is_symlink", autospec=True, side_effect=lambda path: path == staged),
+              patch.object(queue, "unlink_owned_lock") as unlink):
+            self.assertEqual(queue.discard_staged_plan(self.directory, task), 0)
+            unlink.assert_not_called()
+        self.assertTrue(staged.exists())
+
     def quota_sample(self, profile, *, short=None, weekly=None, age=0):
         now = dt.datetime.now(dt.timezone.utc)
         limits = {}
@@ -1052,6 +1218,166 @@ with (cwd / "child.log").open("wb") as output:
     def receipts(self, task_id):
         return [event for event in self.events() if event["id"] == task_id and "result" in event]
 
+    def test_report_nearest_rank_uses_receipts_only_and_never_rebuilds_private_files(self):
+        history = []
+        for n in range(1, 22):
+            at = f"2026-01-01T00:00:{n:02}+00:00"
+            history.append(dict(at=at, id="private-id", event="dispatch", sequence=2*n))
+            history.append(dict(at=at, id="private-id", event="succeeded", sequence=2*n+1,
+                                result="succeeded", duration_seconds=n if n <= 20 else None,
+                                reported_tokens=0 if n == 2 else 15 if n == 3 else None,
+                                reason="private-reason", quota_after="private-source"))
+        journal = self.directory / "queue.json"
+        queue.alethe.atomic_write_json(journal, {"version": 1, "tasks": {"private-id": {"history": history}}})
+        original = journal.read_bytes()
+        output = StringIO()
+        load = queue.queue_data
+
+        def read_locked(path):
+            if os.name == "nt":
+                with self.assertRaises(TimeoutError), queue.queue_lock(self.directory, timeout=0):
+                    self.fail("report must protect journal replacement while reading")
+            return load(path)
+
+        with (patch.object(sys, "argv", ["queue.py", "--dir", str(self.directory), "report"]),
+              patch.object(queue, "queue_data", side_effect=read_locked),
+              redirect_stdout(output)):
+            self.assertEqual(queue.main(), 0)
+        self.assertNotIn("private", output.getvalue())
+        report = json.loads(output.getvalue())
+        self.assertEqual((report["dispatches"], report["receipts"]), (21, 21))
+        self.assertEqual(report["results"], {"succeeded": 21})
+        self.assertEqual((report["duration_samples"], report["p95_duration_seconds"]), (20, 19))
+        self.assertEqual((report["token_samples"], report["reported_tokens"]), (2, 15))
+        self.assertEqual(report["idle_periods"], [])
+        self.assertEqual(journal.read_bytes(), original)
+        self.assertFalse((self.directory / "events.jsonl").exists())
+
+    def test_report_legacy_cancelled_gate_has_no_open_wait(self):
+        task = {"attempts": 1, "max_attempts": 1, "history": [
+            {"at": "2026-01-01T00:00:00+00:00", "id": "G", "event": "dispatch", "attempt": 1},
+            {"at": "2026-01-01T00:00:03+00:00", "id": "G", "event": "interrupted",
+             "result": "interrupted", "reason": "gate cancelled"},
+        ]}
+        report = queue.queue_report({"G": task}, dt.datetime(2026, 1, 2, tzinfo=dt.timezone.utc))
+        self.assertEqual(report["idle_periods"], [])
+        self.assertEqual(report["results"], {"interrupted": 1})
+
+    def test_report_counts_wait_once_only_without_running_reservations(self):
+        start = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        tasks = {"A": {"history": []}, "B": {"history": []}}
+
+        def event(second, key, kind, **details):
+            at = start + dt.timedelta(seconds=second)
+            tasks[key]["history"].append(dict(at=at.isoformat(), id=key, event=kind, sequence=second, **details))
+
+        event(0, "A", "queued", reason="heavy slot busy")
+        event(1, "B", "queued", reason="heavy slot busy")
+        event(3, "B", "blocked", reason="manual")
+        event(5, "A", "dispatch")
+        event(7, "A", "running", reason="private hold")
+        event(10, "A", "queued", result="quota", reason="runner quota", duration_seconds=-1)
+        event(12, "A", "dispatch")
+        event(15, "A", "interrupted", result="interrupted", attempt=2, max_attempts=2)
+        event(16, "B", "queued", reason="private detail")
+        report = queue.queue_report(tasks, start + dt.timedelta(seconds=20))
+        self.assertEqual(report["idle_seconds"], 12)
+        self.assertEqual([(p["seconds"], p["causes"]) for p in report["idle_periods"]],
+                         [(3, ["heavy_slot"]), (2, ["heavy_slot", "manual"]),
+                          (2, ["manual", "quota"]), (1, ["manual"]), (4, ["unknown"])])
+        self.assertIsNone(report["idle_periods"][-1]["end"])
+        self.assertIsNone(report["p95_duration_seconds"])
+        self.assertIsNone(report["reported_tokens"])
+        self.assertNotIn("private", json.dumps(report))
+
+    def test_report_counts_idle_time_until_automatic_correction_dispatch(self):
+        policy = self.gate_policy("raise SystemExit(7)", correction_gate="fix")
+        data = queue.read_record(policy)
+        data["gates"]["fix"] = dict(data["gates"]["check"], correction_gate=None)
+        queue.alethe.atomic_write_json(policy, data)
+        self.add_gate(policy)
+        self.tick(gate_allowlist=policy)
+        tasks = self.tasks()
+        failure = queue.alethe.timestamp(tasks["G"]["history"][-1]["at"])
+        report = queue.queue_report(tasks, failure + dt.timedelta(seconds=15))
+        period = report["idle_periods"][-1]
+        self.assertEqual((period["seconds"], period["causes"], period["end"]),
+                         (15, ["awaiting_dispatch"], None))
+
+    def test_cache_read_alone_is_unknown_even_after_runner_normalization(self):
+        for usage in ({"cacheReadTokens": 9}, {"cache_read_input_tokens": 9},
+                      {"input_tokens": 9, "cached_input_tokens": 9}):
+            normalized = queue.alethe.normalized_usage(usage)
+            for sample in (usage, normalized):
+                state = {"workers": {"a": {"metrics": {"usage": sample}}}}
+                with self.subTest(sample=sample):
+                    self.assertIsNone(queue.reported_tokens(state))
+                    state["budgetUsage"] = {"reportedTokens": 0}
+                    self.assertIsNone(queue.reported_tokens(state))
+        self.assertEqual(queue.reported_tokens({"budgetUsage": {"reportedTokens": 0}}), 0)
+
+    def test_receipt_anonymizes_worker_exit_codes_and_resolved_ids(self):
+        private = "private-worker-label"
+        plan = queue.read_record(self.plan)
+        plan["workers"][0]["id"] = private
+        queue.alethe.atomic_write_json(self.plan, plan)
+        self.add("A")
+        self.tick()
+        staged, run, _, _ = self.runner.calls[0]
+        shutil.copyfile(staged, run / "plan.json")
+        self.runner.finish(0, "failed")
+        outcome = run / "workers" / private / "outcome.json"
+        queue.alethe.atomic_write_json(outcome, dict(queue.read_record(outcome), exitCode=7))
+        self.tick()
+        receipt, = self.receipts("A")
+        self.assertNotIn(private, (self.directory / "events.jsonl").read_text())
+        self.assertEqual(receipt["worker_exit_codes"], {receipt["workers"][0]["id"]: 7})
+        journal = self.directory / "queue.json"
+        old = queue.read_record(journal)
+        event = old["tasks"]["A"]["history"][-1]
+        event["workers"][0]["id"] = private
+        event["worker_exit_codes"] = {"second-private-label": 9, private: 7}
+        queue.alethe.atomic_write_json(journal, old)
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory)
+        restored, = self.receipts("A")
+        self.assertEqual(restored["worker_exit_codes"], {"worker-1": 7, "worker-2": 9})
+        self.assertNotIn(private, journal.read_text())
+
+    def test_receipt_counts_observed_worker_usage_only_when_batch_total_is_unavailable(self):
+        state = {"workers": {
+            "a": {"metrics": {"usage": {"inputTokens": 9, "outputTokens": 4, "cacheReadTokens": 20}}},
+            "b": {"metrics": {"usage": {"totalTokens": 7}}},
+            "c": {"metrics": {"usage": {"totalTokens": 1.5}}},
+            "d": {"metrics": {"usage": {"input_tokens": 4, "cached_input_tokens": 5}}},
+        }}
+        self.assertEqual(queue.reported_tokens(state), 20)
+        state["budgetUsage"] = {"reportedTokens": 0}
+        self.assertEqual(queue.reported_tokens(state), 0)
+        self.assertIsNone(queue.reported_tokens({"workers": {"a": {"metrics": {"usage": {"cacheReadTokens": 2}}}}}))
+
+    def test_receipt_rejects_stale_quota_and_estimates_and_distinguishes_worker_exit(self):
+        self.add("A")
+        self.tick()
+        self.runner.finish(0, "failed")
+        _, run_dir, _, _ = self.runner.calls[0]
+        state = queue.read_record(run_dir / "state.json")
+        state["budgetUsage"] = {"reportedTokens": True, "estimatedPromptTokens": 700}
+        queue.alethe.atomic_write_json(run_dir / "state.json", state)
+        outcome = run_dir / "workers/worker/outcome.json"
+        start = queue.alethe.timestamp(state["startedAt"])
+        queue.alethe.atomic_write_json(outcome, {
+            **queue.read_record(outcome), "exitCode": 7, "provider": "codex",
+            "quota": {"provider": "codex", "observedAt": (start - dt.timedelta(seconds=1)).isoformat(),
+                      "windows": {"5h": {"usedPercent": 5, "resetsAt": (start + dt.timedelta(hours=1)).isoformat()}}},
+        })
+        self.tick()
+        receipt, = self.receipts("A")
+        self.assertIsNone(receipt["exit_code"])
+        self.assertEqual(receipt["worker_exit_codes"], {"worker-1": 7})
+        self.assertIsNone(receipt["reported_tokens"])
+        self.assertEqual(receipt["quota_after"], {"5h": None, "week": None})
+
     def test_receipt_records_selected_profile_quota_and_resolved_workers(self):
         self.quota_sample("profile-a", short=(85, 150), weekly=(20, 240))
         self.quota_sample("profile-b", short=(35, 75), weekly=(40, 240))
@@ -1068,6 +1394,20 @@ with (cwd / "child.log").open("wb") as output:
         self.quota_sample("profile-a", short=(99, 150), weekly=(99, 240))
         self.quota_sample("profile-b", short=(52, 75), weekly=(44, 240))
         self.runner.finish(0, "succeeded")
+        handshake = run_dir.parent / "runner.json"
+        queue.alethe.atomic_write_json(handshake, {**queue.read_record(handshake), "exit_code": 0})
+        state = queue.read_record(run_dir / "state.json")
+        state["budgetUsage"] = {"reportedTokens": 42, "estimatedPromptTokens": 999}
+        queue.alethe.atomic_write_json(run_dir / "state.json", state)
+        outcome = run_dir / "workers/worker/outcome.json"
+        observed = queue.alethe.timestamp(state["startedAt"]) + dt.timedelta(seconds=1)
+        window = {"usedPercent": 51, "resetsAt": (observed + dt.timedelta(hours=2)).isoformat()}
+        queue.alethe.atomic_write_json(outcome, {
+            **queue.read_record(outcome), "exitCode": 0, "provider": "codex",
+            "metrics": {"usage": {"outputTokens": 42}},
+            "quota": {"provider": "codex", "source": "private-source", "observedAt": observed.isoformat(),
+                      "windows": {"5h": window, "week": dict(window, usedPercent=True)}},
+        })
         self.tick()
         self.tick()
 
@@ -1076,20 +1416,23 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual(receipt["attempt_id"], dispatch["attempt_id"])
         self.assertEqual(receipt["profile"], dispatch["profile"])
         self.assertRegex(receipt["profile"], r"^codex-[0-9a-f]{16}$")
-        self.assertEqual(receipt["quota_before"], dispatch["quota_before"])
-        self.assertEqual(receipt["quota_before"]["5h"]["remaining_percent"], 65)
-        self.assertEqual(receipt["quota_before"]["week"]["remaining_percent"], 60)
-        self.assertEqual(receipt["quota_after"]["5h"]["remaining_percent"], 48)
-        self.assertEqual(receipt["quota_after"]["week"]["remaining_percent"], 56)
+        self.assertEqual(dispatch["quota_before"]["5h"]["remaining_percent"], 65)
+        self.assertEqual(dispatch["quota_before"]["week"]["remaining_percent"], 60)
+        self.assertEqual(receipt["quota_before"], {"5h": None, "week": None})
+        self.assertEqual(receipt["quota_after"]["5h"]["remaining_percent"], 49)
+        self.assertIsNone(receipt["quota_after"]["week"])
+        self.assertEqual(receipt["reported_tokens"], 42)
+        self.assertEqual(receipt["exit_code"], 0)
+        self.assertEqual(receipt["worker_exit_codes"], {"worker-1": 0})
         self.assertEqual(receipt["duration_seconds"], 2.5)
         self.assertEqual(receipt["workers"], [
-            {"id": "worker", "provider": "codex", "model": "gpt-example", "effort": "high"},
-            {"id": "review", "provider": "claude", "model": None, "effort": None},
-            {"id": "default", "provider": "codex", "model": None, "effort": None},
+            {"id": "worker-1", "provider": "codex", "model": "gpt-example", "effort": "high"},
+            {"id": "worker-2", "provider": "claude", "model": None, "effort": None},
+            {"id": "worker-3", "provider": "codex", "model": None, "effort": None},
         ])
         self.assertEqual(receipt["result"], "succeeded")
         log = (self.directory / "events.jsonl").read_text(encoding="utf-8")
-        for private in ("profile-b", "private-model", "private-prompt", "fake-secret", "Tokens", "run_dir"):
+        for private in ("profile-b", "private-model", "private-prompt", "private-source", "fake-secret", "Tokens", "run_dir"):
             self.assertNotIn(private, log)
 
     def test_receipt_does_not_reuse_old_quota_or_guess_interrupted_duration(self):
@@ -1106,7 +1449,9 @@ with (cwd / "child.log").open("wb") as output:
             output.write(json.dumps(event) + "\n")
         self.tick()
         receipt, = self.receipts("A")
-        self.assertEqual(receipt["quota_before"]["5h"]["remaining_percent"], 90)
+        self.assertEqual(receipt["quota_before"], {"5h": None, "week": None})
+        self.assertIsNone(receipt["reported_tokens"])
+        self.assertIsNone(receipt["exit_code"])
         self.assertEqual(receipt["quota_after"], {"5h": None, "week": None})
         self.assertIsNone(receipt["duration_seconds"])
         self.assertIsNone(receipt["workers"])
@@ -1116,7 +1461,7 @@ with (cwd / "child.log").open("wb") as output:
         self.add("A")
         self.tick()
         self.runner.finish(0, "timed_out")
-        with patch.object(queue, "latest_windows", side_effect=PermissionError("private path")):
+        with patch.object(queue, "latest_windows", side_effect=AssertionError("private path")):
             self.tick()
         receipt, = self.receipts("A")
         self.assertEqual(receipt["quota_after"], {"5h": None, "week": None})
@@ -1216,6 +1561,71 @@ with (cwd / "child.log").open("wb") as output:
     def worker_ids(self):
         return [[w["id"] for w in queue.read_record(plan)["workers"]] for plan, *_ in self.runner.calls]
 
+    def test_partial_receipt_keeps_worker_identity_private_across_restart(self):
+        pending, done = "pending.X9-a", "done_Y7.b"
+        plan = queue.read_record(self.plan)
+        plan["workers"] = [dict(plan["workers"][0], id=name) for name in (pending, done)]
+        queue.alethe.atomic_write_json(self.plan, plan)
+        self.add("A", max_attempts=2)
+        self.tick()
+        folder = self.interrupt_partial(done, exitCode=0)
+        shutil.copyfile(self.runner.calls[0][0], folder / "plan.json")
+        self.memory.return_value = 0
+        self.tick()
+        journal = self.directory / "queue.json"
+        for source in (self.events(), queue.read_record(journal)["tasks"]["A"]["history"]):
+            for name in (pending, done):
+                self.assertNotIn(name, json.dumps(source))
+        receipt, = self.receipts("A")
+        self.assertEqual(receipt["completed_workers"], ["worker-2"])
+        self.assertEqual(receipt["worker_exit_codes"], {"worker-2": 0})
+        output = StringIO()
+        with (patch.object(sys, "argv", ["queue.py", "--dir", str(self.directory), "status"]),
+              redirect_stdout(output)):
+            self.assertEqual(queue.main(), 0)
+        for name in (pending, done):
+            self.assertNotIn(name, output.getvalue())
+        self.memory.return_value = 8192
+        self.tick()
+        self.assertEqual(self.worker_ids(), [[pending, done], [pending]])
+
+    def test_legacy_partial_receipt_migrates_once_and_resumes_with_original_id(self):
+        self.multi_plan()
+        self.interrupt_partial("w1")
+        self.memory.return_value = 0
+        self.tick()
+        journal = self.directory / "queue.json"
+        data = queue.read_record(journal)
+        task = data["tasks"]["A"]
+        del task["completed_by_attempt"]
+        task["attempt"]["completed_workers"] = ["w1"]
+        receipt, = [e for e in task["history"] if "result" in e]
+        del receipt["completed_workers_anonymized"]
+        receipt["completed_workers"] = ["w1"]
+        queue.alethe.atomic_write_json(journal, data)
+        (self.directory / "events.jsonl").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        task = self.tasks()["A"]
+        self.assertNotIn("completed_workers", task["attempt"])
+        for source in (self.events(), task["history"]):
+            self.assertNotIn("w1", json.dumps(source))
+        self.memory.return_value = 8192
+        self.tick()
+        self.assertEqual(self.worker_ids(), [["w0", "w1"], ["w0"]])
+
+    def test_partial_receipt_labels_cannot_replace_missing_private_evidence(self):
+        self.multi_plan()
+        self.interrupt_partial("w1")
+        self.memory.return_value = 0
+        self.tick()
+        journal = self.directory / "queue.json"
+        data = queue.read_record(journal)
+        del data["tasks"]["A"]["completed_by_attempt"]
+        queue.alethe.atomic_write_json(journal, data)
+        self.memory.return_value = 8192
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertIn("review completed workers", self.tasks()["A"]["reason"])
+
     def test_replan_accumulates_success_across_crashes_and_quota(self):
         self.multi_plan(3)
         first = self.interrupt_partial("w0", status="running")
@@ -1226,7 +1636,8 @@ with (cwd / "child.log").open("wb") as output:
         self.tick()
         self.assertEqual(self.worker_ids(), [["w0", "w1", "w2"], ["w1", "w2"], ["w1", "w2"], ["w2"]])
         self.assertEqual([(r["attempt_id"], r["completed_workers"]) for r in self.receipts("A")
-                          if r["result"] == "interrupted"], [(first.parent.name, ["w0"]), (last.parent.name, ["w1"])])
+                          if r["result"] == "interrupted"], [(first.parent.name, ["worker-1"]),
+                                                           (last.parent.name, ["worker-1"])])
         self.assertEqual(self.tasks()["B"]["state"], "queued")
         self.runner.finish(3, "succeeded")
         self.tick()
@@ -2677,6 +3088,10 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.assertEqual(receipt["attempt_id"], first["attempt_id"])
         self.assertNotEqual(receipt["attempt_id"], second["attempt_id"])
         self.assertNotEqual(receipt["profile"], second["profile"])
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertEqual([(r["attempt"], r["dispatch_number"]) for r in self.receipts("A")],
+                         [(1, 1), (1, 2)])
 
     def test_dispatch_environment_removes_key_and_preserves_worker_guard(self):
         profile = self.root / "profile-a"
@@ -2740,6 +3155,7 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
         self.assertEqual(identity["pid"], queue.read_record(run_dir / "state.json")["runnerPid"])
         self.assertGreater(identity["birth"], 0)
         self.assertIs(identity["job_empty"], True)
+        self.assertEqual(identity["exit_code"], 0)
         self.assertIsNone(queue.windows_process_birth(int((run_dir / "child").read_text())))
         with queue.queue_lock(self.directory):
             queue.Queue(self.directory).tick(gates_only=True)
