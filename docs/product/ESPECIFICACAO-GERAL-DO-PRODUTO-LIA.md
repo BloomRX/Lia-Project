@@ -6,6 +6,8 @@
 
 ## 1. Visão do produto
 
+**Nome oficial: Lia.** Project, Desktop e Waifu são identificadores técnicos de repositório, não nomes de produtos independentes. Launcher e Stage são componentes do mesmo aplicativo. O perfil original da personagem e sua experiência de assistente são o padrão; a pessoa usuária pode escolher e editar personagem, nome, voz, personalidade e comportamentos.
+
 A Lia deve ser uma assistente de desktop acessível a pessoas não técnicas, com identidade visual e comportamento próprios. O usuário deve conseguir instalar, configurar, conversar e personalizar a Lia sem precisar entender detalhes internos de provedores, runtimes, dependências ou modelos.
 
 O produto deve combinar:
@@ -63,8 +65,8 @@ conforme o escopo de distribuição.
 - O Stage deve ser um componente próprio do produto Lia, com fronteira definida entre visual, estado da personagem, conversa e runtime de IA.
 - O Launcher deve poder iniciar, observar, reiniciar e encerrar o Stage com resultados explícitos e sem processos órfãos.
 - O modo atual inspirado no Tamagotchi pode continuar como opção durante a transição, se for mantido e validado.
-- **Modo livre/multimonitor:** ideia de produto já registrada, mas ainda precisa de especificação detalhada. Definir movimento, limites de tela, troca de monitor, DPI/escalas diferentes, múltiplos monitores, recuperação após desconectar monitor, interação com janelas, pausa/retorno e persistência da preferência.
-- A escolha de modo de presença deve ser clara, persistente e reversível; não impor o modo livre a quem prefere o comportamento tradicional.
+- **Modo livre/multimonitor:** desenvolver locomoção natural sobre a base de presença existente, incluindo limites, DPI, áreas úteis, janelas elegíveis, ancoragem e recuperação. A direção deseja caminhar entre monitores, escalar janelas e sentar nas bordas quando houver geometria e clipes válidos, e acompanhar o cursor somente próximo. As atividades são opcionais e independentes do modo de presença. O [anexo State Tree](../architecture/LIA-STATE-TREE.md) propõe contratos e provas; implementação e qualidade visual continuam pendentes.
+- A escolha de modo de presença deve ser clara, persistente e reversível; não impor o modo livre a quem prefere o comportamento tradicional. Iniciativa contextual é o padrão da assistente, mas cada atividade espontânea pode ser desativada, inclusive usando apenas idle e fala. Controles manuais são opcionais para quem prefere Tamagotchi. A árvore de comportamento local terá edição avançada opcional, sem autorizar ações fora da política.
 - Aparência, animações e interações da Lia devem ter identidade própria. Não declarar uma aparência canônica antes de escolher e validar os assets e suas licenças.
 
 ### 2.6 Voz e interação por microfone
@@ -79,7 +81,8 @@ conforme o escopo de distribuição.
 
 - Oferecer presets de personalidade com descrições compreensíveis do efeito esperado.
 - Quando tecnicamente possível, permitir prévia antes de aplicar e voltar ao padrão.
-- Distinguir personalidade (tom e comportamento) de aparência (modelo, roupa, expressão, animação).
+- Distinguir identidade ativa, personalidade (tom e comportamento), estado contextual e aparência (modelo, roupa, expressão, animação). O padrão Tsundere reage com o seu estilo, sem impedir tarefas legítimas de assistente; trabalho e ajuda podem ser mais sérios, entretenimento mais descontraído. A pessoa usuária pode editar/restaurar o perfil.
+- Lia 2D e 3D são representações da mesma personagem e devem ter corpo inteiro para locomoção. Um armário de roupas, penteados e acessórios compatíveis pode ser utilizado manualmente ou por escolha contextual da personagem, conforme preferência; trocar não altera identidade. Assets/clipes são autorados em Forge e reproduzidos via Avatar; a Lia escolhe quando e onde agir.
 - Preservar a escolha do usuário e não reescrever histórico ou preferências ao trocar um preset.
 - Os controles atuais são parciais; a experiência completa de traços, presets e prévia ainda precisa ser projetada e validada.
 
@@ -89,11 +92,11 @@ conforme o escopo de distribuição.
 - Pedir consentimento claro antes de habilitar capacidades sensíveis; disponibilizar desligamento fácil.
 - Mostrar quais ferramentas foram usadas em uma ação quando isso for relevante para compreensão e confiança.
 - Uma ferramenta só é considerada funcional quando o ciclo completo — decisão do modelo, validação de argumentos, execução, retorno e tratamento de falhas — estiver testado; transporte ou schema isolados não bastam.
-- Não habilitar integração externa por padrão sem explicar dados enviados, permissões e implicações.
+- Não habilitar integração externa por padrão sem explicar dados enviados, permissões e implicações. Iniciativa de presença e reações locais não concedem autoridade de agir no computador. Ações assistivas reais são autorizadas e verificáveis; a Lia pode oferecer companhia, conselhos contextuais e sugestões sem exigir chamada contínua de IA. Contexto de tela, áudio, jogos ou calls exige sinais autorizados e permite silenciar/pausar individualmente.
 
 ### 2.9 Histórico, memória, sincronização e privacidade
 
-- Distinguir histórico de conversas, preferências persistentes e memória semântica. Não prometer memória semântica enquanto ela não estiver implementada e validada.
+- Distinguir histórico de conversas, contexto temporário, preferências persistentes, memória episódica/semântica/procedural/autobiográfica, de projetos e referências. A Lia deve retomar informações autorizadas com continuidade e proveniência, corrigir, reconhecer conflito e esquecer. Evoluir a memória V2.1 existente por migrações e avaliação, não por substituição não medida. Não prometer memória semântica enquanto não estiver implementada e validada. [Anexo técnico com contratos e bancada](../architecture/LIA-MEMORY-EVOLUTION.md).
 - Explicar onde os dados ficam armazenados e quais recursos os enviam a serviços externos.
 - Sincronização deve declarar claramente quais dados sincroniza e como trata imagens, anexos, conflitos e falhas.
 - Fornecer formas compreensíveis de limpar ou exportar dados quando esses recursos forem implementados.
@@ -174,7 +177,7 @@ Esta ordem é uma proposta inicial para evitar dispersão; não substitui as fas
 ### P2 — Expansão controlada
 1. Novos mecanismos de voz, incluindo opções locais e aceleração AMD/Vulkan apenas após benchmarks reproduzíveis.
 2. Compreensão direta de áudio, se houver modelo compatível e benefício comprovado.
-3. Memória semântica, exportação e sincronização ampliada, somente após decisões explícitas de privacidade e comportamento.
+3. Memória semântica, exportação e sincronização ampliada, somente após decisões explícitas de privacidade e comportamento. As fatias de fundação da memória e da State Tree podem ser preparadas antes das integrações visuais completas, conforme os anexos técnicos; não antecipar release nem dependências.
 4. Mais integrações e ferramentas, com permissões, maturidade e falhas documentadas.
 5. Melhorias contínuas de animação, interação e suporte a múltiplos monitores.
 

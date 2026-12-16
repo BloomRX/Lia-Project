@@ -63,6 +63,8 @@ modelo e a rota HTTPS com requisição simulada.
 
 ## 1. Visão: uma inteligência digital pessoal
 
+**Direção de produto (16/12/2026):** o nome do aplicativo é Lia; Project, Desktop e Waifu são identificadores técnicos de repositórios, não produtos diferentes. Launcher e Stage são componentes. O padrão é iniciativa contextual dentro dos limites do usuário; atividades de companhia são opcionais, inclusive idle + fala. Persona Tsundere é o perfil original, não um impedimento à assistência legítima. As mesmas capacidades semânticas servem a personagens 2D e 3D.
+
 A Lia deve evoluir para uma inteligência digital pessoal persistente: uma presença com identidade reconhecível, personalidade consistente, memória controlável, percepção contextual e capacidade de raciocinar, planejar, decidir e agir por ferramentas autorizadas.
 
 A experiência pode parecer a de uma companheira digital viva: conversa, continuidade, lembranças factuais, acompanhamento de projetos, percepção do contexto permitido, estados expressivos simulados e iniciativa dentro dos limites escolhidos pelo usuário. Isso descreve uma meta de experiência e arquitetura; **não afirma consciência, sentimentos humanos ou vida biológica**.
@@ -157,6 +159,8 @@ O modelo recebe uma representação contextual da identidade e personalidade, ma
 
 ## 5. Sistema de memória
 
+O [anexo de evolução da memória](LIA-MEMORY-EVOLUTION.md) detalha a migração do V2.1 publicado, contratos, recuperação, proveniência, retenção e bancada de avaliação. É proposta técnica, não uma segunda fonte de visão nem implementação validada.
+
 Memória é capacidade de primeira classe. Não é sinônimo de histórico de chat, janela de contexto, RAG ou memória interna de um modelo.
 
 ### 5.1 Tipos desejados
@@ -194,6 +198,8 @@ Cada item deve guardar, conforme aplicável: origem/autor, timestamp e validade,
 O usuário deve poder inspecionar, corrigir, exportar, restringir, pausar e excluir memórias, além de entender por que foram recuperadas. Exclusão deve alcançar índices, caches e derivados conforme política documentada. Memória pessoal não deve ser enviada integralmente a provider ou agente por conveniência.
 
 ## 6. Decisão, planejamento e autonomia
+
+O [anexo State Tree](LIA-STATE-TREE.md) propõe comportamento local orientado a eventos: regiões independentes de contexto, interação, corpo, expressão e aparência, escolha dentro de guardas e políticas, edição avançada opcional. Ele mantém o ciclo cognitivo para pedidos e sugestões significativas, e exige autorização separada para ações reais.
 
 A Decision Engine separa decisão conversacional, pesquisa, técnica, operacional, financeira, privacidade, ação externa/física, memória e delegação.
 
@@ -281,11 +287,12 @@ Downloads sob demanda devem informar tamanho, licença, origem, hash, espaço e 
 
 Projetos independentes integram-se por APIs, contratos e artefatos versionados, não por acoplamento de diretórios.
 
-- **Lia-Project:** produto desktop, identidade, experiência, memória pessoal, decisão, presença, permissões e runtime.
-- **Lia Agent Hub:** agentes, skills, ferramentas, MCP e orquestração.
+- **Lia:** produto desktop (identificadores de repositório Lia Project/Desktop/Waifu), identidade, experiência, memória pessoal, decisão, comportamento, presença, permissões e runtime. Launcher/Stage são componentes, não novos produtos.
+- **Lia Agent Hub:** agentes, skills, ferramentas, MCP e orquestração; Conductor é evolução proposta, não presumir migração realizada.
 - **Lia Research:** evidência e estudos; não é runtime nem aprovação automática.
 - **Lia Model Lab:** catálogo e avaliação de modelos, pesos e providers.
-- **Lia Forge:** assets e pipelines visuais.
+- **Lia Forge:** autoria de assets e pipelines visuais, rigs, roupas, acessórios e clipes.
+- **Lia Avatar:** SDK de reprodução 2D/3D, deformações, expressões e animações consumidas pela Lia; não duplicar autoria.
 - **Lia Studio:** criação/produção conforme escopo próprio.
 
 Contratos declaram versão, ownership, autenticação, dados, falhas e compatibilidade. Falha de produto auxiliar não compromete a base da Lia.
@@ -313,6 +320,8 @@ Estados permitidos: VISION, RESEARCH, PROPOSED, PLANNED, PARTIAL, IMPLEMENTED, P
 ## 18. Relação com documentos existentes
 
 - [Especificação Geral do Produto](../product/ESPECIFICACAO-GERAL-DO-PRODUTO-LIA.md): intenção, UX, prioridades e critérios.
+- [Evolução da memória](LIA-MEMORY-EVOLUTION.md): detalhamento de §5, migração e avaliação.
+- [State Tree](LIA-STATE-TREE.md): detalhamento de §3/4/6/8/12, autonomia contextual e presença, com execução real separada.
 - [Arquitetura do Stage](LIA-STAGE-ARCHITECTURE.md): fronteiras e ciclo de vida; respeitar seus limites não implementados.
 - [Auditoria de consumo do Agent Hub](LIA-AGENT-CONSUMPTION-AUDIT.md): evidência da integração existente.
 - [Runtime de providers](../design/LIA-PROVIDER-RUNTIME.md): implementação e limites atuais.

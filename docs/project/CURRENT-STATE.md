@@ -2,6 +2,8 @@
 
 ## 0. Estado agora
 
+- **Direção documental da memória e State Tree (16/12/2026, PROPOSED).** [Evolução de memória](../architecture/LIA-MEMORY-EVOLUTION.md) e [State Tree](../architecture/LIA-STATE-TREE.md) detalham os próximos contratos da Lia e complementam a arquitetura cognitiva e especificação geral. Pino inspecionado `0e1a3bf0`; candidato Windows local a reconciliar. Autonomia contextual com controles opcionais, personalidade útil e memória robusta são direção, não capacidades novas aprovadas. Nenhum código, build ou gate de produto executado neste incremento documental. Implemente por fatias após review, sem desviar Forge/Avatar/Hub.
+
 - **CI/CD local-first (candidato).** `AGENTS.md`, Alethe e `lia-agent-orchestration` passam a apontar para a [política do Lia Agent Hub](https://github.com/BloomRX/Lia-AgentHub/blob/5cc4064e136f4437170054f71d840dd9996958c1/docs/operations/LOCAL-FIRST-CI-CD.md) (revisão `5cc4064`, PR #11 em revisão). O workflow nativo cancela o run anterior da mesma PR; jobs e checks não mudaram. Repositório público: continua nos runners padrão do GitHub; nenhum runner próprio.
 
 - **O avatar pode voltar sozinho.** A cada reinício eram dois passos para ter a Presença de volta (abrir a seção Avatar e clicar em mostrar). Há agora a opção “Mostrar o avatar lembrado ao abrir a conversa”, desligada por padrão, guardada neste perfil e desmarcada ao esquecer o avatar. A prévia só é montada se a seção for aberta; uma falha não afeta o chat. Verificado com o gate nativo de presença no Electron deste computador, ligando, reiniciando, desligando e reiniciando.
