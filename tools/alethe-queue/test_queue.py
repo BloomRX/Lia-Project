@@ -73,11 +73,13 @@ class FakeRunner:
     def drained(self, call):
         self.publish(call, job_empty=True)
 
-    def finish(self, call, status, failure_kind=None):
+    def finish(self, call, status, failure_kind=None, source="auto"):
         _, run_dir, _, pid = self.calls[call]
         self.births.pop(pid)
+        if source == "auto":
+            source = "closing_event" if failure_kind == "rate_limited" else None
         queue.alethe.atomic_write_json(run_dir / "workers/worker/outcome.json", {
-            "status": status, "failureKind": failure_kind,
+            "status": status, "failureKind": failure_kind, "failureSource": source,
         })
         state = queue.read_record(run_dir / "state.json")
         state["status"] = "done" if status == "succeeded" else "failed"
@@ -1573,6 +1575,157 @@ sys.exit(q.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), *
         self.assertEqual(self.tasks()["A"]["state"], "timeout")
         self.assertEqual(len(self.runner.calls), 1)
 
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_explicit_recover_releases_an_unconfirmed_result_without_calling_it_success(self):
+        plan = queue.read_record(self.plan)
+        plan["workers"].append({**plan["workers"][0], "id": "second"})
+        queue.write_queue_state(self.plan, plan)
+        self.add("A", heavy=True)
+        self.add("B", depends_on=["A"])
+        self.tick()
+        run = self.runner.calls[0][1]
+        queue.alethe.atomic_write_json(run / "workers/worker/outcome.json", {"status": "succeeded"})
+        state = queue.read_record(run / "state.json")
+        state["workers"] = {"worker": {"status": "succeeded"}, "second": {"status": "running"}}
+        queue.alethe.atomic_write_json(run / "state.json", state)
+        self.runner.births.clear()
+        with simulated_restart():
+            for _ in range(2):
+                self.tick()
+            self.assertEqual(self.tasks()["A"]["state"], "running")  # automatic recovery still refuses
+            self.assertFalse(self.receipts("A"))
+            with queue.queue_lock(self.directory):
+                queue.Queue(self.directory).recover("A", run.parent.name)
+        task = self.tasks()["A"]
+        self.assertEqual((task["state"], task["attempts"]), ("interrupted", 1))
+        self.assertEqual(task["retry_from"], str(run))
+        self.assertFalse((self.directory / "heavy.lock").exists())
+        receipt, = self.receipts("A")
+        self.assertEqual(receipt["result"], "interrupted")
+        self.assertEqual(receipt["decision"], "explicit")
+        self.assertNotEqual(self.tasks()["B"]["state"], "succeeded")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_explicit_recover_releases_a_result_file_without_outcome(self):
+        self.add("A")
+        self.tick()
+        run = self.runner.calls[0][1]
+        (run / "workers/worker").mkdir(parents=True)
+        (run / "workers/worker/result.md").write_text("", encoding="utf-8")
+        self.runner.births.clear()
+        with simulated_restart():
+            self.tick()
+            self.assertEqual(self.tasks()["A"]["state"], "running")
+            with queue.queue_lock(self.directory):
+                queue.Queue(self.directory).recover("A", run.parent.name)
+        self.assertEqual(self.tasks()["A"]["state"], "interrupted")
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_plan_that_provably_never_ran_is_not_charged_and_has_its_own_limit(self):
+        self.add("A", max_attempts=2)
+        self.add("B", depends_on=["A"])
+        launched = []
+
+        def launch(plan, run_dir, profile):
+            launched.append(plan)
+            run_dir.mkdir()
+
+        for _ in range(14):
+            with queue.queue_lock(self.directory):
+                queue.Queue(self.directory).tick(launch=launch)
+            task = self.tasks()["A"]
+            if task["state"] == "running":
+                folder = Path(task["run_dir"]).parent
+                # What the real guard writes once it saw the Job empty after a supervisor that never started a runner.
+                queue.write_queue_state(folder / "guard.json", {"attempt_id": folder.name, "job_empty": True})
+                self.assertFalse((folder / "runner.json").exists())
+            self.assertEqual(task["attempts"], 1 if task["state"] == "running" else 0)
+        self.assertEqual(len(launched), queue.DISPATCH_RETURN_LIMIT)
+        self.assertEqual((task["state"], task["dispatch_returns"], task["attempts"]),
+                         ("blocked", queue.DISPATCH_RETURN_LIMIT, 0))
+        self.assertIn("unblock A", task["reason"])
+        self.assertIsNone(task["retry_from"])
+        self.assertEqual(self.tasks()["B"]["state"], "blocked")
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).block("A", False)
+        self.assertEqual((self.tasks()["A"]["state"], self.tasks()["A"]["dispatch_returns"]), ("queued", 0))
+
+    def test_dispatch_interrupted_before_authorization_has_its_own_limit(self):
+        self.add("A")
+        self.add("B", profile="profile-b")
+        launched = []
+
+        def die(plan, run_dir, profile):
+            if profile.name == "profile-b":
+                return self.runner.launch(plan, run_dir, profile)
+            launched.append(plan)
+            raise KeyboardInterrupt
+
+        for _ in range(9):
+            try:
+                with queue.queue_lock(self.directory):
+                    queue.Queue(self.directory).tick(die, self.runner.births.get)
+            except KeyboardInterrupt:
+                pass
+        task = self.tasks()["A"]
+        self.assertEqual(len(launched), queue.DISPATCH_RETURN_LIMIT)
+        self.assertEqual((task["state"], task["attempts"], task["dispatch_returns"]),
+                         ("blocked", 0, queue.DISPATCH_RETURN_LIMIT))
+        self.assertIn("unblock A", task["reason"])
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+
+    def test_worker_closed_by_the_system_is_an_interruption_not_a_verdict(self):
+        cases = (("exit", 3221225786), ("exit", 1073807364), ("exit", 3221225786 - 2 ** 32), ("break", None))
+        for index, (kind, code) in enumerate(cases):
+            with self.subTest(kind=kind, code=code):
+                name = f"A{index}"
+                self.add(name, f"profile-{index}")
+                self.add(f"B{index}", f"profile-{index}", depends_on=[name])
+                self.tick()
+                call = len(self.runner.calls) - 1
+                run = self.runner.calls[call][1]
+                if kind == "exit":
+                    self.runner.finish(call, "failed", "error")
+                    outcome = queue.read_record(run / "workers/worker/outcome.json")
+                    queue.alethe.atomic_write_json(run / "workers/worker/outcome.json", {**outcome, "exitCode": code})
+                else:  # the runner took Ctrl+Break: batch interrupted, worker stopped
+                    self.runner.finish(call, "stopped", "stopped")
+                    state = queue.read_record(run / "state.json")
+                    queue.alethe.atomic_write_json(run / "state.json", {**state, "status": "interrupted"})
+                self.tick()
+                task = self.tasks()[name]
+                # Resumed on the same pass, with the first attempt charged and pointed to.
+                self.assertEqual((task["state"], task["attempts"]), ("running", 2))
+                self.assertEqual(task["retry_from"], str(run))
+                self.assertNotEqual(self.tasks()[f"B{index}"]["state"], "blocked")
+                self.assertEqual(len(self.runner.calls), call + 2)
+
+    def test_ordinary_nonzero_exit_is_still_a_final_failure(self):
+        self.add("A")
+        self.add("B", depends_on=["A"])
+        self.tick()
+        run = self.runner.calls[0][1]
+        self.runner.finish(0, "failed", "error")
+        outcome = queue.read_record(run / "workers/worker/outcome.json")
+        queue.alethe.atomic_write_json(run / "workers/worker/outcome.json", {**outcome, "exitCode": 1})
+        self.tick()
+        self.tick()
+        self.assertEqual((self.tasks()["A"]["state"], self.tasks()["B"]["state"]), ("failed", "blocked"))
+
+    def test_final_state_without_the_dispatched_workers_does_not_release_dependents(self):
+        self.add("A")
+        self.add("B", depends_on=["A"])
+        self.tick()
+        run = self.runner.calls[0][1]
+        state = queue.read_record(run / "state.json")
+        state.update(status="done", workers={})
+        queue.alethe.atomic_write_json(run / "state.json", state)
+        self.runner.births.clear()
+        self.runner.drained(0)
+        self.tick()
+        self.assertEqual((self.tasks()["A"]["state"], self.tasks()["B"]["state"]), ("running", "queued"))
+        self.assertFalse(self.receipts("A"))
+
     def test_recovery_interrupted_summary_cannot_replace_missing_final_outcome(self):
         self.add("A")
         self.add("B", depends_on=["A"])
@@ -2092,9 +2245,17 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.assertTrue((self.directory / "heavy.lock").exists())
         return folder.name
 
-    def recover_guarded(self, token):
+    def recover_guarded(self, token, *, never_ran=False):
         with queue.queue_lock(self.directory), patch.object(queue, "gate_revision", side_effect=AssertionError):
             queue.Queue(self.directory).recover("A", token)
+        if never_ran:
+            # No runner ever existed: the attempt is given back, not charged and not resumed.
+            task = self.tasks()["A"]
+            self.assertEqual((task["state"], task["attempts"], task["retry_from"]), ("queued", 0, None))
+            self.assertEqual(task["attempt"]["cleanup"], "empty")
+            self.assertFalse((self.directory / "heavy.lock").exists())
+            self.assertFalse(self.receipts("A"))
+            return
         self.assertEqual(self.tasks()["A"]["state"], "interrupted")
         self.assertEqual(self.tasks()["A"]["attempt"]["cleanup"], "empty")
         self.assertFalse((self.directory / "heavy.lock").exists())
@@ -2151,7 +2312,7 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.assertIn(b"timed out waiting", guard.stderr.read())
         self.assertFalse((folder / "runner.json").exists())
         self.tick()
-        self.recover_guarded(folder.name)
+        self.recover_guarded(folder.name, never_ran=True)
 
     @unittest.skipUnless(os.name == "nt", "Windows Job Object")
     def test_recovery_orphan_lock_requires_matching_guard_and_preserves_replacement(self):
@@ -2702,11 +2863,108 @@ with q.queue_lock(Path(sys.argv[2])):
         self.tick()
         self.runner.finish(0, "failed", "rate_limited")
         self.tick()
-        self.assertEqual(self.tasks()["A"]["state"], "queued")
+        # Work may have been done before the account ran out: pending as a resumption, not as a fresh start.
+        self.assertEqual(self.tasks()["A"]["state"], "interrupted")
         self.assertEqual(self.tasks()["A"]["attempts"], 0)
         journal = json.loads((self.directory / "queue.json").read_text(encoding="utf-8"))
         self.assertEqual(len(journal["quota_backoff"]), 1)
         self.assertEqual(len(self.runner.calls), 1)
+
+    def test_exhaustion_not_named_by_the_closing_event_is_an_ordinary_failure(self):
+        for source in (None, "stderr"):
+            with self.subTest(source=source):
+                self.runner.calls.clear()
+                self.add(f"S{source}", max_attempts=1)
+                self.tick()
+                self.runner.finish(len(self.runner.calls) - 1, "failed", "rate_limited", source=source)
+                self.tick()
+                task = self.tasks()[f"S{source}"]
+                self.assertEqual((task["state"], task["attempts"]), ("failed", 1))
+        journal = json.loads((self.directory / "queue.json").read_text(encoding="utf-8"))
+        self.assertFalse(journal.get("quota_backoff"))
+
+    def exhaust_cycle(self, current, minutes=121):
+        """The running task works, the account runs out, the pass returns it, the backoff expires."""
+        self.tick()
+        index = len(self.runner.calls) - 1
+        self.runner.finish(index, "failed", "rate_limited")
+        self.tick()
+        current[0] += dt.timedelta(minutes=minutes)
+
+    def test_account_exhaustion_returns_are_limited_per_task_and_survive_restarts(self):
+        self.add("A", max_attempts=2)
+        current = [dt.datetime.now(dt.timezone.utc)]
+        with patch.object(queue.dt, "datetime", self.frozen_clock(current)):
+            for _ in range(3):
+                self.exhaust_cycle(current)
+            self.tick()
+            task = self.tasks()["A"]
+            self.assertEqual(len(self.runner.calls), 3)
+            self.assertEqual((task["state"], task["attempts"], task["quota_returns"]), ("blocked", 0, 3))
+            self.assertIn("3 vezes", task["reason"])
+            self.assertIn("unblock A", task["reason"])
+            current[0] += dt.timedelta(days=2)
+            self.tick()
+            self.assertEqual(len(self.runner.calls), 3)
+            with queue.queue_lock(self.directory):
+                queue.Queue(self.directory).block("A", False)
+            task = self.tasks()["A"]
+            self.assertEqual((task["state"], task["quota_returns"]), ("interrupted", 0))
+            self.tick()
+            self.assertEqual(len(self.runner.calls), 4)
+
+    def resume_text(self, call):
+        return queue.read_record(self.runner.calls[call][0])["workers"][0]["task"]
+
+    def test_run_after_exhaustion_receives_checkpoint_and_the_latest_attempt(self):
+        self.add("A", max_attempts=3)
+        current = [dt.datetime.now(dt.timezone.utc)]
+        with patch.object(queue.dt, "datetime", self.frozen_clock(current)):
+            self.tick()
+            first = self.runner.calls[0][1]
+            self.assertNotIn("Retomada", queue.read_record(self.runner.calls[0][0])["workers"][0].get("task", ""))
+            self.runner.finish(0, "failed", "rate_limited")  # worked, then the account ran out
+            self.tick()
+            self.assertEqual(self.tasks()["A"]["state"], "interrupted")
+            current[0] += dt.timedelta(minutes=121)
+            self.tick()
+            text = self.resume_text(1)
+            self.assertIn(str(self.checkpoint), text)
+            self.assertIn(str(first), text)
+            second = self.runner.calls[1][1]
+            self.runner.births.clear()
+            self.runner.drained(1)  # an interruption, then exhaustion again
+            self.tick()
+            self.runner.finish(2, "failed", "rate_limited")
+            self.tick()
+            current[0] += dt.timedelta(minutes=121)
+            self.tick()
+        text = self.resume_text(3)
+        self.assertIn(str(self.runner.calls[2][1]), text)
+        self.assertNotIn(str(second), text)
+        self.assertEqual(self.tasks()["A"]["attempts"], 2)
+
+    def test_task_returned_for_exhaustion_waits_behind_the_others_for_the_same_account(self):
+        self.add("A")
+        self.add("B")
+        current = [dt.datetime.now(dt.timezone.utc)]
+        with patch.object(queue.dt, "datetime", self.frozen_clock(current)):
+            self.exhaust_cycle(current)
+            self.tick()
+            self.assertEqual([event["id"] for event in self.dispatches()], ["A", "B"])
+            self.runner.finish(1, "succeeded")
+            self.tick()
+            self.assertEqual([event["id"] for event in self.dispatches()], ["A", "B", "A"])
+
+    def test_old_queue_without_return_counters_still_runs(self):
+        self.add("A")
+        path = self.directory / "queue.json"
+        saved = queue.read_record(path)
+        self.assertNotIn("quota_returns", saved["tasks"]["A"])
+        self.tick()
+        self.runner.finish(0, "failed", "rate_limited")
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["quota_returns"], 1)
 
     def test_quota_refusal_backs_off_across_ticks_and_tasks_for_same_profile(self):
         self.add("A")

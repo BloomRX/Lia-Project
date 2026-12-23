@@ -49,6 +49,28 @@ class BudgetTests(unittest.TestCase):
      out.write_text(noise+"\n"+json.dumps({"type":"turn.failed","error":{"message":message}})+"\n",encoding="utf-8")
      status,text,_,error=a.classify_result("custom",output_format,out,result,1,False)
      self.assertEqual(status,"failed");self.assertEqual(a.classify_failure(status,error,err,text,False)[0],expected)
+ def test_words_outside_the_closing_event_never_name_an_exhausted_account(self):
+  import json,tempfile
+  noise="rg quota_backoff queue.py: usage limit, 429, rate limit, out of credits"
+  closing=lambda message:json.dumps({"type":"turn.failed","error":{"message":message}})+"\n"
+  cases=(("stderr","stream disconnected before completion","error",None),("result","stream disconnected before completion","error",None),
+   ("stderr","You've hit your usage limit. Account org-123 try again later.","rate_limited","closing_event"),
+   ("none","Your workspace is out of credits.","rate_limited","closing_event"))
+  for where,message,expected,source in cases:
+   with self.subTest(where=where,message=message),tempfile.TemporaryDirectory() as directory:
+    path=Path(directory);out=path/"stdout.log";result=path/"result.md";err=path/"stderr.log"
+    out.write_text(closing(message),encoding="utf-8");err.write_text(noise if where=="stderr" else "",encoding="utf-8")
+    result.write_text(noise if where=="result" else "",encoding="utf-8")
+    status,text,_,error=a.classify_result("custom","jsonl",out,result,1,False)
+    kind=a.classify_failure(status,error,err,text,False)[0]
+    self.assertEqual(kind,expected);self.assertEqual(a.failure_source(kind,error),source)
+    self.assertNotIn("org-123",error);self.assertNotIn("Account",error)
+ def test_other_executors_without_the_closing_event_are_never_account_exhaustion(self):
+  import tempfile
+  with tempfile.TemporaryDirectory() as directory:
+   path=Path(directory);err=path/"stderr.log";err.write_text("429 too many requests, rate limit",encoding="utf-8")
+   kind=a.classify_failure("failed","worker returned error_during_execution",err,"usage limit",False)[0]
+   self.assertEqual(kind,"error");self.assertIsNone(a.failure_source(kind,"worker returned error_during_execution"))
  @unittest.skipUnless(sys.platform=="win32","Windows process-tree gate")
  def test_cancel_terminates_owned_parent_and_descendant(self):
   import ctypes,subprocess,tempfile

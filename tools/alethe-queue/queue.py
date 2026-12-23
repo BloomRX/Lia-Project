@@ -1504,6 +1504,13 @@ def select_profile(task, cost, now, busy, quota_blocked, samples, backoff, label
     return (profile, selection), None
 
 
+# How many times the account may run out in the middle of one task before it stops waiting
+# its turn. Each return costs a real account window.
+QUOTA_RETURN_LIMIT = 3
+# Returns of a dispatch that never started a runner (pass interrupted, supervisor refused).
+DISPATCH_RETURN_LIMIT = 5
+
+
 class ReservePlanError(ValueError):
     pass
 
@@ -1741,8 +1748,11 @@ def run_plan_process(mode, plan, policy, inherited_job=None):
 
 
 def finished_state(outcomes):
-    # quota_low: refused before starting. rate_limited: the account ran out while working.
-    if all(item.get("failureKind") in ("quota_low", "rate_limited") for item in outcomes):
+    # quota_low: refused before starting. rate_limited: the account ran out while working,
+    # which only the provider's closing event may say. Words found elsewhere are an ordinary failure.
+    if all(item.get("failureKind") == "quota_low"
+           or item.get("failureKind") == "rate_limited" and item.get("failureSource") == "closing_event"
+           for item in outcomes):
         return "quota"
     if any(item.get("status") in ("timeout", "timed_out") for item in outcomes):
         return "timeout"
@@ -1752,6 +1762,18 @@ def finished_state(outcomes):
            and item.get("workerStatus") not in ("BLOCKED", "NEEDS_CONTEXT") for item in outcomes):
         return "succeeded"
     return "failed"
+
+
+# STATUS_CONTROL_C_EXIT and DBG_TERMINATE_PROCESS, also as signed values: what a codex closed by the
+# system (shutdown, logoff, console close) leaves behind. That is an interruption, not a verdict.
+SYSTEM_STOP_EXITS = (3221225786, 1073807364, 3221225786 - 2 ** 32)
+
+
+def stopped_by_system(outcomes, batch_status):
+    def hit(item):
+        return (item.get("status") == "stopped" and batch_status == "interrupted"
+                or item.get("status") == "failed" and item.get("exitCode") in SYSTEM_STOP_EXITS)
+    return bool(outcomes) and all(hit(item) for item in outcomes)
 
 
 def safe_model(model):
@@ -2103,6 +2125,21 @@ class Queue:
             task["attempts"] -= 1
             state = "interrupted" if task["retry_from"] else "queued"
             reason = "runner quota"
+            exhausted = run_state is not None and any(
+                isinstance(item, dict) and item.get("failureKind") == "rate_limited"
+                for item in run_state.get("workers", {}).values())
+            if exhausted:
+                # Only an account that ran out mid-run counts; a refusal before starting costs nothing.
+                task["quota_returns"] = task.get("quota_returns", 0) + 1
+                # Behind the others waiting for the same account, even in the next passes.
+                task["quota_return_seq"] = self.event_sequence + 1
+                # It may have changed files before the account ran out: the next run must see the latest attempt.
+                task["retry_from"] = task["run_dir"]
+                state = "interrupted"
+                if task["quota_returns"] >= QUOTA_RETURN_LIMIT:
+                    state, task["manual_block"], task["quota_stopped"] = "blocked", True, True
+                    reason = (f"a conta acabou {task['quota_returns']} vezes no meio desta missao; "
+                              f"parada para nao gastar mais. Para liberar: unblock {task['id']}")
             previous = backoff.get(profile, {}).get("minutes", 5)
             minutes = min(120, 2 * previous)
             until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes)
@@ -2376,6 +2413,10 @@ class Queue:
         if task["manual_block"] == enabled:
             return
         task["manual_block"] = enabled
+        if not enabled and task.pop("quota_stopped", None):
+            task["quota_returns"] = 0
+        if not enabled and task.pop("dispatch_stopped", None):
+            task["dispatch_returns"] = 0
         state = "interrupted" if task["retry_from"] else "queued"
         self.change(task, "blocked" if enabled else state, "manual" if enabled else None)
 
@@ -2412,7 +2453,7 @@ class Queue:
         attempt = task.get("attempt") or {}
         if task["state"] != "running" or not task.get("reason") or token != self.attempt_token(task):
             raise ValueError("no matching running attempt")
-        result, state = "interrupted", None
+        result, state, details = "interrupted", None, {}
         if task.get("kind") == "gate":
             lease = self.data.get("gate_lease")
             drained = (attempt.get("cleanup") == "empty" and lease is not None
@@ -2422,16 +2463,27 @@ class Queue:
             if lease and lease["token"] == token:
                 self.clear_gate_lease()
         else:
-            proof, result, state = self.recover_plan(task, token)
+            proof, result, state = self.recover_plan(task, token, explicit=True)
+            if result == "unconfirmed":
+                # The operator decided with the result unconfirmed: never a success, the work is redone.
+                result, state, details = "interrupted", None, {"decision": "explicit"}
+            if result == "not_started":
+                attempt["cleanup"] = proof
+                self.return_unstarted(task, "operator verified the plan never started")
+                if self.plan_owns_lease(task):
+                    self.recover_plan_lease()
+                return
             if result == "interrupted":
                 task["retry_from"] = task["run_dir"]
         attempt["cleanup"] = proof
         reason = "operator verified Windows restart" if proof == "reboot" else "operator verified Job empty"
-        self.finish_attempt(task, result, run_state=state, reason=reason)
+        if details:
+            reason += "; operator decided with the worker result unconfirmed"
+        self.finish_attempt(task, result, run_state=state, reason=reason, **details)
         if self.plan_owns_lease(task):
             self.recover_plan_lease()
 
-    def recover_plan(self, task, token):
+    def recover_plan(self, task, token, explicit=False):
         # Read the guard's proof first so we cannot miss a late runner handshake.
         guard = read_record(Path(task["run_dir"]).parent / "guard.json")
         guarded = (isinstance(guard, dict) and guard.get("attempt_id") == token
@@ -2440,9 +2492,18 @@ class Queue:
         proof = recovery_proof(task["attempt"], token, plan=True,
                                job_empty=guarded or (identity is not None and identity.get("job_empty") is True))
         # Termination alone says nothing about the result.
-        state = self.runner_state(task)
+        folder = Path(task["run_dir"]).parent
+        if (guarded and not entry_present(folder / "runner.json")
+                and not entry_present(Path(task["run_dir"]) / "state.json")
+                and not entry_present(Path(task["run_dir"]) / "workers")):
+            return proof, "not_started", None  # the guard saw the Job empty and no runner ever existed
         try:
+            state = self.runner_state(task)
             return proof, self.plan_result(task, state), state
+        except UnconfirmedWorkerResult:
+            if explicit:
+                return proof, "unconfirmed", None  # the proof above shows no process of the plan is alive
+            raise
         except (KeyError, TypeError, AttributeError) as error:
             raise ValueError("inconsistent runner result") from error
 
@@ -2484,9 +2545,7 @@ class Queue:
                 # The previous tick lost the queue lock before authorizing its
                 # supervisor. Even a delayed supervisor must recheck "pending".
                 attempt["cleanup"] = "not_started"
-                task["attempts"] -= 1
-                self.change(task, "interrupted" if task["retry_from"] else "queued",
-                            "dispatch interrupted before authorization", attempt_id=run_dir.parent.name)
+                self.return_unstarted(task, "dispatch interrupted before authorization")
                 return
             proof = "empty"
             # On the same boot let the supervisor publish first. A subsequent
@@ -2506,10 +2565,24 @@ class Queue:
         if result is None:
             return
         attempt["cleanup"] = proof
+        if result == "not_started":
+            self.return_unstarted(task, "plan never started; no attempt charged")
+            return
         if result == "interrupted":
             task["retry_from"] = task["run_dir"]
         self.finish_attempt(task, result, run_state=state,
                             reason="verified Windows restart" if proof == "reboot" else None)
+
+    def return_unstarted(self, task, reason):
+        """Give back an attempt that provably never ran. Not charged, but not endless either."""
+        task["attempts"] -= 1
+        task["dispatch_returns"] = task.get("dispatch_returns", 0) + 1
+        state = "interrupted" if task["retry_from"] else "queued"
+        if task["dispatch_returns"] >= DISPATCH_RETURN_LIMIT:
+            state, task["manual_block"], task["dispatch_stopped"] = "blocked", True, True
+            reason = (f"o lancamento desta missao falhou {task['dispatch_returns']} vezes sem chegar a rodar; "
+                      f"parada para nao segurar as outras. Para liberar: unblock {task['id']}")
+        self.change(task, state, reason, attempt_id=Path(task["run_dir"]).parent.name)
 
     def runner_state(self, task):
         run_dir = Path(task["run_dir"])
@@ -2551,6 +2624,10 @@ class Queue:
             run_dir = Path(task["run_dir"])
             status = state["status"]
             unfinished = status in ("running", "interrupted")
+            pinned = task["attempt"].get("worker_ids")
+            if not unfinished and status != "stopped" and pinned and set(pinned).difference(state["workers"]):
+                # A final summary must account for every worker the dispatch pinned.
+                raise ValueError("final state lacks workers of the dispatched plan")
             if unfinished:
                 for key in task["attempt"].get("worker_ids", ()):
                     state["workers"].setdefault(key, {})
@@ -2584,6 +2661,8 @@ class Queue:
                 result = "skipped"
             elif outcomes and all(item.get("status") in TERMINAL_WORKER for item in outcomes):
                 result = finished_state(outcomes)
+                if result == "failed" and stopped_by_system(outcomes, status):
+                    result = "interrupted"
                 if result == "quota" and any(item["status"] == "succeeded" for item in outcomes):
                     raise ValueError("conflicting success and quota outcomes")
             elif unfinished:
@@ -2747,7 +2826,8 @@ class Queue:
         if gate_allowlist:
             self.remember_heavy_lock(gate_allowlist)
         self.recover_gate_lease()
-        initial_tasks = list(self.tasks.values())
+        # Stable: tasks the account ran out on go behind the rest, the latest return last.
+        initial_tasks = sorted(self.tasks.values(), key=lambda task: task.get("quota_return_seq", 0))
         running_gates = set()
         quota_blocked = set()
         for task in initial_tasks:

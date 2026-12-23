@@ -2933,8 +2933,14 @@ def extract_metrics(values: Sequence[Any]) -> Dict[str, Any]:
     return metrics
 
 
+CLOSING_MARK = "provider closing event: "
+# Only a category is recorded; the provider's own text can carry account identifiers.
+CLOSING_LABELS = (("rate_limited", "usage limit reached"), ("auth_required", "unauthorized"),
+                  ("budget_exceeded", "budget exceeded"))
+
+
 def closing_error(stdout_text: str) -> str:
-    """The provider's own last event. Command output earlier in the log may quote the same words."""
+    """The category of the provider's own last event. Command output earlier in the log may quote the same words."""
     last = next((line for line in reversed(stdout_text.splitlines()) if line.strip()), "")
     try:
         event = json.loads(last)
@@ -2942,7 +2948,18 @@ def closing_error(stdout_text: str) -> str:
         return ""
     error = event.get("error") if isinstance(event, dict) and event.get("type") == "turn.failed" else None
     message = error.get("message") if isinstance(error, dict) else None
-    return f": {message[:300]}" if isinstance(message, str) and message else ""
+    if not isinstance(message, str):
+        return ""
+    labels = dict(CLOSING_LABELS)
+    for kind, pattern in FAILURE_PATTERNS:
+        if pattern.search(message) and kind in labels:
+            return f": {CLOSING_MARK}{labels[kind]}"
+    return ""
+
+
+def failure_source(kind: Optional[str], error: Optional[str]) -> Optional[str]:
+    """Where an exhausted-account classification came from. Only the provider's closing event counts."""
+    return "closing_event" if kind == "rate_limited" and CLOSING_MARK in str(error or "") else None
 
 
 def classify_result(
@@ -3145,11 +3162,12 @@ def classify_failure(
         return "not_installed", None
     text = "\n".join(part for part in (error or "", tail_text(stderr_path), (result_text or "")[-4000:]) if part)
     for kind, pattern in FAILURE_PATTERNS:
-        if pattern.search(text):
-            if kind != "rate_limited":
+        # Exhaustion is named by the provider's closing event alone, never by quoted command output.
+        if kind == "rate_limited":
+            if CLOSING_MARK in str(error or "") and pattern.search(str(error)):
                 return kind, None
-            reset = re.search(r"\b(?:resets?|try again|retry)\b[^\n.]{0,60}", text, re.IGNORECASE)
-            return kind, reset.group(0).strip() if reset else None
+        elif pattern.search(text):
+            return kind, None
     if "structured JSON" in str(error) or "result object" in str(error):
         return "invalid_output", None
     if "no final result" in str(error):
@@ -3404,6 +3422,7 @@ def run_worker(
         "costCapUsd": None,
         "error": None,
         "failureKind": None,
+        "failureSource": None,
         "resetHint": None,
         "workerStatus": None,
         "workerSummary": None,
@@ -3543,6 +3562,7 @@ def run_worker(
             metrics=metrics,
             error=error,
             failureKind=kind,
+            failureSource=failure_source(kind, error),
             resetHint=reset_hint,
             readOnlyViolation=violation,
             touchedFiles=touched,
