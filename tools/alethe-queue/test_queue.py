@@ -2887,6 +2887,37 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
         self.assertEqual(self.tasks()["B"]["state"], "running")
         self.assertEqual(self.tasks()["B"]["attempt"]["account"], "RESERVA")
 
+    def test_reserve_preserves_profile_configuration_errors(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve)
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", weekly=(100, 1000))
+        for name in ("Unmapped", "Invalid"):
+            self.add(name, "profile-b")
+            self.add(name + "OptIn", "profile-b", reserve=True)
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            for name in ("Invalid", "InvalidOptIn"):
+                instance.tasks[name]["codex_homes"] = [""]
+            instance.save()
+        with patch.object(queue, "official_windows", return_value={}) as probe:
+            self.tick()
+            tasks = self.tasks()
+            for name, state, reason in (("Unmapped", "blocked", queue.UNMAPPED),
+                                        ("Invalid", "failed", "invalid CODEX_HOME")):
+                with self.subTest(name=name):
+                    for task in (tasks[name], tasks[name + "OptIn"]):
+                        self.assertEqual((task["state"], task["reason"]), (state, reason))
+            probe.assert_not_called()
+        self.add("Mixed", ["profile-b", "profile-a"], reserve=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        with patch.object(queue, "official_windows", return_value=self.official_sample(now)) as probe:
+            self.tick()
+            probe.assert_called_once_with(reserve.resolve())
+        self.assertEqual(self.tasks()["Mixed"]["attempt"]["account"], "RESERVA")
+
     def test_reserve_invalid_json_keeps_task_pending(self):
         self.write_reserve_plan()
         p1 = self.root / "profile-a"
@@ -2992,6 +3023,35 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
         self.assertEqual(self.tasks()["C"]["attempt"]["account"], "RESERVA")
         dispatch_c = [e for e in self.dispatches() if e["id"] == "C"][0]
         self.assertEqual(dispatch_c["selection"]["reserve"], {"usable_percent": 20, "demand_percent": 30})
+
+    def test_reserve_counts_interrupted_task_only_with_attempts_left(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve)
+        self.accounts(P1="profile-a")
+        # Seven usable weekly points cover B alone, but not A and B together.
+        self.quota_sample("profile-a", short=(100, 120), weekly=(88, 1000))
+        self.add("A", max_attempts=1)
+        self.add("B", reserve=True)
+        with queue.queue_lock(self.directory):
+            instance = queue.Queue(self.directory)
+            instance.tasks["A"].update(state="interrupted", attempts=1, retry_from="previous")
+            instance.save()
+        now = dt.datetime.now(dt.timezone.utc)
+        with patch.object(queue, "official_windows", return_value=self.official_sample(now)) as probe:
+            self.tick()
+            self.assertEqual(self.tasks()["B"]["state"], "queued")
+            self.assertIn("reserve waiting: main accounts have quota", self.tasks()["B"]["reason"])
+            probe.assert_not_called()
+            with queue.queue_lock(self.directory):
+                instance = queue.Queue(self.directory)
+                instance.tasks["A"]["max_attempts"] = 2
+                instance.save()
+            self.tick()
+            probe.assert_called_once_with(reserve.resolve())
+        self.assertEqual(self.tasks()["B"]["attempt"]["account"], "RESERVA")
+        self.assertEqual(self.dispatches()[0]["selection"]["reserve"], {"usable_percent": 7, "demand_percent": 10})
 
     def test_reserve_floor_respected_on_both_sides(self):
         self.write_reserve_plan()

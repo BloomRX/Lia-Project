@@ -1372,7 +1372,7 @@ def reserve_demand(tasks, task, cost):
         state = other["state"]
         running_main = (state == "running"
                         and (other.get("attempt") or {}).get("account") != RESERVE_LABEL)
-        if state in ("queued", "interrupted") or running_main:
+        if running_main or (state in ("queued", "interrupted") and other["attempts"] < other["max_attempts"]):
             demand += COSTS[other.get("cost", "small")].quota_percent
     return demand
 
@@ -2717,6 +2717,10 @@ class Queue:
                 choice, reason = select_profile(task, cost, now, busy, quota_blocked, samples,
                                                 self.data.get("quota_backoff", {}), labels)
                 if choice is None:
+                    config_state = {UNMAPPED: "blocked", "invalid CODEX_HOME": "failed"}.get(reason)
+                    if config_state:
+                        self.change(task, config_state, reason)
+                        break
                     reserve_choice = None
                     if task.get("reserve") is True and labels is not None:
                         reserve_choice, reserve_reason = self.select_reserve(
@@ -2725,8 +2729,7 @@ class Queue:
                         if reserve_reason:
                             reason = f"{reason}; {reserve_reason}"
                     if reserve_choice is None:
-                        state = {UNMAPPED: "blocked", "invalid CODEX_HOME": "failed"}.get(reason, pending)
-                        self.change(task, state, reason)
+                        self.change(task, pending, reason)
                         break
                     profile, selection = reserve_choice
                     account = RESERVE_LABEL
