@@ -1309,6 +1309,72 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual(self.tasks()["A"]["state"], "timeout")
         self.assertNotIn("private path", json.dumps(receipt))
 
+    @unittest.skipUnless(os.name == "nt", "Windows detached guard")
+    def test_recovery_session_exits_while_plan_runs_then_next_tick_collects_once(self):
+        from threading import Event
+
+        plan = queue.read_record(self.plan)
+        plan["workers"][0]["provider"] = "codex"
+        queue.write_queue_state(self.plan, plan)
+        self.add("A", heavy=True)
+        self.add("B", depends_on=["A"])
+        # The session owns the initial tick. Only the last step of the detached
+        # runner is synthetic, and it may finish only after the session exits.
+        script = self.root / "session.py"
+        script.write_text(f"""
+import os, runpy, sys
+from pathlib import Path
+from threading import Event
+q = runpy.run_path({str(Path(__file__).resolve())!r})["queue"]
+q.SCRIPT = Path(__file__)
+root = Path(__file__).parent
+def batch(plan, run, *args, **kwargs):
+    state = {{"runnerPid": os.getpid(), "workers": {{"worker": {{"status": "running"}}}}, "status": "running"}}
+    q.write_queue_state(run / "state.json", state)
+    (root / "ready").touch()
+    for _ in range(200):
+        if (root / "closed").exists():
+            q.alethe.atomic_write_json(run / "workers/worker/outcome.json", {{"status": "succeeded"}})
+            return 0
+        Event().wait(0.05)
+    return 1
+q.alethe.run_batch = batch
+if sys.argv[1] == "session":
+    q.alethe.refuse_low_quota = lambda *args: None
+    q.available_memory_mib = lambda: 8192
+    with q.queue_lock(root / "queue"):
+        instance = q.Queue(root / "queue")
+        instance.tick()
+        assert instance.tasks["A"]["state"] == "running", instance.tasks["A"]["reason"]
+    for _ in range(200):
+        if (root / "ready").exists():
+            os._exit(77)
+        Event().wait(0.05)
+    sys.exit(1)
+sys.exit(q.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:])))
+""", encoding="utf-8")
+        policy = self.root / "policy.json"
+        queue.write_queue_state(policy, queue.alethe.DEFAULT_POLICY)
+        env = {queue.alethe.WORKER_ENV_FLAG: "", "ALETHE_ORCHESTRATE_POLICY": str(policy)}
+        with patch.dict(os.environ, env):
+            session = subprocess.run([sys._base_executable, "-I", "-B", str(script), "session"],
+                                     creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)
+        self.assertEqual(session.returncode, 77)
+        folder = Path(self.tasks()["A"]["run_dir"]).parent
+        (self.root / "closed").touch()
+        for _ in range(200):
+            if (folder / "guard.json").exists():
+                break
+            Event().wait(0.05)
+        self.assertTrue((folder / "guard.json").exists())
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+        self.assertFalse(self.receipts("A"))
+        self.tick()
+        self.tick()
+        self.assertEqual([r["result"] for r in self.receipts("A")], ["succeeded"])
+        self.assertEqual([r["id"] for r in self.dispatches()], ["A", "B"])
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
     def test_chain_and_idempotent_ticks(self):
         self.add("A")
         self.add("B", depends_on=["A"])
@@ -1327,6 +1393,34 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual(self.tasks()["B"]["state"], "succeeded")
         events = [json.loads(line) for line in (self.directory / "events.jsonl").read_text().splitlines()]
         self.assertEqual([event["id"] for event in events if event["event"] == "dispatch"], ["A", "B"])
+
+    def test_recovery_concurrent_ticks_collect_once_and_dispatch_one_dependent(self):
+        from threading import Barrier
+
+        self.add("A", heavy=True)
+        self.add("B", heavy=True, depends_on=["A"])
+        self.tick()
+        self.runner.finish(0, "succeeded")
+        ready = Barrier(2, timeout=10)
+        errors = []
+
+        def tick():
+            try:
+                ready.wait()
+                self.tick()
+            except Exception as error:
+                errors.append(error)
+
+        passes = [Thread(target=tick) for _ in range(2)]
+        for worker in passes:
+            worker.start()
+        for worker in passes:
+            worker.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual([r["id"] for r in self.dispatches()], ["A", "B"])
+        self.assertEqual([r["result"] for r in self.receipts("A")], ["succeeded"])
+        self.assertEqual((self.directory / "heavy.lock").read_text(), self.runner.calls[1][1].parent.name)
 
     def test_concurrent_cli_add_preserves_both_tasks(self):
         cli = [sys.executable, "-B", str(SCRIPT), "--dir", str(self.directory)]
@@ -1419,6 +1513,79 @@ with (cwd / "child.log").open("wb") as output:
         self.assertEqual(len(self.runner.calls), 1)
         self.assertFalse(self.receipts("A"))
         self.assertTrue((self.directory / "heavy.lock").exists())
+
+    def test_recovery_unread_outcome_without_state_preserves_receipt_and_dependents(self):
+        self.add("A", heavy=True)
+        self.add("B", depends_on=["A"])
+        self.tick()
+        run = self.finish_worker(metrics={"usage": {"total_tokens": 41}})
+        (run / "state.json").unlink()
+        self.tick()
+        self.tick()
+        self.assertEqual([r["id"] for r in self.dispatches()], ["A", "B"])
+        receipt, = self.receipts("A")
+        self.assertEqual(receipt["result"], "succeeded")
+        self.assertEqual(receipt["worker_receipts"][0]["tokens"], 41)
+        self.assertIsNone(receipt["duration_seconds"])
+
+    def test_recovery_result_text_alone_never_proves_success_or_permits_replay(self):
+        self.add("A", heavy=True)
+        self.add("B", depends_on=["A"])
+        self.tick()
+        run = self.runner.calls[0][1]
+        output = run / "workers/worker"
+        output.mkdir(parents=True)
+        result = output / "result.md"
+        result.write_text("STATUS: DONE", encoding="utf-8")
+        self.runner.births.clear()
+        self.runner.drained(0)
+        self.tick()
+        (run / "state.json").unlink()
+        self.tick()
+        self.assertFalse(self.receipts("A"))
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        self.assertIn("worker result", self.tasks()["A"]["reason"])
+        self.assertTrue((self.directory / "heavy.lock").exists())
+        self.assertEqual(result.read_text(), "STATUS: DONE")
+        queue.write_queue_state(output / "outcome.json", {"status": "succeeded", "workerStatus": "BLOCKED"})
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "failed")
+        self.assertEqual(self.tasks()["B"]["state"], "blocked")
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_recovery_partial_outcomes_never_repeat_a_finished_worker(self):
+        plan = queue.read_record(self.plan)
+        plan["workers"].append({**plan["workers"][0], "id": "other"})
+        queue.write_queue_state(self.plan, plan)
+        self.add("A")
+        self.tick()
+        run = self.finish_worker()
+        state = queue.read_record(run / "state.json")
+        state["status"] = "interrupted"
+        state["workers"]["other"] = {"status": "running"}
+        queue.write_queue_state(run / "state.json", state)
+        self.tick()
+        self.assertFalse(self.receipts("A"))
+        self.assertEqual(len(self.runner.calls), 1)
+        queue.alethe.atomic_write_json(run / "workers/other/outcome.json", {"status": "timed_out"})
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "timeout")
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_recovery_interrupted_summary_cannot_replace_missing_final_outcome(self):
+        self.add("A")
+        self.add("B", depends_on=["A"])
+        self.tick()
+        run = self.finish_worker()
+        state = queue.read_record(run / "state.json")
+        state.update(status="interrupted", workers={"worker": {"status": "succeeded"}})
+        queue.write_queue_state(run / "state.json", state)
+        (run / "workers/worker/outcome.json").unlink()
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertFalse(self.receipts("A"))
 
     def test_interrupted_after_success_does_not_redispatch(self):
         self.add("A", heavy=True)
@@ -1655,6 +1822,45 @@ with (cwd / "child.log").open("wb") as output:
             instance.tasks["A"]["attempt"] = record
             instance.recover("A", token)
         self.assertFalse((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recovery_restart_retries_only_with_proof_and_keeps_checkpoint(self):
+        self.add("A", heavy=True)
+        self.tick()
+        previous = self.runner.calls[0][1]
+        self.runner.births.clear()
+        self.tick()
+        with simulated_restart(), patch.object(queue, "windows_machine_id", return_value="0" * 64):
+            self.tick()
+        with simulated_restart(), patch.object(queue, "windows_boot_time", return_value=1):
+            self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual((self.directory / "heavy.lock").read_text(), previous.parent.name)
+        with simulated_restart():
+            self.tick()
+            self.tick()
+            self.assertEqual(len(self.runner.calls), 2)
+            retry = queue.read_record(self.runner.calls[1][0])["workers"][0]["task"]
+            self.assertIn(str(self.checkpoint), retry)
+            self.assertIn(str(previous), retry)
+            self.runner.finish(1, "succeeded")
+            self.tick()
+        self.assertEqual([r["result"] for r in self.receipts("A")], ["interrupted", "succeeded"])
+        self.assertFalse((self.directory / "heavy.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recovery_restart_collects_finished_result_without_supervisor(self):
+        self.add("A")
+        self.add("B", depends_on=["A"])
+        self.tick()
+        self.runner.finish(0, "succeeded")
+        self.runner.publish(0, job_empty=False)
+        with simulated_restart():
+            self.tick()
+            self.tick()
+        self.assertEqual(self.tasks()["A"]["attempt"]["cleanup"], "reboot")
+        self.assertEqual([r["result"] for r in self.receipts("A")], ["succeeded"])
+        self.assertEqual([r["id"] for r in self.dispatches()], ["A", "B"])
 
     @unittest.skipUnless(os.name == "nt", "Windows restart proof")
     def test_restart_needs_counter_advance_and_later_kernel_time(self):
@@ -1948,6 +2154,36 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.recover_guarded(folder.name)
 
     @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_recovery_orphan_lock_requires_matching_guard_and_preserves_replacement(self):
+        self.add("A", heavy=True)
+        self.add("B", heavy=True, depends_on=["A"])
+        self.tick()
+        folder = self.finish_worker().parent
+        self.runner.publish(0, job_empty=False)
+        lock = self.directory / "heavy.lock"
+        marker = queue.lease_marker(lock, folder.name)
+        self.tick()
+        for token, empty in ((uuid.uuid4().hex, True), (folder.name, 1)):
+            queue.write_queue_state(folder / "guard.json", {"attempt_id": token, "job_empty": empty})
+            self.tick()
+            self.assertTrue(marker.samefile(lock))
+            self.assertFalse(self.receipts("A"))
+        lock.unlink()
+        lock.write_text(folder.name, encoding="ascii")
+        queue.write_queue_state(folder / "guard.json", {"attempt_id": folder.name, "job_empty": True})
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+        self.assertFalse(marker.exists())
+        self.assertEqual(lock.read_text(), folder.name)
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        lock.unlink()  # The external owner releases its own file.
+        self.tick()
+        self.assertEqual([r["id"] for r in self.dispatches()], ["A", "B"])
+        self.runner.finish(1, "succeeded")
+        self.tick()
+        self.assertFalse(lock.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
     def test_recover_rejects_foreign_or_incomplete_guard_proof(self):
         token = self.held_plan()
         proof = self.directory / "runs" / token / "guard.json"
@@ -2126,6 +2362,41 @@ sys.exit(queue.run_plan_process(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]
         self.tick()
         self.assertEqual((self.tasks()["A"]["attempts"], len(self.runner.calls)), (1, 1))
         self.assertIn("recover A", self.tasks()["A"]["reason"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows dispatch and supervisor")
+    def test_recovery_tick_dies_before_launch_confirmation_rejects_late_supervisor(self):
+        self.add("A", heavy=True, max_attempts=1)
+        fixture = """
+import os, runpy, sys
+from pathlib import Path
+q = runpy.run_path(sys.argv[1])["queue"]
+def crash(plan, run_dir, profile):
+    run_dir.mkdir()
+    os._exit(77)
+q.available_memory_mib = lambda: 8192
+with q.queue_lock(Path(sys.argv[2])):
+    q.Queue(Path(sys.argv[2])).tick(launch=crash)
+"""
+        crashed = subprocess.run([sys.executable, "-I", "-B", "-c", fixture, str(Path(__file__).resolve()),
+                                  str(self.directory)], timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(crashed.returncode, 77)
+        old = Path(self.tasks()["A"]["run_dir"]).parent
+        self.assertEqual((self.directory / "heavy.lock").read_text(), old.name)
+        with (patch.object(sys, "prefix", sys.base_prefix),
+              patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: ""}),
+              patch.object(queue, "run_gate", side_effect=AssertionError("stale launch")),
+              self.assertRaisesRegex(ValueError, "no authorized plan reservation")):
+            queue.run_plan_process("_supervise", old / "plan.json", self.root / "policy.json", object())
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertNotEqual(self.runner.calls[0][0].parent, old)
+        self.assertEqual(self.tasks()["A"]["attempts"], 1)
+        self.assertEqual([entry["attempt_id"] for entry in self.dispatches()], [self.runner.calls[0][0].parent.name])
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        self.assertFalse((self.directory / "heavy.lock").exists())
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
 
     def test_recovers_reservation_when_tick_dies_before_recording_birth(self):
         self.add("A")
@@ -2672,6 +2943,43 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
             self.assertIn("CURRENT_USER_SID", queue.schedule(self.directory, "install-schedule"))
             tool.assert_not_called()
 
+    @patch.object(sys, "prefix", sys.base_prefix)
+    def test_recovery_plan_schedule_round_trip_preserves_queue(self):
+        self.add("A")
+        self.tick()
+        self.runner.finish(0, "succeeded")
+        self.tick()
+        journal = self.directory / "queue.json"
+        original = journal.read_bytes()
+        name, marker = queue.schedule_identity(self.directory)
+        pythonw = self.root / "pythonw.exe"
+        pythonw.touch()
+        tasks = {"other": b"unchanged"}
+
+        def scheduler(tool, command, *args):
+            if tool == "whoami.exe":
+                return subprocess.CompletedProcess([], 0, b'"test","S-1-5-21-1"')
+            self.assertEqual((tool, *args[:2]), ("schtasks.exe", "/TN", name))
+            if command == "/Query":
+                return subprocess.CompletedProcess([], int(name not in tasks), tasks.get(name))
+            if command == "/Create":
+                self.assertNotIn(name, tasks)
+                tasks[name] = Path(args[-1]).read_bytes()
+            else:
+                self.assertEqual((command, args[-1]), ("/Delete", "/F"))
+                del tasks[name]
+            return subprocess.CompletedProcess([], 0)
+
+        with (patch.object(sys, "executable", str(pythonw)),
+              patch.object(queue, "system_tool", side_effect=scheduler)):
+            self.assertEqual(queue.schedule(self.directory, "install-schedule", apply=True), "installed")
+            self.assertEqual(queue.schedule_status(name, marker), "installed")
+            self.assertEqual(queue.schedule(self.directory, "remove-schedule"), "removed")
+            self.assertEqual(queue.schedule_status(name, marker), "absent_or_unavailable")
+        self.assertEqual(tasks, {"other": b"unchanged"})
+        self.assertEqual(journal.read_bytes(), original)
+        self.assertFalse(list(self.directory.glob(".schedule-*.xml")))
+
     def test_schedule_cli_pins_allowlist_and_validates_created_and_existing_actions(self):
         self.directory.mkdir()
         policy = self.root / "política com espaços.json"
@@ -2935,6 +3243,7 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
             json.dumps({"codex_home": str(reserve)}),
             f'{{"codex_home": {json.dumps(str(reserve))}, "floor_percent": 20, "floor_percent": 25}}',
             json.dumps({"codex_home": str(reserve), "floor_percent": 9}),
+            json.dumps({"codex_home": str(reserve), "floor_percent": 19}),
             json.dumps({"codex_home": str(reserve), "floor_percent": 91}),
             json.dumps({"codex_home": str(reserve), "floor_percent": 20.0}),
             json.dumps({"codex_home": str(reserve), "floor_percent": True}),
@@ -3052,6 +3361,100 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
             probe.assert_called_once_with(reserve.resolve())
         self.assertEqual(self.tasks()["B"]["attempt"]["account"], "RESERVA")
         self.assertEqual(self.dispatches()[0]["selection"]["reserve"], {"usable_percent": 7, "demand_percent": 10})
+
+    def reserve_recovery_setup(self):
+        self.write_reserve_plan()
+        reserve = self.root / "reserve-home"
+        reserve.mkdir()
+        self.write_reserve_file(reserve)
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        self.add("A", reserve=True)
+        self.add("B", reserve=True)
+        return reserve
+
+    def test_recovery_reserve_suspension_prevents_receipt_probe_and_retry(self):
+        self.reserve_recovery_setup()
+        sample = self.official_sample(dt.datetime.now(dt.timezone.utc))
+        with patch.object(queue, "official_windows", return_value=sample) as probe:
+            self.tick()
+            self.assertEqual(probe.call_count, 1)
+            self.runner.births.clear()
+            self.runner.drained(0)
+            (self.directory / "reserve.json").unlink()
+            self.tick()
+            self.tick()
+            self.assertEqual(probe.call_count, 1)
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(self.tasks()["A"]["state"], "interrupted")
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        self.assertEqual(self.receipts("A")[0]["quota_after"], {"5h": None, "week": None})
+
+    def test_recovery_reserve_slot_survives_profile_change_during_unconfirmed_exit(self):
+        self.reserve_recovery_setup()
+        sample = self.official_sample(dt.datetime.now(dt.timezone.utc))
+        with patch.object(queue, "official_windows", return_value=sample) as probe:
+            self.tick()
+            self.runner.births.clear()
+            replacement = self.root / "other-reserve"
+            replacement.mkdir()
+            self.write_reserve_file(replacement)
+            self.tick()
+            self.assertEqual(len(self.runner.calls), 1)
+            self.assertEqual(probe.call_count, 1)
+            self.assertIn("reserve busy", self.tasks()["B"]["reason"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart proof")
+    def test_recovery_reserve_restart_reads_fresh_quota_before_each_retry(self):
+        reserve = self.reserve_recovery_setup()
+        now = [dt.datetime.now(dt.timezone.utc)]
+        good = self.official_sample(now[0])
+        floor = self.official_sample(now[0], weekly=(75, 1000))
+        with (patch.object(queue.dt, "datetime", self.frozen_clock(now)),
+              patch.object(queue, "official_windows", side_effect=[good, good, floor, good]) as probe):
+            self.tick()
+            self.runner.births.clear()
+            with simulated_restart():
+                self.tick()
+                self.assertEqual(len(self.runner.calls), 1)
+                self.assertEqual(probe.call_count, 3)  # dispatch, receipt, fresh decision
+                self.assertIn("reserve quota week", self.tasks()["A"]["reason"])
+                now[0] += dt.timedelta(minutes=61)
+                self.tick()
+                self.assertEqual(probe.call_count, 4)
+                self.assertEqual(len(self.runner.calls), 2)
+                self.assertEqual(self.runner.calls[1][2], reserve)
+                self.assertEqual(self.tasks()["A"]["attempts"], 2)
+                self.assertIn("reserve busy", self.tasks()["B"]["reason"])
+
+    def test_recovery_reserve_config_removed_during_quota_read_cancels_dispatch(self):
+        self.reserve_recovery_setup()
+
+        def suspend(profile):
+            (self.directory / "reserve.json").unlink()
+            return self.official_sample(dt.datetime.now(dt.timezone.utc))
+
+        with patch.object(queue, "official_windows", side_effect=suspend):
+            self.tick()
+        self.assertFalse(self.runner.calls)
+        self.assertEqual(self.tasks()["A"]["attempts"], 0)
+
+    @unittest.skipUnless(os.name == "nt", "Windows supervisor")
+    def test_recovery_reserve_suspended_while_supervisor_waits_for_lock(self):
+        reserve = self.reserve_recovery_setup()
+        with (queue.queue_lock(self.directory),
+              patch.object(queue, "official_windows", return_value=self.official_sample(dt.datetime.now(dt.timezone.utc)))):
+            queue.Queue(self.directory).tick(launch=lambda plan, run_dir, profile: run_dir.mkdir())
+        plan = Path(self.tasks()["A"]["run_dir"]).parent / "plan.json"
+        with (patch.object(sys, "prefix", sys.base_prefix),
+              patch.dict(os.environ, {queue.alethe.WORKER_ENV_FLAG: "", "CODEX_HOME": str(reserve)}),
+              patch.object(queue, "run_gate", return_value=(0, False)) as launch):
+            queue.run_plan_process("_supervise", plan, self.root / "policy.json", object())
+            launch.assert_called_once()
+            (self.directory / "reserve.json").unlink()
+            with self.assertRaisesRegex(ValueError, "reserve"):
+                queue.run_plan_process("_supervise", plan, self.root / "policy.json", object())
+            launch.assert_called_once()
 
     def test_reserve_floor_respected_on_both_sides(self):
         self.write_reserve_plan()

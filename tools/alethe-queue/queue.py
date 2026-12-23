@@ -59,7 +59,7 @@ COSTS = {
 QUOTA_RESERVE = 5
 RESERVE_LABEL = "RESERVA"
 RESERVE_FILE = "reserve.json"
-RESERVE_MIN_FLOOR = 10
+RESERVE_MIN_FLOOR = 20
 RESERVE_MAX_FLOOR = 90
 RESERVE_RETRY_MIN_MINUTES = 15
 RESERVE_RETRY_MAX_MINUTES = 60
@@ -107,6 +107,16 @@ def read_record(path):
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
+
+
+def entry_present(path):
+    # Path.exists() may hide permission and I/O failures. Only a missing
+    # record is evidence of absence when considering another dispatch.
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def gate_allowlist_path(directory, allowlist):
@@ -602,6 +612,16 @@ def same_profile(profile, other):
         return profile.exists() and other.exists() and profile.samefile(other)
     except OSError:
         return True
+
+
+def current_reserve_floor(directory, profile):
+    """Recheck consent after a wait, including before collecting quota."""
+    try:
+        labels = account_labels(directory)
+        reserve = reserve_account(directory, labels) if labels else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return reserve[1] if reserve and reserve[0] == Path(profile) else None
 
 
 def available_memory_mib():
@@ -1488,6 +1508,10 @@ class ReservePlanError(ValueError):
     pass
 
 
+class UnconfirmedWorkerResult(ValueError):
+    pass
+
+
 def reserve_arg_forbidden(arg):
     if "danger-full-access" in arg:
         return True
@@ -1690,11 +1714,21 @@ def run_plan_process(mode, plan, policy, inherited_job=None):
         # Recovery or a new attempt may have replaced our reservation while we waited.
         journal = read_record(directory / "queue.json")
         name = attempt_job_name(plan.parent.name)
-        if not journal or not any(task.get("run_dir") == str(run_dir) and task["state"] == "running"
-                                  and task["authorized"] is True and task["attempt"].get("cleanup") == "pending"
-                                  and task["attempt"].get("job_name") == name
-                                  for task in journal["tasks"].values()):
+        task = next((item for item in (journal or {}).get("tasks", {}).values()
+                     if item.get("run_dir") == str(run_dir)), None)
+        if (not task or task["state"] != "running" or task["authorized"] is not True
+                or task["attempt"].get("cleanup") != "pending" or task["attempt"].get("job_name") != name):
             raise ValueError("no authorized plan reservation")
+        if task["attempt"].get("account") == RESERVE_LABEL:
+            profile = task["env"]["CODEX_HOME"]
+            floor = current_reserve_floor(directory, profile)
+            before = task["attempt"]["quota_before"]
+            now = dt.datetime.now(dt.timezone.utc)
+            if (floor is None or task.get("reserve") is not True or os.environ.get("CODEX_HOME") != profile
+                    or any(not before.get(key) or alethe.timestamp(before[key]["resets_at"]) <= now
+                           or before[key]["remaining_percent"] <= COSTS[task["cost"]].quota_percent + floor
+                           for key in WINDOWS.values())):
+                raise ValueError("reserve authorization or quota no longer valid")
         if inherited_job is None:
             raise ValueError("missing inherited plan Job")
         code, _ = run_gate(command, sys.stdout, expect_runner, job_name=name, inherited_job=inherited_job)
@@ -2056,8 +2090,11 @@ class Queue:
             quota_errors = []
             if profile is not None:
                 is_reserve = attempt.get("account") == RESERVE_LABEL
-                after = quota_after(task["env"]["CODEX_HOME"], attempt.get("reserved_at"),
-                                    quota_errors, reserve=is_reserve)
+                home = task["env"]["CODEX_HOME"]
+                if is_reserve and current_reserve_floor(self.directory, home) is None:
+                    quota_errors.append("reserve disabled or changed")
+                else:
+                    after = quota_after(home, attempt.get("reserved_at"), quota_errors, reserve=is_reserve)
             details["worker_receipts"] = worker_receipts(task, run_state, result, after, quota_errors)
         state = result
         backoff = self.data.get("quota_backoff", {})
@@ -2384,20 +2421,7 @@ class Queue:
             if lease and lease["token"] == token:
                 self.clear_gate_lease()
         else:
-            # Read the guard's proof first so we cannot miss a late runner handshake.
-            guard = read_record(Path(task["run_dir"]).parent / "guard.json")
-            guarded = (isinstance(guard, dict) and guard.get("attempt_id") == token
-                       and guard.get("job_empty") is True)
-            identity = self.pin_runner(task, recovering=True)
-            proof = recovery_proof(attempt, token, plan=True,
-                                   job_empty=guarded or (identity is not None and identity.get("job_empty") is True))
-            # Termination alone says nothing about the result.
-            state = self.runner_state(task)
-            if state is not None:
-                try:
-                    result = self.plan_result(task, state)
-                except (KeyError, TypeError, AttributeError) as error:
-                    raise ValueError("inconsistent runner result") from error
+            proof, result, state = self.recover_plan(task, token)
             if result == "interrupted":
                 task["retry_from"] = task["run_dir"]
         attempt["cleanup"] = proof
@@ -2405,6 +2429,21 @@ class Queue:
         self.finish_attempt(task, result, run_state=state, reason=reason)
         if self.plan_owns_lease(task):
             self.recover_plan_lease()
+
+    def recover_plan(self, task, token):
+        # Read the guard's proof first so we cannot miss a late runner handshake.
+        guard = read_record(Path(task["run_dir"]).parent / "guard.json")
+        guarded = (isinstance(guard, dict) and guard.get("attempt_id") == token
+                   and guard.get("job_empty") is True)
+        identity = self.pin_runner(task, recovering=True)
+        proof = recovery_proof(task["attempt"], token, plan=True,
+                               job_empty=guarded or (identity is not None and identity.get("job_empty") is True))
+        # Termination alone says nothing about the result.
+        state = self.runner_state(task)
+        try:
+            return proof, self.plan_result(task, state), state
+        except (KeyError, TypeError, AttributeError) as error:
+            raise ValueError("inconsistent runner result") from error
 
     def pin_runner(self, task, *, recovering=False):
         folder = Path(task["run_dir"]).parent
@@ -2436,23 +2475,60 @@ class Queue:
 
     def reconcile(self, task, probe):
         try:
-            result, state = self.runner_result(task, probe)
+            attempt = task["attempt"]
+            run_dir = Path(task["run_dir"])
+            if (attempt.get("cleanup") == "dispatching" and "runner_pid" not in attempt
+                    and not entry_present(run_dir.parent / "runner.json")
+                    and not entry_present(run_dir / "state.json") and not entry_present(run_dir / "workers")):
+                # The previous tick lost the queue lock before authorizing its
+                # supervisor. Even a delayed supervisor must recheck "pending".
+                attempt["cleanup"] = "not_started"
+                task["attempts"] -= 1
+                self.change(task, "interrupted" if task["retry_from"] else "queued",
+                            "dispatch interrupted before authorization", attempt_id=run_dir.parent.name)
+                return
+            proof = "empty"
+            # On the same boot let the supervisor publish first. A subsequent
+            # tick can use the original guard's proof for a held reservation.
+            if (os.name == "nt" and attempt.get("job_name") and valid_boot_counter(attempt.get("boot_counter"))
+                    and (boot_id() != attempt["boot_counter"]
+                         or task.get("reason") and (run_dir.parent / "guard.json").is_file())):
+                proof, result, state = self.recover_plan(task, self.attempt_token(task))
+            else:
+                result, state = self.runner_result(task, probe)
+        except UnconfirmedWorkerResult as error:
+            self.hold(task, str(error))
+            return
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             self.hold(task, "runner handshake, state or process identity unavailable or inconsistent")
             return
         if result is None:
             return
-        task["attempt"]["cleanup"] = "empty"
+        attempt["cleanup"] = proof
         if result == "interrupted":
             task["retry_from"] = task["run_dir"]
-        self.finish_attempt(task, result, run_state=state)
+        self.finish_attempt(task, result, run_state=state,
+                            reason="verified Windows restart" if proof == "reboot" else None)
 
     def runner_state(self, task):
-        state = read_record(Path(task["run_dir"]) / "state.json")
+        run_dir = Path(task["run_dir"])
+        state = read_record(run_dir / "state.json")
         if state is not None:
             pid = task["attempt"].get("runner_pid")
             if not isinstance(state, dict) or (pid is not None and state.get("runnerPid") != pid):
                 raise ValueError("runner PID changed")
+        else:
+            # Outcomes are published before the batch summary. Use only the
+            # worker IDs pinned at dispatch, never a possibly edited source plan.
+            try:
+                found = {path.name for path in (run_dir / "workers").iterdir()}
+            except FileNotFoundError:
+                return None
+            attempt = task["attempt"]
+            planned = attempt.get("worker_ids", attempt.get("worker_snapshots", ()))
+            if found.difference(planned):
+                raise UnconfirmedWorkerResult("unidentified worker results")
+            state = {"status": "interrupted", "workers": {key: {} for key in planned}}
         return state
 
     def runner_result(self, task, probe):
@@ -2473,38 +2549,48 @@ class Queue:
         else:
             run_dir = Path(task["run_dir"])
             status = state["status"]
+            unfinished = status in ("running", "interrupted")
+            if unfinished:
+                for key in task["attempt"].get("worker_ids", ()):
+                    state["workers"].setdefault(key, {})
             # Reuse the exact outcomes that determined the result for the receipts.
             outcomes = []
             for worker_id, worker in state["workers"].items():
                 if not alethe.ID_PATTERN.fullmatch(worker_id):
                     raise ValueError("invalid worker ID")
+                folder = run_dir / "workers" / worker_id
                 try:
-                    outcome = read_record(run_dir / "workers" / worker_id / "outcome.json")
-                    if outcome is not None and not isinstance(outcome, dict):
+                    outcome = read_record(folder / "outcome.json")
+                    if outcome is not None and (not isinstance(outcome, dict)
+                                                or outcome.get("status") not in TERMINAL_WORKER
+                                                or outcome.get("id", worker_id) != worker_id):
                         raise ValueError("invalid worker outcome")
                 except (OSError, ValueError, RecursionError):
                     if status == "interrupted" or (worker.get("status") not in TERMINAL_WORKER and status == "running"):
                         # Without an authoritative result, keep the reservation rather than retry.
-                        raise ValueError("worker result unavailable")
+                        raise UnconfirmedWorkerResult("worker result unavailable")
                     outcome = {"_outcome_error": True}
                 if outcome:
                     state["workers"][worker_id] = {**worker, **outcome}
-                outcomes.append(outcome if status == "interrupted" else state["workers"][worker_id])
-            if status == "interrupted":
-                # The runner can be interrupted after publishing every final outcome.
-                if outcomes and all(item is not None and item.get("status") == "succeeded" for item in outcomes):
-                    result = finished_state(outcomes)
-                    if result == "quota":
-                        raise ValueError("conflicting success and quota outcomes")
-                    return result
-                return "interrupted"
+                elif unfinished:
+                    # A handoff is evidence of work, never an authorization to
+                    # release dependents or to repeat the worker.
+                    if (status == "interrupted" and worker.get("status") in TERMINAL_WORKER
+                            or entry_present(folder / "result.md") or entry_present(folder / "outcome.json")):
+                        raise UnconfirmedWorkerResult("worker result awaiting confirmation")
+                outcomes.append(state["workers"][worker_id])
             if status == "stopped":
                 result = "skipped"
             elif outcomes and all(item.get("status") in TERMINAL_WORKER for item in outcomes):
                 result = finished_state(outcomes)
+                if result == "quota" and any(item["status"] == "succeeded" for item in outcomes):
+                    raise ValueError("conflicting success and quota outcomes")
+            elif unfinished:
+                if any(item.get("status") in TERMINAL_WORKER for item in outcomes):
+                    raise UnconfirmedWorkerResult("partial worker results require review before retry")
+                result = "interrupted"
             else:
-                result = {"done": "succeeded", "partial": "failed", "failed": "failed",
-                          "running": "interrupted"}[status]
+                result = {"done": "succeeded", "partial": "failed", "failed": "failed"}[status]
         return result
 
     def dispatch(self, task, profile, selection, launch, account):
@@ -2552,14 +2638,22 @@ class Queue:
                     attempt={"reserved_at": alethe.now_iso(), "profile": label, "quota_before": before,
                              "account": account, "worker_ids": worker_ids,
                              "quota_error": selection.get("quota_error"),
-                             **restart_baseline(attempt_dir.name), "cleanup": "pending", "worktrees": worktrees},
+                             **restart_baseline(attempt_dir.name), "cleanup": "dispatching", "worktrees": worktrees},
                     state="running", reason=None)
-        self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
-                   profile=label, quota_before=before, cost=task.get("cost", "small"), selection=selection)
+        self.save()
         started = time.monotonic()
+        error = None
         try:
             launch(plan, run_dir, profile)
-        except (OSError, ValueError, alethe.PlanError) as error:
+        except (OSError, ValueError, alethe.PlanError) as failure:
+            error = failure
+            task["attempt"]["cleanup"] = "unconfirmed"
+        else:
+            # Authorize the waiting supervisor and record the dispatch atomically.
+            task["attempt"]["cleanup"] = "pending"
+        self.event(task, "dispatch", attempt=task["attempts"], attempt_id=attempt_dir.name,
+                   profile=label, quota_before=before, cost=task.get("cost", "small"), selection=selection)
+        if error is not None:
             if not isinstance(error, alethe.PlanError) or run_dir.exists():
                 self.hold(task, "runner launch unconfirmed")
                 return
@@ -2606,7 +2700,8 @@ class Queue:
         demand = reserve_demand(self.tasks, task, cost)
         if usable >= demand:
             return None, "reserve waiting: main accounts have quota"
-        if any(same_profile(profile, item) for item in busy):
+        if (any(other["state"] == "running" and (other.get("attempt") or {}).get("account") == RESERVE_LABEL
+                for other in self.tasks.values()) or any(same_profile(profile, item) for item in busy)):
             return None, "reserve busy"
         retry = self.data.get("quota_backoff", {}).get("codex-" + profile_key(profile)[:16])
         retry_until = alethe.timestamp(retry["until"]) if isinstance(retry, dict) and retry.get("until") else None
@@ -2626,6 +2721,9 @@ class Queue:
             sample = official_windows(profile)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             sample = {}
+        if current_reserve_floor(self.directory, profile) != floor:
+            return None, "reserve disabled or changed"
+        now = dt.datetime.now(dt.timezone.utc)
         windows, reason, reset = assess_reserve_quota(sample, now, cost, floor)
         self.data["reserve_quota"] = {"at": now.isoformat(), "windows": serialize_windows(sample)}
         if reason is not None:
