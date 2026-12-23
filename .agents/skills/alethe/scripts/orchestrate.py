@@ -214,7 +214,7 @@ FAILURE_HINTS = {
 }
 ERROR_LINE = re.compile(r"\berror\b|\bfailed\b|denied|forbidden|exception|\b4\d\d\b|\b5\d\d\b", re.IGNORECASE)
 FAILURE_PATTERNS = (
-    ("rate_limited", re.compile(r"\b429\b|rate.?limit|usage limit|quota|too many requests|hit your (?:\w+ )?limit", re.I)),
+    ("rate_limited", re.compile(r"\b429\b|rate.?limit|usage limit|out of credits|quota|too many requests|hit your (?:\w+ )?limit", re.I)),
     (
         "auth_required",
         re.compile(
@@ -2933,6 +2933,18 @@ def extract_metrics(values: Sequence[Any]) -> Dict[str, Any]:
     return metrics
 
 
+def closing_error(stdout_text: str) -> str:
+    """The provider's own last event. Command output earlier in the log may quote the same words."""
+    last = next((line for line in reversed(stdout_text.splitlines()) if line.strip()), "")
+    try:
+        event = json.loads(last)
+    except json.JSONDecodeError:
+        return ""
+    error = event.get("error") if isinstance(event, dict) and event.get("type") == "turn.failed" else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return f": {message[:300]}" if isinstance(message, str) and message else ""
+
+
 def classify_result(
     provider: str,
     output_format: str,
@@ -2956,7 +2968,7 @@ def classify_result(
     if timed_out:
         return "timed_out", text, values, "worker exceeded its deadline"
     if exit_code != 0:
-        return "failed", text, values, f"worker exited with status {exit_code}"
+        return "failed", text, values, f"worker exited with status {exit_code}{closing_error(stdout_text)}"
     if output_format in ("json", "jsonl") and not values:
         return "failed", text, values, "worker output was not valid structured JSON"
     if provider in ("claude", "agy") and values:

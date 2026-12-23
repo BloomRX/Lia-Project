@@ -2697,6 +2697,17 @@ with q.queue_lock(Path(sys.argv[2])):
         self.assertEqual(self.tasks()["A"]["state"], "queued")
         self.assertEqual(self.tasks()["A"]["attempts"], 0)
 
+    def test_account_exhausted_mid_run_returns_task_without_spending_attempt(self):
+        self.add("A")
+        self.tick()
+        self.runner.finish(0, "failed", "rate_limited")
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "queued")
+        self.assertEqual(self.tasks()["A"]["attempts"], 0)
+        journal = json.loads((self.directory / "queue.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(journal["quota_backoff"]), 1)
+        self.assertEqual(len(self.runner.calls), 1)
+
     def test_quota_refusal_backs_off_across_ticks_and_tasks_for_same_profile(self):
         self.add("A")
         self.add("B")

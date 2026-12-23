@@ -37,6 +37,18 @@ class BudgetTests(unittest.TestCase):
    path=Path(directory);out=path/"stdout.txt";result=path/"result.md";out.write_text("recoverable partial result")
    status,text,_,error=a.classify_result("custom","text",out,result,-1,True)
    self.assertEqual(status,"timed_out");self.assertEqual(text,"recoverable partial result");self.assertTrue(result.is_file());self.assertIsNotNone(error)
+ def test_only_the_closing_event_names_an_exhausted_account(self):
+  import json,tempfile
+  noise=json.dumps({"type":"item.completed","item":{"aggregated_output":"usage limit, out of credits, 429"}})
+  cases=(("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.","rate_limited"),
+   ("You've hit your usage limit. Try again later.","rate_limited"),("stream disconnected before completion","error"))
+  for message,expected in cases:
+   for output_format in ("text","jsonl"):
+    with self.subTest(message=message,output_format=output_format),tempfile.TemporaryDirectory() as directory:
+     path=Path(directory);out=path/"stdout.log";result=path/"result.md";err=path/"stderr.log";result.write_text("");err.write_text("")
+     out.write_text(noise+"\n"+json.dumps({"type":"turn.failed","error":{"message":message}})+"\n",encoding="utf-8")
+     status,text,_,error=a.classify_result("custom",output_format,out,result,1,False)
+     self.assertEqual(status,"failed");self.assertEqual(a.classify_failure(status,error,err,text,False)[0],expected)
  @unittest.skipUnless(sys.platform=="win32","Windows process-tree gate")
  def test_cancel_terminates_owned_parent_and_descendant(self):
   import ctypes,subprocess,tempfile

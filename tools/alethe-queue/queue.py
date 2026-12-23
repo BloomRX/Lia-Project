@@ -1741,7 +1741,8 @@ def run_plan_process(mode, plan, policy, inherited_job=None):
 
 
 def finished_state(outcomes):
-    if all(item.get("failureKind") == "quota_low" for item in outcomes):
+    # quota_low: refused before starting. rate_limited: the account ran out while working.
+    if all(item.get("failureKind") in ("quota_low", "rate_limited") for item in outcomes):
         return "quota"
     if any(item.get("status") in ("timeout", "timed_out") for item in outcomes):
         return "timeout"
