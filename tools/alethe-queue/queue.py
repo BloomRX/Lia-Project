@@ -2,6 +2,7 @@
 
 import argparse
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE
+from collections import deque
 from contextlib import ExitStack, contextmanager
 import datetime as dt
 import errno
@@ -16,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 from typing import NamedTuple
 import uuid
@@ -55,6 +57,24 @@ COSTS = {
     "large": TaskCost(20, 125, 3, 1024),
 }
 QUOTA_RESERVE = 5
+RESERVE_LABEL = "RESERVA"
+RESERVE_FILE = "reserve.json"
+RESERVE_MIN_FLOOR = 10
+RESERVE_MAX_FLOOR = 90
+RESERVE_RETRY_MIN_MINUTES = 15
+RESERVE_RETRY_MAX_MINUTES = 60
+RESERVE_EXTRA_ARGS = (
+    "--ignore-user-config", "--ignore-rules", "--ephemeral",
+    "--disable", "hooks", "--disable", "plugins",
+    "--disable", "apps", "--disable", "computer_use",
+    "--disable", "browser_use",
+)
+RESERVE_FORBIDDEN_FLAGS = (
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust",
+    "--enable",
+    "--profile",
+)
 MEMORY_RESERVE_MIB = 512
 NOT_REPORTED = "not_reported"
 UNMAPPED = "CODEX_HOME not mapped in accounts.json"
@@ -536,6 +556,52 @@ def account_labels(directory):
             raise ValueError("ambiguous profile")
         labels[profile] = label
     return labels
+
+
+def reserve_account(directory, labels):
+    path = directory / RESERVE_FILE
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate key")
+        return dict(pairs)
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    except OSError as error:
+        raise ValueError("reserve.json unreadable") from error
+    if not isinstance(data, dict) or set(data) != {"codex_home", "floor_percent"}:
+        raise ValueError("invalid reserve.json")
+    floor = data["floor_percent"]
+    if type(floor) is not int or not RESERVE_MIN_FLOOR <= floor <= RESERVE_MAX_FLOOR:
+        raise ValueError("invalid reserve floor_percent")
+    home = data["codex_home"]
+    if not isinstance(home, str) or not home.strip() or "\x00" in home:
+        raise ValueError("invalid reserve codex_home")
+    try:
+        profile = Path(home).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise ValueError("reserve codex_home must be an existing directory") from error
+    if not profile.is_dir():
+        raise ValueError("reserve codex_home must be an existing directory")
+    for main_profile in labels or ():
+        other = Path(main_profile).resolve()
+        if same_profile(profile, other):
+            raise ValueError("reserve codex_home must differ from accounts.json")
+    return profile, floor
+
+
+def same_profile(profile, other):
+    if profile == other:
+        return True
+    try:
+        return profile.exists() and other.exists() and profile.samefile(other)
+    except OSError:
+        return True
 
 
 def available_memory_mib():
@@ -1125,13 +1191,202 @@ def quota_snapshot(windows):
     return {name: windows.get(name) for name in WINDOWS.values()}
 
 
-def quota_after(profile, reserved_at, errors):
+def normalize_official_limits(raw_limits):
+    if not isinstance(raw_limits, dict):
+        raise ValueError("invalid app-server rate limits")
+    limits = {}
+    for key in ("primary", "secondary"):
+        raw = raw_limits.get(key)
+        if not isinstance(raw, dict):
+            continue
+        resets_at = raw.get("resetsAt")
+        if isinstance(resets_at, bool) or type(resets_at) not in (int, float) or not math.isfinite(resets_at):
+            resets_at = None
+        limits[key] = {
+            "window_minutes": raw.get("windowDurationMins"),
+            "used_percent": raw.get("usedPercent"),
+            "resets_at": resets_at,
+        }
+    return {name: (used, reset) for name, used, reset in quota_windows(limits)}
+
+
+def official_windows(profile, timeout=20):
+    launch = alethe.launch_command(alethe.resolve_executable("codex"))
+    env = {
+        key: value for key, value in os.environ.items()
+        if key.upper() not in ("GEMINI_API_KEY", "OPENAI_API_KEY")
+    }
+    env["CODEX_HOME"] = str(profile)
+    process = alethe.start_process(
+        [*launch, "app-server"], Path(profile),
+        subprocess.PIPE, subprocess.PIPE, subprocess.DEVNULL, env=env,
+    )
+    buffer = deque()
+    condition = threading.Condition()
+    deadline = time.monotonic() + timeout
+    max_line = 1024 * 1024
+
+    def read_lines():
+        try:
+            while True:
+                line = process.stdout.readline(max_line + 1)
+                if not line:
+                    break
+                with condition:
+                    buffer.append(line)
+                    condition.notify()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with condition:
+                buffer.append(None)
+                condition.notify()
+
+    reader = threading.Thread(target=read_lines, daemon=True)
+
+    def send(payload):
+        try:
+            process.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            process.stdin.flush()
+        except (OSError, ValueError) as error:
+            raise ValueError("app-server stdin closed") from error
+
+    def wait_response(target_id):
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("app-server quota request timed out")
+            with condition:
+                if not buffer:
+                    condition.wait(timeout=remaining)
+                if not buffer:
+                    raise TimeoutError("app-server quota request timed out")
+                line = buffer.popleft()
+            if line is None:
+                raise ValueError("app-server exited before responding")
+            if len(line) > max_line:
+                raise ValueError("app-server response too large")
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(message, dict) or type(message.get("id")) is not int or message["id"] != target_id:
+                continue
+            if message.get("error") is not None:
+                raise ValueError("app-server returned an error")
+            return message.get("result")
+
+    try:
+        reader.start()
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "alethe-queue", "version": "1"}}})
+        wait_response(1)
+        send({"method": "initialized"})
+        send({"id": 2, "method": "account/rateLimits/read"})
+        result = wait_response(2)
+        if not isinstance(result, dict):
+            raise ValueError("invalid app-server response")
+        return normalize_official_limits(result.get("rateLimits"))
+    finally:
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        alethe.stop_process_tree(process)
+        reader.join(timeout=2)
+        try:
+            if process.stdout is not None:
+                process.stdout.close()
+        except (OSError, ValueError):
+            pass
+
+
+def serialize_windows(sample):
+    return {
+        name: {"used_percent": used, "resets_at": reset.isoformat() if reset is not None else None}
+        for name, (used, reset) in sample.items()
+    }
+
+
+def assess_reserve_quota(sample, now, cost, floor_percent):
+    windows = {}
+    for name in WINDOWS.values():
+        if name not in sample:
+            return None, "reserve quota unavailable", None
+        used, reset = sample[name]
+        if used is None or reset is None or reset <= now:
+            return None, "reserve quota unavailable", None
+        windows[name] = {
+            "state": "active",
+            "remaining_percent": 100 - used,
+            "resets_at": reset.isoformat(),
+            "seconds_to_reset": (reset - now).total_seconds(),
+        }
+    for name in WINDOWS.values():
+        window = windows[name]
+        if window["remaining_percent"] <= cost.quota_percent + floor_percent:
+            return None, f"reserve quota {name} until {window['resets_at']}", alethe.timestamp(window["resets_at"])
+    return windows, None, None
+
+
+def reserve_retry_until(at, reset):
+    low = at + dt.timedelta(minutes=RESERVE_RETRY_MIN_MINUTES)
+    high = at + dt.timedelta(minutes=RESERVE_RETRY_MAX_MINUTES)
+    if reset is None:
+        return low
+    return min(high, max(low, reset))
+
+
+def main_weekly_usable(labels, samples, now, cost):
+    usable = 0
+    threshold = cost.quota_percent + QUOTA_RESERVE
+    for profile in labels:
+        if profile not in samples:
+            errors = []
+            try:
+                samples[profile] = latest_windows(profile, errors=errors), errors
+            except (OSError, ValueError, RuntimeError):
+                samples[profile] = None
+        if samples[profile] is None:
+            left = 100
+        else:
+            sample, _ = samples[profile]
+            used, reset = sample.get("week", (None, None))
+            if used is None or reset is None or reset <= now:
+                left = 100
+            else:
+                left = 100 - used
+        if left > threshold:
+            usable += left - QUOTA_RESERVE
+    return usable
+
+
+def reserve_demand(tasks, task, cost):
+    demand = cost.quota_percent
+    for other in tasks.values():
+        if other["id"] == task["id"]:
+            break
+        if (other.get("kind") == "gate" or other.get("authorized") is not True
+                or other.get("manual_block")):
+            continue
+        state = other["state"]
+        running_main = (state == "running"
+                        and (other.get("attempt") or {}).get("account") != RESERVE_LABEL)
+        if state in ("queued", "interrupted") or running_main:
+            demand += COSTS[other.get("cost", "small")].quota_percent
+    return demand
+
+
+def quota_after(profile, reserved_at, errors, *, reserve=False):
     reserved = alethe.timestamp(reserved_at)
     if reserved is None:
         return quota_snapshot({})
     try:
-        sample = latest_windows(profile_path(profile), after=reserved, errors=errors)
-    except (OSError, ValueError, RuntimeError):
+        if reserve:
+            sample = official_windows(Path(profile))
+        else:
+            sample = latest_windows(profile_path(profile), after=reserved, errors=errors)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         errors.append("quota unavailable")
         return quota_snapshot({})
     now = dt.datetime.now(dt.timezone.utc)
@@ -1229,7 +1484,31 @@ def select_profile(task, cost, now, busy, quota_blocked, samples, backoff, label
     return (profile, selection), None
 
 
-def prepare_plan(task, target, running=()):
+class ReservePlanError(ValueError):
+    pass
+
+
+def reserve_arg_forbidden(arg):
+    if "danger-full-access" in arg:
+        return True
+    for flag in RESERVE_FORBIDDEN_FLAGS:
+        if arg == flag or arg.startswith(flag + "="):
+            return True
+    return arg == "-p" or (arg.startswith("-p") and not arg.startswith("--"))
+
+
+def is_reserve_worker(worker):
+    provider = worker.get("provider")
+    args = worker.get("args")
+    return (isinstance(provider, str) and provider.strip().lower() == "custom"
+            and worker.get("command") == "codex"
+            and isinstance(args, list) and bool(args)
+            and all(isinstance(arg, str) for arg in args)
+            and args[0] == "exec"
+            and not any(reserve_arg_forbidden(arg) for arg in args))
+
+
+def prepare_plan(task, target, running=(), *, reserve=False):
     source = Path(task["plan"])
     plan = alethe.read_json(source)
     if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list) or not plan["workers"]:
@@ -1238,6 +1517,11 @@ def prepare_plan(task, target, running=()):
     for worker in plan["workers"]:
         if not isinstance(worker, dict):
             raise ValueError("invalid Alethe worker")
+        if reserve:
+            if not is_reserve_worker(worker):
+                raise ReservePlanError("plan not allowed on reserve")
+            args = worker["args"]
+            worker["args"] = [args[0], *RESERVE_EXTRA_ARGS, *args[1:]]
         provider = worker.get("provider")
         if isinstance(provider, str) and provider.strip().lower() == "custom" and worker.get("command") != "codex":
             raise ValueError("queued plans cannot choose a custom executable")
@@ -1269,6 +1553,20 @@ def prepare_plan(task, target, running=()):
 
 
 @contextmanager
+def runner_quota():
+    # Alethe estimates quota from rollouts, including after a worker finishes.
+    if not same_profile(alethe.codex_home(), Path.home() / ".codex"):
+        yield
+        return
+    original = alethe.codex_quota
+    try:
+        alethe.codex_quota = lambda thread_id=None: None
+        yield
+    finally:
+        alethe.codex_quota = original
+
+
+@contextmanager
 def runner_environment(profile, runner_home, playbooks):
     overrides = {
         "CODEX_HOME": str(profile),
@@ -1283,7 +1581,8 @@ def runner_environment(profile, runner_home, playbooks):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        yield
+        with runner_quota():
+            yield
     finally:
         for key, value in saved.items():
             if value is None:
@@ -1372,7 +1671,8 @@ def run_plan_process(mode, plan, policy, inherited_job=None):
             write_queue_state(handshake, {**identity, "git_before": before})
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             pass  # Optional telemetry must not prevent the authorized run.
-        return alethe.run_batch(plan, run_dir, policy, None, background=True)
+        with runner_quota():
+            return alethe.run_batch(plan, run_dir, policy, None, background=True)
 
     def expect_runner(pid):
         write_queue_state(handshake, {"expected_pid": pid, "expected_birth": windows_process_birth(pid)})
@@ -1579,17 +1879,21 @@ def worker_receipts(task, state, result, after, quota_errors):
     outcomes = (state or {}).get("workers", {})
     run_id = (state or {}).get("runId")
     receipts = []
+    is_reserve = attempt.get("account") == RESERVE_LABEL
     for key in dict.fromkeys([*planned, *outcomes]):
         if not alethe.ID_PATTERN.fullmatch(key):
             continue
         before = attempt.get("git_before", {}).get(key, legacy.get(key, {}).get("before"))
         outcome = outcomes.get(key, {})
-        try:
-            model, effort = session_context(task["env"]["CODEX_HOME"], outcome.get("sessionId"))
-        except OSError:
-            model = effort = collection_failed("session unreadable")
-        except (ValueError, RuntimeError):
-            model = effort = collection_failed("invalid session JSON or metadata")
+        if is_reserve:
+            model = effort = NOT_REPORTED
+        else:
+            try:
+                model, effort = session_context(task["env"]["CODEX_HOME"], outcome.get("sessionId"))
+            except OSError:
+                model = effort = collection_failed("session unreadable")
+            except (ValueError, RuntimeError):
+                model = effort = collection_failed("invalid session JSON or metadata")
         duration = outcome.get("durationSeconds")
         if duration is None:
             duration = alethe.seconds_between(outcome.get("startedAt"), outcome.get("finishedAt"))
@@ -1751,7 +2055,9 @@ class Queue:
         if not gate:
             quota_errors = []
             if profile is not None:
-                after = quota_after(task["env"]["CODEX_HOME"], attempt.get("reserved_at"), quota_errors)
+                is_reserve = attempt.get("account") == RESERVE_LABEL
+                after = quota_after(task["env"]["CODEX_HOME"], attempt.get("reserved_at"),
+                                    quota_errors, reserve=is_reserve)
             details["worker_receipts"] = worker_receipts(task, run_state, result, after, quota_errors)
         state = result
         backoff = self.data.get("quota_backoff", {})
@@ -1780,7 +2086,7 @@ class Queue:
             raise ValueError("add dependencies before their dependents")
 
     def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
-            authorized=False, max_attempts=2, cost="small"):
+            authorized=False, max_attempts=2, cost="small", reserve=False):
         self.validate_new_task(task_id, depends_on)
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
@@ -1800,6 +2106,8 @@ class Queue:
                     max_attempts=max_attempts, checkpoint=str(Path(checkpoint).resolve()),
                     state="queued", reason=None, run_dir=None, history=[], attempt=None,
                     attempts=0, retry_from=None, manual_block=False)
+        if reserve:
+            task["reserve"] = True
         self.tasks[task_id] = task
         self.event(task, "added")
 
@@ -2206,11 +2514,14 @@ class Queue:
         try:
             running = (other for other in self.tasks.values() if other["state"] == "running"
                        and other.get("kind") != "gate")
-            prepared = prepare_plan(task, plan, running)
+            prepared = prepare_plan(task, plan, running, reserve=account == RESERVE_LABEL)
             if prepared is None:
                 self.change(task, task["state"], "worktree already reserved by another writer")
                 return
             worktrees, workers = prepared
+        except ReservePlanError:
+            self.change(task, "failed", "plan not allowed on reserve")
+            return
         except (OSError, ValueError, TypeError, alethe.PlanError):
             self.change(task, "failed", "invalid or unreadable plan")
             return
@@ -2282,6 +2593,56 @@ class Queue:
             return  # gate dispatch reports an invalid allowlist
         self.data["heavy_lock"] = lock
         self.save()
+
+    def select_reserve(self, task, cost, now, busy, quota_blocked, samples, labels, original_reason):
+        try:
+            reserve = reserve_account(self.directory, labels)
+        except (OSError, ValueError, RuntimeError):
+            return None, "reserve.json invalid"
+        if reserve is None:
+            return None, None
+        profile, floor = reserve
+        usable = main_weekly_usable(labels, samples, now, cost)
+        demand = reserve_demand(self.tasks, task, cost)
+        if usable >= demand:
+            return None, "reserve waiting: main accounts have quota"
+        if any(same_profile(profile, item) for item in busy):
+            return None, "reserve busy"
+        retry = self.data.get("quota_backoff", {}).get("codex-" + profile_key(profile)[:16])
+        retry_until = alethe.timestamp(retry["until"]) if isinstance(retry, dict) and retry.get("until") else None
+        if retry_until is not None and retry_until > now:
+            return None, "reserve quota until " + retry["until"]
+        if any(same_profile(profile, item) for item in quota_blocked):
+            return None, "reserve quota until " + (retry["until"] if isinstance(retry, dict) and retry.get("until") else "reset")
+        cached = self.data.get("reserve_quota")
+        cached_retry = self.data.get("reserve_quota_retry")
+        if isinstance(cached, dict) and isinstance(cached_retry, dict):
+            at = alethe.timestamp(cached.get("at"))
+            until = alethe.timestamp(cached_retry.get("until"))
+            if (at is not None and until is not None and isinstance(cached_retry.get("reason"), str)
+                    and at <= now < min(until, at + dt.timedelta(minutes=RESERVE_RETRY_MAX_MINUTES))):
+                return None, cached_retry["reason"]
+        try:
+            sample = official_windows(profile)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            sample = {}
+        windows, reason, reset = assess_reserve_quota(sample, now, cost, floor)
+        self.data["reserve_quota"] = {"at": now.isoformat(), "windows": serialize_windows(sample)}
+        if reason is not None:
+            retry_at = reserve_retry_until(now, reset)
+            self.data["reserve_quota_retry"] = {"until": retry_at.isoformat(), "reason": reason}
+            self.save()
+            return None, reason
+        self.data.pop("reserve_quota_retry", None)
+        self.save()
+        selection = {
+            "candidate": None,
+            "reason": "reserve authorized and main accounts below demand",
+            "windows": windows,
+            "other_rejections": list(dict.fromkeys(original_reason.split("; "))) if original_reason else [],
+            "reserve": {"usable_percent": usable, "demand_percent": demand},
+        }
+        return (profile, selection), None
 
     def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None, gates_only=False):
         if gate_allowlist:
@@ -2356,11 +2717,22 @@ class Queue:
                 choice, reason = select_profile(task, cost, now, busy, quota_blocked, samples,
                                                 self.data.get("quota_backoff", {}), labels)
                 if choice is None:
-                    state = {UNMAPPED: "blocked", "invalid CODEX_HOME": "failed"}.get(reason, pending)
-                    self.change(task, state, reason)
-                    break
-                profile, selection = choice
-                account = labels[profile] if labels is not None else collection_failed("accounts.json missing")
+                    reserve_choice = None
+                    if task.get("reserve") is True and labels is not None:
+                        reserve_choice, reserve_reason = self.select_reserve(
+                            task, cost, now, busy, quota_blocked, samples, labels, reason,
+                        )
+                        if reserve_reason:
+                            reason = f"{reason}; {reserve_reason}"
+                    if reserve_choice is None:
+                        state = {UNMAPPED: "blocked", "invalid CODEX_HOME": "failed"}.get(reason, pending)
+                        self.change(task, state, reason)
+                        break
+                    profile, selection = reserve_choice
+                    account = RESERVE_LABEL
+                else:
+                    profile, selection = choice
+                    account = labels[profile] if labels is not None else collection_failed("accounts.json missing")
                 self.dispatch(task, profile, selection, launch, account)
                 self.recover_plan_lease()
                 if task["state"] == "running":
@@ -2521,6 +2893,7 @@ def main():
     add.add_argument("--depends-on", action="append", default=[])
     add.add_argument("--heavy", action="store_true")
     add.add_argument("--authorized", action="store_true")
+    add.add_argument("--reserve", action="store_true")
     add.add_argument("--max-attempts", type=int, default=2)
     add_gate = commands.add_parser("add-gate")
     add_gate.add_argument("id")
@@ -2557,7 +2930,7 @@ def main():
             queue = Queue(directory, read_only=args.command == "report")
             if args.command == "add":
                 queue.add(args.id, args.plan, args.codex_home, args.checkpoint, args.depends_on,
-                          args.heavy, args.authorized, args.max_attempts, args.cost)
+                          args.heavy, args.authorized, args.max_attempts, args.cost, args.reserve)
             elif args.command == "add-gate":
                 queue.add_gate(args.id, args.gate, args.gate_allowlist, args.depends_on, args.authorized)
             elif args.command in ("block", "unblock"):

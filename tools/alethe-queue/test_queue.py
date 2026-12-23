@@ -2737,6 +2737,609 @@ run_batch.__globals__.update(run_worker=synthetic_worker, codex_quota=lambda: No
             self.assertEqual(queue.main(), 0)
             tick.assert_called_once_with(gate_allowlist=None, gates_only=False)
 
+    def write_reserve_plan(self, workers=None, path=None):
+        target = path or self.plan
+        if workers is None:
+            workers = [{
+                "id": "worker", "provider": "custom", "command": "codex",
+                "args": ["exec", "-"], "cwd": ".", "taskFile": "brief.md",
+                "mode": "write", "isolate": True,
+            }]
+        target.write_text(json.dumps({"version": 1, "workers": workers}), encoding="utf-8")
+        return target
+
+    def write_reserve_file(self, profile, floor=20):
+        path = self.directory / "reserve.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"codex_home": str(profile), "floor_percent": floor}), encoding="utf-8")
+        return path
+
+    def official_sample(self, now, *, short=(20, 120), weekly=(20, 1000)):
+        sample = {}
+        for name, reading in (("5h", short), ("week", weekly)):
+            if reading is not None:
+                used, minutes = reading
+                reset = (now + dt.timedelta(minutes=minutes)) if minutes is not None else None
+                sample[name] = (used, reset)
+        return sample
+
+    def frozen_clock(self, current):
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return current[0]
+        return Clock
+
+    def test_default_profile_still_refused_even_with_reserve_json(self):
+        default = self.root / ".codex"
+        default.mkdir()
+        self.write_reserve_file(default, 20)
+        with patch.object(queue.Path, "home", return_value=self.root):
+            self.assertEqual(queue.reserve_account(self.directory, {}), (default.resolve(), 20))
+            with self.assertRaisesRegex(ValueError, "default .codex"):
+                queue.profile_path(str(default))
+            cli = [str(SCRIPT), "--dir", str(self.directory), "add", "A", "--plan", str(self.plan),
+                   "--checkpoint", str(self.checkpoint), "--codex-home", str(default), "--reserve"]
+            with patch.object(sys, "argv", cli), redirect_stderr(StringIO()):
+                self.assertEqual(queue.main(), 2)
+            self.add("A")
+            self.accounts(P1=".codex")
+            self.tick()
+            self.assertEqual(self.tasks()["A"]["state"], "blocked")
+            self.assertFalse(self.runner.calls)
+
+    @unittest.skipUnless(os.name == "nt", "Windows plan dispatch")
+    def test_personal_sessions_private_in_detach_and_runner(self):
+        personal = self.root / ".codex"
+        dedicated = self.root / "profile-a"
+        rollout = Path("sessions/2026/06/01/rollout-sentinel.jsonl")
+        for profile in (personal, dedicated):
+            sentinel = profile / rollout
+            sentinel.parent.mkdir(parents=True)
+            sentinel.write_text("{}\n", encoding="utf-8")
+        original_open = Path.open
+        original_quota = queue.alethe.codex_quota
+        opened = []
+
+        def track_open(path, *args, **kwargs):
+            if path.name == rollout.name:
+                opened.append(path)
+            return original_open(path, *args, **kwargs)
+
+        def batch(*args, **kwargs):
+            self.assertIsNone(queue.alethe.codex_quota())
+            self.assertIsNone(queue.alethe.worker_quota("codex", [], policy))
+
+        self.write_reserve_plan()
+        policy = self.root / "policy.json"
+        queue.alethe.atomic_write_json(policy, queue.alethe.DEFAULT_POLICY)
+        folder = self.root / "attempts" / "test"
+        folder.mkdir(parents=True)
+        env = {queue.alethe.WORKER_ENV_FLAG: "", "ALETHE_ORCHESTRATE_POLICY": str(policy)}
+        with (patch.object(Path, "home", return_value=self.root), patch.object(Path, "open", track_open),
+              patch.dict(os.environ, env), patch.object(subprocess, "Popen") as launch):
+            queue.detach(self.plan, folder / "run", personal)
+            launch.assert_called_once()
+            self.assertEqual(opened, [])
+            self.assertIs(queue.alethe.codex_quota, original_quota)
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                with queue.runner_environment(personal, self.root, self.plan):
+                    self.assertIsNone(queue.alethe.codex_quota("sentinel"))
+                    raise RuntimeError("interrupted")
+            self.assertIs(queue.alethe.codex_quota, original_quota)
+            queue.detach(self.plan, folder / "next", dedicated)
+            self.assertEqual(opened, [dedicated / rollout])
+
+            pid = os.getpid()
+            queue.write_queue_state(self.root / "runner.json", {
+                "expected_pid": pid, "expected_birth": queue.windows_process_birth(pid),
+            })
+            with (patch.dict(os.environ, {"CODEX_HOME": str(personal)}),
+                  patch.object(sys, "prefix", sys.base_prefix),
+                  patch.object(queue, "initial_checkouts", return_value={}),
+                  patch.object(queue.alethe, "run_batch", side_effect=batch) as run):
+                queue.run_plan_process("_runner", self.plan, policy)
+                run.assert_called_once()
+            self.assertEqual(opened, [dedicated / rollout])
+            self.assertIs(queue.alethe.codex_quota, original_quota)
+
+    def test_reserve_requires_opt_in_accounts_and_reserve_json(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        self.add("A")
+        self.assertNotIn("reserve", self.tasks()["A"])
+        self.accounts(P1="profile-a")
+        self.write_reserve_file(reserve, 20)
+        with patch.object(queue, "official_windows") as probe:
+            self.tick()
+            probe.assert_not_called()
+            self.assertEqual(self.tasks()["A"]["state"], "queued")
+            self.assertNotIn("reserve", self.tasks()["A"]["reason"])
+
+        (self.directory / "accounts.json").unlink()
+        cli = [str(SCRIPT), "--dir", str(self.directory), "add", "B", "--plan", str(self.plan),
+               "--checkpoint", str(self.checkpoint), "--codex-home", str(self.root / "profile-a"),
+               "--authorized", "--reserve"]
+        with patch.object(sys, "argv", cli):
+            self.assertEqual(queue.main(), 0)
+        self.assertIs(self.tasks()["B"]["reserve"], True)
+        with patch.object(queue, "official_windows", side_effect=AssertionError("must not query")) as probe:
+            # No accounts.json even with valid reserve.json.
+            self.tick()
+            self.assertNotIn("reserve", self.tasks()["A"]["reason"])
+            self.assertNotIn("reserve", self.tasks()["B"]["reason"])
+            # With accounts.json but without reserve.json.
+            self.accounts(P1="profile-a")
+            (self.directory / "reserve.json").unlink()
+            self.tick()
+            self.assertNotIn("reserve", self.tasks()["A"]["reason"])
+            self.assertNotIn("reserve", self.tasks()["B"]["reason"])
+            probe.assert_not_called()
+        self.write_reserve_file(reserve, 20)
+        now = dt.datetime.now(dt.timezone.utc)
+        with patch.object(queue, "official_windows", return_value=self.official_sample(now)) as probe:
+            self.tick()
+            probe.assert_called_once_with(reserve.resolve())
+        self.assertEqual(self.tasks()["A"]["state"], "queued")
+        self.assertNotIn("reserve", self.tasks()["A"]["reason"])
+        self.assertEqual(self.tasks()["B"]["state"], "running")
+        self.assertEqual(self.tasks()["B"]["attempt"]["account"], "RESERVA")
+
+    def test_reserve_invalid_json_keeps_task_pending(self):
+        self.write_reserve_plan()
+        p1 = self.root / "profile-a"
+        p1.mkdir()
+        reserve = self.root / "reserve-home"
+        reserve.mkdir()
+        regular = self.root / "not-a-dir"
+        regular.write_text("x", encoding="utf-8")
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        self.add("A", reserve=True)
+        labels = queue.account_labels(self.directory)
+        invalid = [
+            json.dumps({"codex_home": str(reserve), "floor_percent": 20, "extra": 1}),
+            json.dumps({"codex_home": str(reserve)}),
+            f'{{"codex_home": {json.dumps(str(reserve))}, "floor_percent": 20, "floor_percent": 25}}',
+            json.dumps({"codex_home": str(reserve), "floor_percent": 9}),
+            json.dumps({"codex_home": str(reserve), "floor_percent": 91}),
+            json.dumps({"codex_home": str(reserve), "floor_percent": 20.0}),
+            json.dumps({"codex_home": str(reserve), "floor_percent": True}),
+            json.dumps({"codex_home": str(self.root / "missing"), "floor_percent": 20}),
+            json.dumps({"codex_home": str(regular), "floor_percent": 20}),
+            json.dumps({"codex_home": str(p1), "floor_percent": 20}),
+        ]
+        path = self.directory / "reserve.json"
+        with patch.object(queue, "official_windows", side_effect=AssertionError("must not query")):
+            for content in invalid:
+                with self.subTest(content=content):
+                    path.write_text(content, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        queue.reserve_account(self.directory, labels)
+                    self.tick()
+                    task = self.tasks()["A"]
+                    self.assertEqual(task["state"], "queued")
+                    self.assertIn("quota week until", task["reason"])
+                    self.assertIn("reserve.json invalid", task["reason"])
+        self.assertFalse(self.runner.calls)
+
+    def test_reserve_held_when_main_weekly_has_headroom_even_if_busy_or_5h_exhausted(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        self.add("A", reserve=True)
+        with patch.object(queue, "official_windows", side_effect=AssertionError("must not query")):
+            # 5h exhausted, weekly still has headroom (30 left > 5 + 5).
+            self.quota_sample("profile-a", short=(100, 120), weekly=(70, 1000))
+            self.tick()
+            self.assertIn("quota 5h until", self.tasks()["A"]["reason"])
+            self.assertIn("reserve waiting: main accounts have quota", self.tasks()["A"]["reason"])
+            # Weekly renewed counts as 100 remaining.
+            self.quota_sample("profile-a", short=(100, 120), weekly=(99, -5))
+            self.tick()
+            self.assertIn("reserve waiting: main accounts have quota", self.tasks()["A"]["reason"])
+            # Unreadable main account counts as 100 remaining.
+            with patch.object(queue, "latest_windows", side_effect=OSError("boom")):
+                self.tick()
+                self.assertIn("reserve waiting: main accounts have quota", self.tasks()["A"]["reason"])
+            # Busy main account with headroom still holds reserve.
+            self.quota_sample("profile-a", short=(10, 120), weekly=(20, 1000))
+            self.add("Busy")
+            with queue.queue_lock(self.directory):
+                instance = queue.Queue(self.directory)
+                busy_task = instance.tasks["Busy"]
+                busy_task["state"] = "running"
+                busy_task["env"]["CODEX_HOME"] = str((self.root / "profile-a").resolve())
+                busy_task["attempt"] = {"account": "P1", "cleanup": "pending",
+                                        "runner_pid": 999, "runner_birth": 1}
+                busy_task["run_dir"] = str(self.directory / "runs" / ("a" * 32) / "run")
+                queue.alethe.atomic_write_json(Path(busy_task["run_dir"]).parent / "runner.json", {
+                    "attempt_id": "a" * 32, "pid": 999, "birth": 1,
+                })
+                instance.save()
+            with patch.object(queue, "windows_process_birth", return_value=1):
+                self.tick()
+            self.assertIn("account busy", self.tasks()["A"]["reason"])
+            self.assertIn("reserve waiting: main accounts have quota", self.tasks()["A"]["reason"])
+
+    def test_reserve_demand_of_prior_tasks_releases_third_task(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        # P1 weekly left = 25 -> usable = 25 - 5 = 20 for medium (10 + 5 = 15 < 25).
+        self.quota_sample("profile-a", short=(10, 120), weekly=(75, 1000))
+        self.add("G_like", cost="large", authorized=False)
+        self.add("Blocked", cost="large")
+        with queue.queue_lock(self.directory):
+            queue.Queue(self.directory).block("Blocked", True)
+        self.add("A", cost="medium", reserve=True)
+        self.add("B", cost="medium", reserve=True)
+        self.add("C", cost="medium", reserve=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        with patch.object(queue, "official_windows",
+                          return_value=self.official_sample(now, short=(10, 120), weekly=(10, 1000))) as probe:
+            self.tick()
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual(self.tasks()["A"]["attempt"]["account"], "P1")
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        self.assertIn("reserve waiting: main accounts have quota", self.tasks()["B"]["reason"])
+        self.assertEqual(self.tasks()["C"]["attempt"]["account"], "RESERVA")
+        dispatch_c = [e for e in self.dispatches() if e["id"] == "C"][0]
+        self.assertEqual(dispatch_c["selection"]["reserve"], {"usable_percent": 20, "demand_percent": 30})
+
+    def test_reserve_floor_respected_on_both_sides(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        current = [dt.datetime(2026, 6, 1, 12, 0, tzinfo=dt.timezone.utc)]
+        self.add("A", cost="small", reserve=True)
+        with patch.object(queue.dt, "datetime", self.frozen_clock(current)):
+            self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(current[0], short=(75, 120), weekly=(10, 1000))):
+                self.tick()
+            self.assertEqual(self.tasks()["A"]["state"], "queued")
+            self.assertIn("reserve quota 5h until", self.tasks()["A"]["reason"])
+            self.assertFalse(self.runner.calls)
+            current[0] += dt.timedelta(minutes=60)
+            self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(current[0], short=(74, 120), weekly=(10, 1000))):
+                self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "running")
+        self.assertEqual(self.tasks()["A"]["attempt"]["account"], "RESERVA")
+
+    def test_reserve_unknown_missing_or_error_quota_refuses(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        self.add("A", reserve=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        cases = [
+            OSError("app-server failed"),
+            {},
+            {"5h": (10, now + dt.timedelta(hours=2))},
+            {"5h": (10, now + dt.timedelta(hours=2)), "week": (None, now + dt.timedelta(days=1))},
+            {"5h": (10, now + dt.timedelta(hours=2)), "week": (10, None)},
+            {"5h": (10, now + dt.timedelta(hours=2)), "week": (10, now - dt.timedelta(seconds=1))},
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                with queue.queue_lock(self.directory):
+                    instance = queue.Queue(self.directory)
+                    instance.data.pop("reserve_quota", None)
+                    instance.data.pop("reserve_quota_retry", None)
+                    instance.save()
+                kwargs = {"side_effect": case} if isinstance(case, Exception) else {"return_value": case}
+                with patch.object(queue, "official_windows", **kwargs):
+                    self.tick()
+                task = self.tasks()["A"]
+                self.assertEqual(task["state"], "queued")
+                self.assertIn("reserve quota unavailable", task["reason"])
+        self.assertFalse(self.runner.calls)
+
+    def test_reserve_refusal_cooldown_and_accepted_not_reused(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        current = [dt.datetime(2026, 6, 1, 12, 0, tzinfo=dt.timezone.utc)]
+        self.add("A", reserve=True)
+        self.add("B", reserve=True)
+        with patch.object(queue.dt, "datetime", self.frozen_clock(current)):
+            # 1. Error refusal waits 15 minutes.
+            self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+            with patch.object(queue, "official_windows", side_effect=OSError("down")) as probe:
+                self.tick()
+                self.assertEqual(probe.call_count, 1)
+                self.assertEqual(set(queue.read_record(self.directory / "queue.json")["reserve_quota"]),
+                                 {"at", "windows"})
+                current[0] += dt.timedelta(minutes=14)
+                self.tick()
+                self.assertEqual(probe.call_count, 1)
+                current[0] += dt.timedelta(minutes=1)
+                self.tick()
+                self.assertEqual(probe.call_count, 2)
+            # 2. Quota refusal with short reset (5 min) still waits 15 min.
+            current[0] += dt.timedelta(minutes=15)
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(current[0], short=(90, 5), weekly=(10, 1000))) as probe:
+                self.tick()
+                current[0] += dt.timedelta(minutes=14)
+                self.tick()
+                self.assertEqual(probe.call_count, 1)
+                current[0] += dt.timedelta(minutes=1)
+                self.tick()
+                self.assertEqual(probe.call_count, 2)
+            # 3. Quota refusal with reset at 30 min waits 30 min.
+            current[0] += dt.timedelta(minutes=15)
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(current[0], short=(90, 30), weekly=(10, 1000))) as probe:
+                self.tick()
+                current[0] += dt.timedelta(minutes=29)
+                self.tick()
+                self.assertEqual(probe.call_count, 1)
+                current[0] += dt.timedelta(minutes=1)
+                self.tick()
+                self.assertEqual(probe.call_count, 2)
+            # 4. Quota refusal with long reset (5 days) is capped at 60 min.
+            current[0] += dt.timedelta(minutes=30)
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(current[0], short=(90, 7200), weekly=(10, 7200))) as probe:
+                self.tick()
+                current[0] += dt.timedelta(minutes=59)
+                self.tick()
+                self.assertEqual(probe.call_count, 1)
+                current[0] += dt.timedelta(minutes=1)
+                self.tick()
+                self.assertEqual(probe.call_count, 2)
+            # 5. Accepted reading is not reused for the next mission.
+            current[0] += dt.timedelta(minutes=61)
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(current[0], short=(10, 120), weekly=(10, 1000))) as probe:
+                self.tick()
+                self.assertEqual(probe.call_count, 1)
+                self.runner.finish(0, "succeeded")
+                current[0] += dt.timedelta(minutes=1)
+                self.tick()  # reconciles A (calls quota_after -> official_windows) and dispatches B (calls official_windows again)
+                self.assertEqual(probe.call_count, 3)
+
+    def test_reserve_dispatch_inserts_isolation_args_only_on_copy_and_retry_on_main_is_clean(self):
+        self.write_reserve_plan()
+        original_plan = self.plan.read_text(encoding="utf-8")
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        self.add("A", reserve=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        with patch.object(queue, "official_windows",
+                          return_value=self.official_sample(now, short=(10, 120), weekly=(10, 1000))):
+            self.tick()
+        attempt_plan, _, profile, pid = self.runner.calls[0]
+        self.assertEqual(profile, reserve.resolve())
+        self.assertEqual(self.tasks()["A"]["attempt"]["account"], "RESERVA")
+        self.assertEqual(self.plan.read_text(encoding="utf-8"), original_plan)
+        copied_args = queue.read_record(attempt_plan)["workers"][0]["args"]
+        self.assertEqual(copied_args, ["exec", *queue.RESERVE_EXTRA_ARGS, "-"])
+        # Interrupt and retry on P1: no reserve isolation args.
+        self.runner.births.pop(pid)
+        self.runner.drained(0)
+        self.quota_sample("profile-a", short=(10, 120), weekly=(10, 1000))
+        with patch.object(queue, "official_windows",
+                          return_value=self.official_sample(now, short=(10, 120), weekly=(10, 1000))):
+            self.tick()
+            self.tick()
+        self.assertEqual(len(self.runner.calls), 2)
+        retry_plan, _, retry_profile, _ = self.runner.calls[1]
+        self.assertEqual(retry_profile, (self.root / "profile-a").resolve())
+        self.assertEqual(self.tasks()["A"]["attempt"]["account"], "P1")
+        self.assertEqual(queue.read_record(retry_plan)["workers"][0]["args"], ["exec", "-"])
+
+    def test_reserve_forbidden_plan_fails_without_launching(self):
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        now = dt.datetime.now(dt.timezone.utc)
+        base = {"id": "w1", "provider": "custom", "command": "codex",
+                "cwd": ".", "taskFile": "brief.md", "mode": "write", "isolate": True}
+        cases = [
+            [{**base, "args": ["exec", "danger-full-access", "-"]}],
+            [{**base, "args": ["exec", "-c", "sandbox_mode=danger-full-access", "-"]}],
+            [{**base, "args": ["exec", "--dangerously-bypass-approvals-and-sandbox", "-"]}],
+            [{**base, "args": ["exec", "--dangerously-bypass-hook-trust", "-"]}],
+            [{**base, "args": ["exec", "--enable", "apps", "-"]}],
+            [{**base, "args": ["exec", "--enable=apps", "-"]}],
+            [{**base, "args": ["exec", "--profile", "personal", "-"]}],
+            [{**base, "args": ["exec", "--profile=personal", "-"]}],
+            [{**base, "args": ["exec", "-p", "personal", "-"]}],
+            [{**base, "args": ["exec", "-ppersonal", "-"]}],
+            [{**base, "args": ["resume", "-"]}],
+            [{**base, "provider": "codex", "args": ["exec", "-"]}],
+            [{**base, "args": ["exec", "-"]}, {**base, "id": "w2", "args": ["exec", "-p", "x", "-"]}],
+        ]
+        for index, workers in enumerate(cases):
+            with self.subTest(case=index):
+                plan_path = self.root / f"bad-{index}.json"
+                self.write_reserve_plan(workers, plan_path)
+                with queue.queue_lock(self.directory):
+                    queue.Queue(self.directory).add(f"T{index}", plan_path,
+                                                    str(self.root / "profile-a"),
+                                                    self.checkpoint, authorized=True,
+                                                    heavy=True, reserve=True)
+                with patch.object(queue, "official_windows",
+                                  return_value=self.official_sample(now, short=(10, 120), weekly=(10, 1000))):
+                    self.tick()
+                task = self.tasks()[f"T{index}"]
+                self.assertEqual((task["state"], task["reason"], task["attempts"]),
+                                 ("failed", "plan not allowed on reserve", 0))
+                self.assertFalse((self.directory / "heavy.lock").exists())
+        self.assertFalse(self.runner.calls)
+
+    def test_reserve_runs_one_at_a_time_and_delete_disables_immediately(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        reserve_file = self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        self.add("A", reserve=True)
+        self.add("B", reserve=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        with patch.object(queue, "official_windows",
+                          return_value=self.official_sample(now, short=(10, 120), weekly=(10, 1000))) as probe:
+            self.tick()
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(self.tasks()["A"]["attempt"]["account"], "RESERVA")
+            self.assertEqual(self.tasks()["B"]["state"], "queued")
+            self.assertIn("reserve busy", self.tasks()["B"]["reason"])
+            self.runner.finish(0, "succeeded")
+            reserve_file.unlink()
+            self.tick()
+        self.assertEqual(self.tasks()["A"]["state"], "succeeded")
+        self.assertEqual(self.tasks()["B"]["state"], "queued")
+        self.assertNotIn("reserve", self.tasks()["B"]["reason"])
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_reserve_quota_after_and_receipt_never_read_sessions(self):
+        self.write_reserve_plan()
+        reserve = self.root / ".codex"
+        sessions = reserve / "sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "rollout-personal.jsonl").write_text(
+            json.dumps({"type": "turn_context", "payload": {"model": "personal-model", "effort": "high"}}) + "\n",
+            encoding="utf-8",
+        )
+        self.write_reserve_file(reserve, 20)
+        self.accounts(P1="profile-a")
+        self.quota_sample("profile-a", short=(10, 120), weekly=(95, 1000))
+        self.add("A", reserve=True)
+        now = dt.datetime.now(dt.timezone.utc)
+        real_latest = queue.latest_windows
+
+        def guarded_latest(profile, *args, **kwargs):
+            self.assertNotEqual(Path(profile).resolve(), reserve.resolve())
+            return real_latest(profile, *args, **kwargs)
+
+        with (patch.object(queue, "latest_windows", side_effect=guarded_latest),
+              patch.object(queue, "session_context", side_effect=AssertionError("must not read sessions"))):
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(now, short=(10, 120), weekly=(15, 1000))):
+                self.tick()
+            self.finish_worker(sessionId="personal")
+            with patch.object(queue, "official_windows",
+                              return_value=self.official_sample(now, short=(25, 120), weekly=(20, 1000))):
+                self.tick()
+        receipt, = self.receipts("A")[0]["worker_receipts"]
+        self.assertEqual(receipt["profile"], "RESERVA")
+        self.assertEqual((receipt["model"], receipt["effort"]), ("not_reported", "not_reported"))
+        self.assertEqual(receipt["quota_after"]["5h"]["remaining_percent"], 75)
+        self.assertEqual(receipt["quota_after"]["week"]["remaining_percent"], 80)
+        self.assertIn("RESERVA", queue.report(self.tasks()))
+        # Failure in official_windows produces the existing collection_failed quota record.
+        errors = []
+        with patch.object(queue, "official_windows", side_effect=OSError("secret-path")):
+            after = queue.quota_after(str(reserve), now.isoformat(), errors, reserve=True)
+        self.assertEqual(errors, ["quota unavailable"])
+        self.assertEqual(queue.receipt_quota(after, errors[0]), {
+            "5h": {"status": "collection_failed", "reason": "quota unavailable"},
+            "week": {"status": "collection_failed", "reason": "quota unavailable"},
+        })
+
+    def test_official_windows_fake_process(self):
+        reserve = self.root / ".codex"
+        reserve.mkdir()
+        fake = self.root / "fake_codex.py"
+        fake.write_text("""
+import json, os, sys, time
+from pathlib import Path
+
+mode = os.environ["FAKE_MODE"]
+Path(os.environ["FAKE_PID"]).write_text(str(os.getpid()), encoding="ascii")
+assert sys.argv[1:] == ["app-server"], sys.argv
+assert os.environ.get("CODEX_HOME") == os.environ["EXPECTED_HOME"]
+assert "GEMINI_API_KEY" not in os.environ
+assert "OPENAI_API_KEY" not in os.environ
+
+if mode == "silent":
+    time.sleep(30)
+    raise SystemExit(0)
+
+init = json.loads(sys.stdin.readline())
+assert init == {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "alethe-queue", "version": "1"}}}
+if mode == "init_error":
+    print(json.dumps({"id": 1, "error": {"code": -1, "message": "secret-token"}}), flush=True)
+    time.sleep(30)
+    raise SystemExit(0)
+print(json.dumps({"id": 1, "result": {}}), flush=True)
+
+initialized = json.loads(sys.stdin.readline())
+assert initialized == {"method": "initialized"}
+read = json.loads(sys.stdin.readline())
+assert read == {"id": 2, "method": "account/rateLimits/read"}
+if mode == "error":
+    print(json.dumps({"id": 2, "error": {"code": -32000, "message": "secret-token"}}), flush=True)
+    time.sleep(30)
+    raise SystemExit(0)
+print(json.dumps({"method": "notification/ignored", "params": {}}), flush=True)
+print(json.dumps({
+    "id": 2,
+    "result": {
+        "rateLimits": {
+            "primary": {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": int(os.environ["RESET_5H"])},
+            "secondary": {"usedPercent": 45.5, "windowDurationMins": 10080, "resetsAt": int(os.environ["RESET_WEEK"])},
+        }
+    }
+}), flush=True)
+time.sleep(30)
+""", encoding="utf-8")
+        reset_5h = int((dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).timestamp())
+        reset_week = int((dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=5)).timestamp())
+        pid_file = self.root / "fake.pid"
+        base_env = {
+            "GEMINI_API_KEY": "should-be-removed",
+            "OPENAI_API_KEY": "should-be-removed",
+            "FAKE_PID": str(pid_file),
+            "EXPECTED_HOME": str(reserve),
+            "RESET_5H": str(reset_5h),
+            "RESET_WEEK": str(reset_week),
+        }
+        with (patch.object(queue.alethe, "resolve_executable", return_value="fake-codex") as resolve,
+              patch.object(queue.alethe, "launch_command", return_value=[sys.executable, "-I", "-B", str(fake)])):
+            with patch.dict(os.environ, {**base_env, "FAKE_MODE": "ok"}):
+                windows = queue.official_windows(reserve, timeout=10)
+            resolve.assert_called_with("codex")
+            self.assertEqual(windows, {
+                "5h": (30, dt.datetime.fromtimestamp(reset_5h, dt.timezone.utc)),
+                "week": (45.5, dt.datetime.fromtimestamp(reset_week, dt.timezone.utc)),
+            })
+            self.assertFalse(queue.alethe.pid_alive(int(pid_file.read_text(encoding="ascii"))))
+            for mode in ("init_error", "error"):
+                with self.subTest(mode=mode), patch.dict(os.environ, {**base_env, "FAKE_MODE": mode}):
+                    with self.assertRaises(ValueError) as error:
+                        queue.official_windows(reserve, timeout=10)
+                    self.assertNotIn("secret-token", str(error.exception))
+                    self.assertFalse(queue.alethe.pid_alive(int(pid_file.read_text(encoding="ascii"))))
+            with patch.dict(os.environ, {**base_env, "FAKE_MODE": "silent"}):
+                with self.assertRaises(TimeoutError):
+                    queue.official_windows(reserve, timeout=2)
+                self.assertFalse(queue.alethe.pid_alive(int(pid_file.read_text(encoding="ascii"))))
+
 
 if __name__ == "__main__":
     unittest.main()
