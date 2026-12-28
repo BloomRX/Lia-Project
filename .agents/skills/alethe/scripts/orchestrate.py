@@ -2360,6 +2360,61 @@ def in_git_worktree(cwd: Path) -> bool:
     return git_returncode(cwd, ["rev-parse", "--is-inside-work-tree"]) == 0
 
 
+CONDUCTOR_FIELDS = ("resumo", "arquivos", "decisoes", "testes", "limites", "proximo")
+CONDUCTOR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **{key: {"type": "string"} for key in (*CONDUCTOR_FIELDS, "summary")},
+        "status": {"type": "string", "enum": list(WORKER_STATUSES)},
+    },
+    "required": [*CONDUCTOR_FIELDS, "status", "summary"],
+    "additionalProperties": False,
+}
+
+
+def conductor_claude_handoff(text, values, native):
+    if native:
+        result = next((v for v in reversed(values) if isinstance(v, dict) and v.get("type") == "result"), {})
+        row = result.get("structured_output")
+        if not isinstance(row, dict) or row.keys() != set(CONDUCTOR_SCHEMA["required"]):
+            raise PlanError("Claude did not return the required structured output")
+        fields = {key: row[key] for key in CONDUCTOR_FIELDS}
+        status, summary = row["status"], row["summary"]
+    else:
+        def unique(pairs):
+            if len(dict(pairs)) != len(pairs):
+                raise ValueError("duplicate key")
+            return dict(pairs)
+
+        try:
+            payload, status_line, summary_line = text.splitlines()
+            fields = json.loads(payload, object_pairs_hook=unique)
+            if not status_line.startswith("STATUS: ") or not summary_line.startswith("SUMMARY: "):
+                raise ValueError("invalid handoff markers")
+            status, summary = status_line[8:], summary_line[9:]
+        except ValueError as error:
+            raise PlanError("invalid Claude handoff") from error
+    if (not isinstance(fields, dict) or fields.keys() != set(CONDUCTOR_FIELDS)
+            or any(not isinstance(value, str) for value in fields.values())
+            or status not in WORKER_STATUSES or not isinstance(summary, str)
+            or not re.fullmatch(r"[^\s].*", summary) or len(summary.splitlines()) != 1):
+        raise PlanError("invalid Claude handoff fields")
+    payload = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+    canonical = f"{payload}\nSTATUS: {status}\nSUMMARY: {summary}"
+    if len(payload.encode()) > 2048 or len((canonical + "\n").encode()) > 4096:
+        raise PlanError("Claude handoff exceeds size limit")
+    return canonical
+
+
+def claude_primary_model(values):
+    for event in values:
+        if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init":
+            model = event.get("model")
+            if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", model):
+                return model
+    return None
+
+
 def build_invocation(
     worker: Dict[str, Any],
     cwd: Path,
@@ -2384,6 +2439,12 @@ def build_invocation(
             if re.search(rf"^{feature}\s", features, re.MULTILINE):
                 args += ["--disable", feature]
         sandbox = "read-only" if mode == "read-only" else "workspace-write"
+        if os.environ.get("LIA_CONDUCTOR_CONTEXT_ONLY") == "1":
+            if mode != "read-only" or worker["mcp"] or resume:
+                raise PlanError("context-only Codex requires a new read-only session without MCP")
+            if not re.search(r"^shell_tool\s", features, re.MULTILINE):
+                raise PlanError("Codex CLI cannot disable shell tools")
+            args += ["--disable", "shell_tool", "--config", 'web_search="disabled"']
         args += ["exec", "--sandbox", sandbox]
         if resume:
             args.append("resume")
@@ -2420,6 +2481,8 @@ def build_invocation(
             if "--tools" not in help_text or (not worker["mcp"] and "--strict-mcp-config" not in help_text):
                 raise PlanError("Claude CLI cannot enforce the approved tool profile")
             args += ["--tools", os.environ["LIA_CONDUCTOR_TOOLS"]]
+            if "--json-schema" in help_text:
+                args += ["--json-schema", json.dumps(CONDUCTOR_SCHEMA, separators=(",", ":"))]
         if "--permission-prompts" in help_text:
             args += ["--permission-prompts", "none"]
         if "--disable-slash-commands" in help_text:
@@ -3601,7 +3664,11 @@ def run_worker(
             outcome["pid"] = process.pid
             state.update_worker(worker_id, {"pid": process.pid})
             if stdin_prompt and process.stdin is not None:
-                feed_stdin(process.stdin, worker["task"].encode("utf-8"))
+                prompt = worker["task"]
+                if worker["provider"] == "claude" and "--json-schema" in args:
+                    prompt += ("\nPara a entrega final, use o schema nativo: os seis campos de texto "
+                               "mais status e summary. O schema substitui as tres linhas de transporte.")
+                feed_stdin(process.stdin, prompt.encode("utf-8"))
             exit_code, ended = watch_process(
                 process, worker_id, timeout, None if worker["provider"] == "agy" else worker["idleTimeoutSeconds"],
                 (stdout_path, stderr_path), state
@@ -3618,6 +3685,16 @@ def run_worker(
         if worker["provider"] in ("codex", "claude"):
             metrics["observed"] = observed_usage(values)
         details = extract_details(values)
+        if worker["provider"] == "claude":
+            details["reportedModel"] = claude_primary_model(values)
+            if "LIA_CONDUCTOR_TOOLS" in os.environ and (
+                    status == "succeeded" or error == "worker produced no final result"):
+                try:
+                    result_text = conductor_claude_handoff(result_text, values, "--json-schema" in args)
+                    atomic_write_text(result_path, result_text + "\n")
+                    status, error = "succeeded", None
+                except (PlanError, UnicodeError) as invalid:
+                    status, error = "failed", str(invalid)
         handoff = parse_handoff(result_text)
         kind, reset_hint = classify_failure(status, error, stderr_path, result_text, ended == "stalled")
         if ended == "stopped":

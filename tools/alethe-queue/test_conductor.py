@@ -370,6 +370,38 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
         with self.assertRaisesRegex(ValueError, "conflicting"):
             c.balance(tasks)
 
+    def test_context_only_codex_has_sandbox_without_shell_or_approval_override(self):
+        from unittest.mock import patch
+        import threading
+        a = q.alethe
+        worker = dict(provider="codex", mode="read-only", model=None, effort=None, resume=None, mcp=False)
+        with (patch.dict(os.environ, {"LIA_CONDUCTOR_CONTEXT_ONLY": "1"}),
+              patch.object(a, "resolve_executable", return_value="codex"),
+              patch.object(a, "launch_command", return_value=["codex"]),
+              patch.object(a, "command_output", return_value="shell_tool stable true")):
+            args, *_ = a.build_invocation(worker, self.root, self.root, {}, threading.Lock(), 30)
+            self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
+            self.assertIn("shell_tool", args)
+            self.assertNotIn("--ask-for-approval", args)
+            with self.assertRaises(a.PlanError):
+                a.build_invocation(dict(worker, mcp=True), self.root, self.root, {}, threading.Lock(), 30)
+
+    def test_claude_native_handoff_and_receipt(self):
+        a = q.alethe
+        fields = dict.fromkeys(a.CONDUCTOR_FIELDS, "value")
+        result = dict(type="result", structured_output=dict(fields, status="DONE", summary="ok"))
+        model = a.claude_primary_model([dict(type="system", subtype="init", model="claude-sonnet-5-6"), result])
+        self.assertEqual(model, "claude-sonnet-5-6")
+        handoff = a.conductor_claude_handoff("", [result], True)
+        self.assertEqual(a.conductor_claude_handoff(handoff, [], False), handoff)
+        invalid = dict(result, structured_output=dict(result["structured_output"], testes={"command": "Read"}))
+        with self.assertRaises(a.PlanError):
+            a.conductor_claude_handoff("", [invalid], True)
+        task = dict(id="A", run_dir=str(self.root / "run"), conductor=dict(provider="claude"),
+                    attempt=dict(worker_ids=["worker"]))
+        rows = q.worker_receipts(task, dict(workers=dict(worker=dict(reportedModel=model))), "succeeded", {}, [])
+        self.assertEqual(rows[0]["model"], model)
+
     def test_strict_handoff(self):
         path = self.root / "workers/worker/result.md"
         path.parent.mkdir(parents=True)

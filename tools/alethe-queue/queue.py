@@ -2000,7 +2000,12 @@ def worker_receipts(task, state, result, after, quota_errors):
             continue
         before = attempt.get("git_before", {}).get(key, legacy.get(key, {}).get("before"))
         outcome = outcomes.get(key, {})
-        if is_reserve:
+        if task.get("conductor", {}).get("provider") == "claude":
+            reported = outcome.get("reportedModel")
+            model = (reported if isinstance(reported, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", reported)
+                     else NOT_REPORTED)
+            effort = NOT_REPORTED
+        elif is_reserve:
             model = effort = NOT_REPORTED
         else:
             try:
