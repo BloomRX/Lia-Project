@@ -85,16 +85,18 @@ class Missions(unittest.TestCase):
         worker = q.read_record(plan)["workers"][0]
         self.assertEqual(worker["task"].count("verified evidence"), 1)
         self.assertFalse(worker["mcp"])
+        self.assertIn("decisoes", worker["task"])
+        self.assertIn("SUMMARY: ", worker["task"])
         self.runner.finish(0, "succeeded")
         handoff = dict(resumo="pass", arquivos="", decisoes="", testes="check 0", limites="", proximo="")
-        (run_dir / "workers/worker/result.md").write_text(json.dumps(handoff) + "\nSTATUS: DONE")
+        (run_dir / "workers/worker/result.md").write_text(json.dumps(handoff) + "\nSTATUS: DONE\nSUMMARY: pass")
         outcome = run_dir / "workers/worker/outcome.json"
         q.alethe.atomic_write_json(outcome, dict(status="succeeded", metrics=dict(
-            usage=dict(total_tokens=35, cached_input_tokens=10), totalCostUsd=0.04)))
+            usage=dict(input_tokens=40, output_tokens=5, total_tokens=45, cached_input_tokens=10), totalCostUsd=0.04)))
         self.tick()
         tasks = self.tasks()
         row = tasks["B"]["history"][-1]["worker_receipts"][0]
-        self.assertEqual(row["handoff"], handoff)
+        self.assertEqual(row["handoff"], dict(fields=handoff, status="DONE", summary="pass"))
         self.assertEqual((row["tokens"], row["cache_read_tokens"], row["cost_usd"]), (35, 10, 0.04))
         self.assertEqual(c.balance(tasks), dict(reported=35, reserved=60, unknown_attempts=0, reviewed_debits=0))
         self.assertEqual(c.balance(tasks, "game")["reserved"], 0)
@@ -170,7 +172,7 @@ def synthetic(worker, run_id, run_dir, *args):
     import time
     time.sleep(2)
     (run_dir / 'proof').write_text(str(os.getpid()))
-    result = dict(id=worker['id'], status='succeeded', failureKind=None, metrics=dict(usage=dict(total_tokens=12)))
+    result = dict(id=worker['id'], status='succeeded', failureKind=None, metrics=dict(usage=dict(input_tokens=10, output_tokens=2, cached_input_tokens=0)))
     atomic_write_json(run_dir / 'workers' / worker['id'] / 'outcome.json', result)
     return result
 run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quota_samples=lambda *_: [])
@@ -250,12 +252,16 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
         self.runner.finish(0, "failed", "error")
         path = self.runner.calls[0][1] / "workers/worker/outcome.json"
         q.alethe.atomic_write_json(path, {**q.read_record(path), "exitCode": 3221225786,
-                                        "metrics": {"usage": {"total_tokens": 12}}})
+                                        "metrics": {"usage": {"input_tokens": 10, "output_tokens": 2, "cached_input_tokens": 0}}})
         self.tick()
         self.tick()
         self.assertEqual(len(self.runner.calls), 2)
         task = self.tasks()["A"]
-        self.assertEqual(q.read_record(Path(task["checkpoint"]))["attempt"], path.parents[3].name)
+        checkpoint = q.read_record(Path(task["checkpoint"]))
+        brief = q.read_record(Path(task["plan"]))["workers"][0]["task"]
+        self.assertEqual(checkpoint, dict(version=1, task_id="A", worker_id="worker", handoff=None,
+                         attempt=path.parents[3].name, previous=str(path.with_name("result.md")),
+                         request_sha256=task["conductor"]["digest"], brief_sha256=c.digest(brief.encode())))
         self.assertEqual(c.balance(self.tasks())["reported"], 12)
         self.assertEqual(c.balance(self.tasks())["reserved"], 60)
 
@@ -278,3 +284,122 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
         self.tick()
         self.assertEqual(self.tasks()["A"]["reason"], "stale inputs")
         self.assertFalse(self.runner.calls)
+
+    def test_renew_caps_preserves_authority_but_blocks_revocations(self):
+        self.config["tokens"] = 10
+        self.write_config()
+        self.submit()
+        self.tick()
+        self.assertEqual(self.tasks()["A"]["reason"], "budget exhausted")
+        self.config["tokens"] = 200
+        self.project["tokens"] = 150
+        self.write_config()
+        self.route["mode"] = "write"
+        self.write_config()
+        self.tick()
+        self.assertFalse(self.runner.calls)
+        self.assertEqual(self.tasks()["A"]["reason"], "policy changed")
+        self.route["mode"] = "read-only"
+        self.write_config()
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(c.balance(self.tasks())["reserved"], 60)
+        self.config["tokens"] = False
+        self.write_config()
+        with self.assertRaises(ValueError):
+            c.verify(self.directory, self.tasks()["A"]["conductor"]["envelope"])
+
+    def test_prepare_submit_track_and_wrapper(self):
+        out = self.root / "new request.json"
+        cmd = [*self.cli, "prepare", "demo", out, "--brief", self.source,
+               "--project", "lia", "--tier", "T1", "--requester", "requester", "--approver", "approver"]
+        result = json.loads(subprocess.check_output(cmd))
+        self.assertEqual(result["state"], "awaiting_signatures")
+        self.assertFalse((self.directory / "queue.json").exists())
+        self.assertEqual(result["sha256"], c.digest(out.read_bytes()))
+        self.assertNotEqual(subprocess.run([*self.cli, "submit", out], capture_output=True).returncode, 0)
+        for role in self.roles:
+            subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-n", "lia-" + role,
+                            "-f", self.root / role, out], check=True)
+            Path(str(out) + ".sig").replace(str(out) + "." + role)
+        self.config["tokens"] += 10
+        self.write_config()
+        with q.queue_lock(self.directory):
+            wrapper = q.Queue(self.directory)
+            with self.assertRaisesRegex(ValueError, "signed submission"):
+                wrapper.add("bypass", out, str(self.root / "P1"), out, authorized=True)
+            q.submit_signed(wrapper, out)
+        subprocess.run([*self.cli, "submit", out], check=True)
+        track = [*self.cli, "track", "demo"]
+        first = json.loads(subprocess.check_output(track))
+        self.assertEqual(first["state"], "queued")
+        self.assertEqual(len(first["events"]), 1)
+        self.assertEqual(json.loads(subprocess.check_output([*track, "--after", str(first["cursor"])]))["events"], [])
+
+    def test_event_replay_and_units(self):
+        usage = dict(input_tokens=18, output_tokens=6, cached_input_tokens=8, total_tokens=24)
+        turn = dict(type="turn.completed", event_id="1", usage=usage)
+        stream = [turn, turn.copy(), dict(turn, event_id="2")]
+        a = q.alethe
+        observed = a.observed_usage(stream)
+        self.assertEqual(observed["samples"], 2)
+        self.assertEqual(a.observed_budget(observed), 32)
+        self.assertEqual(a.reported_total_tokens(a.extract_metrics(stream)["usage"]), 32)
+        final = dict(type="result", usage=dict(input_tokens=12, output_tokens=2,
+                     cache_creation_input_tokens=2, cache_read_input_tokens=8, total_tokens=24))
+        self.assertEqual(a.observed_budget(a.observed_usage(stream + [final])), 16)
+        for bad in ([turn, dict(turn, usage=dict(usage, output_tokens=2))],
+                    [dict(type="result", usage={"total_tokens": 42})]):
+            self.assertIsNone(a.observed_budget(a.observed_usage(bad)))
+        self.assertTrue(a.extract_metrics([turn, dict(turn, usage={})])["usageConflict"])
+        event = dict(attempt_id="id", settlement=12)
+        tasks = dict(a=dict(conductor=dict(project="lia"), history=[event, event.copy()]))
+        self.assertEqual(c.balance(tasks)["reported"], 12)
+        tasks["a"]["history"].append(dict(event, settlement=13))
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            c.balance(tasks)
+
+    def test_strict_handoff(self):
+        path = self.root / "workers/worker/result.md"
+        path.parent.mkdir(parents=True)
+        fields = dict(resumo="ok", arquivos="", decisoes="", testes="cmd 0", limites="", proximo="")
+        line = json.dumps(fields)
+        tail = "\nSTATUS: DONE\nSUMMARY: ok"
+        for bad in [line, line + tail + "\nmore", line + tail.replace("DONE", "UNKNOWN"),
+                    line + tail.replace("ok", ""), json.dumps(dict(fields, extra="")) + tail,
+                    json.dumps(dict(fields, testes=[])) + tail,
+                    json.dumps(dict(fields, arquivos="á"*1100), ensure_ascii=False) + tail]:
+            path.write_text(bad, encoding="utf-8")
+            self.assertIsNone(c.handoff(self.root, "worker"))
+        path.write_text(line + tail, encoding="utf-8")
+        self.assertEqual(c.handoff(self.root, "worker")["fields"], fields)
+
+    def test_pilot_bundle_and_scheduled_entry(self):
+        import zipfile
+        import xml.etree.ElementTree as ET
+        archive = self.root / "bundle.zip"
+        subprocess.run([sys.executable, "-I", "-B", q.SCRIPT.with_name("package_pilot.py"), archive],
+                       check=True, stdout=subprocess.DEVNULL)
+        distribution = self.root / "pilot with spaces"
+        with zipfile.ZipFile(archive) as packed:
+            manifest = json.loads(packed.read("manifest.json"))
+            self.assertEqual(set(packed.namelist()), set(manifest) | {"manifest.json"})
+            for name, pin in manifest.items():
+                self.assertEqual(c.digest(packed.read(name)), pin)
+            for host in (".agents", ".claude"):
+                self.assertIn(host + "/skills/lia-conductor/SKILL.md", manifest)
+            packed.extractall(distribution)
+        script = distribution / "tools/alethe-queue/queue.py"
+        cli = [sys.executable, "-I", "-B", script, "--dir", self.directory]
+        xml = ET.fromstring(subprocess.check_output([*cli, "install-schedule"]))
+        args = xml.findtext(".//{*}Arguments")
+        self.assertIn(str(script), args)
+        self.assertEqual(xml.findtext(".//{*}WorkingDirectory"), str(script.parent))
+        # Run the generated arguments on an empty fixture, never register a task.
+        self.assertEqual(subprocess.run(subprocess.list2cmdline([sys.executable]) + " " + args,
+                                        cwd=script.parent).returncode, 0)
+        script.with_name("conductor.py").rename(script.with_name("missing"))
+        for command in ("tick", "install-schedule"):
+            result = subprocess.run([*cli, command], capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"conductor.py", result.stderr)

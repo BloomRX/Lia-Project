@@ -8,6 +8,7 @@ import datetime as dt
 import errno
 import hashlib
 import importlib.util
+from types import SimpleNamespace
 import json
 import math
 import os
@@ -108,6 +109,23 @@ def conductor():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_runtime(directory):
+    # Never admit/schedule a partial Conductor installation. Leave standalone legacy copies alone.
+    if entry_present(directory / "conductor.json"):
+        module = conductor()
+        if not all(callable(f) for f in (module.reserve, module.settle, module.submit, module.handoff,
+                                         alethe.observed_usage, alethe.observed_budget)):
+            raise ValueError("incompatible Conductor runtime")
+
+
+def submit_signed(queue, path):
+    # importlib wrappers need not register queue.py under sys.modules.
+    check_runtime(queue.directory)
+    if os.environ.get(alethe.WORKER_ENV_FLAG):
+        raise ValueError("workers cannot admit missions")
+    conductor().submit(queue, path, SimpleNamespace(alethe=alethe, account_labels=account_labels))
 
 
 def admitted(task):
@@ -1591,9 +1609,11 @@ def prepare_plan(task, target, running=(), *, reserve=False):
                 checkpoint = Path(task["checkpoint"])
                 previous = Path(task["retry_from"]) / "workers" / worker["id"] / "result.md"
                 alethe.atomic_write_json(checkpoint, dict(
+                    version=1, task_id=task["id"], worker_id=worker["id"],
                     attempt=Path(task["retry_from"]).parent.name, previous=str(previous),
                     handoff=conductor().handoff(Path(task["retry_from"]), worker["id"]),
-                    brief_sha256=task["conductor"]["digest"]))
+                    request_sha256=task["conductor"]["digest"],
+                    brief_sha256=hashlib.sha256(worker["task"].encode()).hexdigest()))
             if isinstance(worker.get("task"), str) and worker["task"].strip():
                 worker["task"] += (
                     f"\n\nRetomada após interrupção. Leia o checkpoint em {task['checkpoint']} "
@@ -2011,26 +2031,15 @@ def worker_receipts(task, state, result, after, quota_errors):
         metrics = metrics if isinstance(metrics, dict) else {}
         price = metrics.get("totalCostUsd")
         observed = metrics.get("observed")
-        cache = None
-        if "conductor" in task and isinstance(metrics.get("usage"), dict):
-            usage = metrics["usage"]
-            cache = next((usage[k] for k in ("cacheReadTokens", "cache_read_input_tokens", "cached_input_tokens")
-                          if type(usage.get(k)) is int and usage[k] >= 0), None)
-        if "conductor" in task and isinstance(observed, dict):
+        if "conductor" in task:
+            # Older wrappers can supply raw usage without the runner's observation.
+            if observed is None:
+                observed = alethe.observed_usage([{"type": "result", "usage": metrics.get("usage")}])
+            if not isinstance(observed, dict):
+                observed = {}
             cache = observed.get("cache_read")
-            parts = [observed.get("input"), observed.get("output")]
-            if task["conductor"]["provider"] == "claude":
-                parts.append(observed.get("cache_write"))
-            explicit = observed.get("total")
-            if type(explicit) is int and explicit >= 0:
-                tokens = explicit
-            elif all(type(part) is int and part >= 0 for part in parts):
-                # Codex raw input includes cache hits. The v19 budget excludes them.
-                tokens = sum(parts)
-                if task["conductor"]["provider"] == "codex":
-                    tokens = tokens - cache if type(cache) is int and 0 <= cache <= parts[0] else NOT_REPORTED
-            else:
-                tokens = NOT_REPORTED
+            count = alethe.observed_budget(observed)
+            tokens = count if count is not None else NOT_REPORTED
         receipts.append({
             "task_id": task["id"], "worker_id": key, "attempt_id": Queue.attempt_token(task),
             "run_id": run_id if isinstance(run_id, str) and alethe.ID_PATTERN.fullmatch(run_id) else NOT_REPORTED,
@@ -2231,6 +2240,8 @@ class Queue:
 
     def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
             authorized=False, max_attempts=2, cost="small", reserve=False, *, conductor=None):
+        if conductor is None and entry_present(self.directory / "conductor.json"):
+            raise ValueError("signed submission required")
         self.validate_new_task(task_id, depends_on)
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
@@ -2911,6 +2922,7 @@ class Queue:
         return (profile, selection), None
 
     def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None, gates_only=False):
+        check_runtime(self.directory)
         if gate_allowlist:
             self.remember_heavy_lock(gate_allowlist)
         self.recover_gate_lease()
@@ -3111,6 +3123,7 @@ def schedule(directory, action, apply=False, *, gate_allowlist=None):
         if result.returncode:
             raise ValueError("could not remove the scheduled task")
         return "removed"
+    check_runtime(directory)
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     if gate_allowlist is not None:
         gate_allowlist = gate_allowlist_path(directory, gate_allowlist)
@@ -3181,6 +3194,18 @@ def main():
     commands.add_parser("tick").add_argument("--gates-only", action="store_true")
     commands.add_parser("status").add_argument("--schedule", action="store_true")
     commands.add_parser("report")
+    prepare = commands.add_parser("prepare")
+    prepare.add_argument("id")
+    prepare.add_argument("output", type=Path)
+    for name in ("project", "tier", "requester", "approver"):
+        prepare.add_argument("--" + name, required=True)
+    prepare.add_argument("--brief", required=True, type=Path)
+    prepare.add_argument("--priority", type=int, default=0)
+    prepare.add_argument("--context", action="append", default=[])
+    prepare.add_argument("--depends-on", action="append", default=[])
+    track = commands.add_parser("track")
+    track.add_argument("id")
+    track.add_argument("--after", type=int, default=0)
     commands.add_parser("submit").add_argument("request", type=Path)
     commands.add_parser("notifications").add_argument("--after", type=int, default=0)
     commands.add_parser("snapshot").add_argument("destination", type=Path)
@@ -3198,12 +3223,19 @@ def main():
             return 0
         if args.command in ("tick", "install-schedule", "add-gate", "recover") and os.environ.get(alethe.WORKER_ENV_FLAG):
             raise ValueError("an Alethe worker cannot start or schedule ticks or add gates")
+        if args.command == "prepare":
+            print(json.dumps(conductor().prepare(directory, args)))
+            return 0
+        if args.command == "track":
+            print(json.dumps(conductor().track(Queue(directory, read_only=True).tasks, args.id, args.after)))
+            return 0
         if args.command == "snapshot":
             print(json.dumps(conductor().snapshot(directory, args.destination)))
             return 0
         if args.command == "receipts":
             task = Queue(directory, read_only=True).tasks[args.id]
-            for event in task["history"]:
+            events = conductor().unique_events(task) if "conductor" in task else task["history"]
+            for event in events:
                 for receipt in event.get("worker_receipts", []):
                     print(json.dumps(dict(receipt, estimate=event.get("estimate"))))
             return 0
@@ -3222,7 +3254,7 @@ def main():
                 return 0
             queue = Queue(directory, read_only=args.command == "report")
             if args.command == "submit":
-                conductor().submit(queue, args.request, sys.modules[__name__])
+                submit_signed(queue, args.request)
             elif args.command == "add":
                 if entry_present(directory / "conductor.json"):
                     raise ValueError("signed submission required")
@@ -3249,7 +3281,7 @@ def main():
                 print(json.dumps(output, indent=2))
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     return 0

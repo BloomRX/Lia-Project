@@ -44,6 +44,30 @@ O autor escolhe a faixa justificada no brief da skill lia-agent-orchestration. A
 
 Para conhecimento do Research, fixe o resumo e suas entradas. Para testes reutilizados inclua no manifesto de entradas revisão, árvore, comando e ambiente. Atualize-o quando qualquer um mudar. O núcleo valida os hashes no cadastro e confere as entradas de novo antes de lançar. Cada referência entra uma vez por hash. Para uma skill, substitua o objeto da fonte por `{"hub":["CAMINHO_PYTHON","-m","lia_agenthub"],"lock":"LOCK","package":"PACOTE","member":"references/guia.md","sha256":"HASH"}`. Use o Python que já resolve o Hub e passe revogações e dependências por options conforme [read-context](https://github.com/BloomRX/Lia-AgentHub/blob/main/docs/operations/SKILL-CONTEXT-SELECTIVE.md). O Hub permanece dono do catálogo e da descoberta.
 
+## Piloto e sessões
+
+Gere um arquivo novo com `python -I -B package_pilot.py piloto.zip`. Confira o SHA-256 do ZIP aprovado antes de extrair em diretório privado novo. O manifesto verifica conteúdo, sem substituir a confiança no pacote. O ZIP conserva a árvore do motor e inclui as skills de orientação e lia-conductor para os dois hosts. Não instale automaticamente. Para o Studio use o adaptador complementar com hashes da tríade queue.py, conductor.py e orchestrate.py. A cópia antiga de queue.py isolada só atende filas legadas.
+
+Defina ALETHE_QUEUE_PY e LIA_CONDUCTOR_DIR no ambiente do piloto autorizado e siga a skill lia-conductor. O comando prepare produz pedido sem assinatura e recusa sobrescrita. O operador usa submit após obter as duas assinaturas. Quem acompanha usa `track ID --after CURSOR`. O cursor é por missão. Wrappers Python carregados por importlib usam `api.submit_signed(queue, caminho)` sob `api.queue_lock`. Com política, Queue.add direto não substitui a entrega assinada. Use a simulação install-schedule sem --apply antes do corte e compare a ação instalada. Não copie apenas queue.py.
+
+## Renovação pelo operador
+
+Os novos pedidos de prepare assinam scope-v1, a política canônica exceto tokens da raiz e de cada projeto. Altere somente esses tetos inteiros não negativos sob a trava da fila, por substituição atômica. Os valores são acumulados. Para renovar 5000 unidades acrescente 5000 ao teto aplicável. Reduzir um teto bloqueia novas reservas acima dele. O histórico, os débitos e as reservas permanecem. Alterar autorização, modelos, estimativas ou fontes exige novo pedido. As chaves e os perfis continuam verificados em cada despacho.
+
+Pedidos anteriores com hash do arquivo integral são aceitos. A versão original fica em policy-history/HASH.json na admissão. Para missões anteriores a este build, preserve ali os bytes originais da política antes de alterar o teto. Inclua essa pasta no backup do operador. Se faltar a versão original ou o conteúdo divergir, o despacho é recusado.
+
+## Retorno e retomada
+
+result.md tem até 4096 bytes e exatamente três linhas. A primeira é um objeto JSON UTF-8 de até 2048 bytes com seis strings e chaves únicas. A segunda aceita DONE, DONE_WITH_CONCERNS, BLOCKED ou NEEDS_CONTEXT. A terceira exige resumo não vazio.
+
+```text
+{"resumo":"verificado","arquivos":"","decisoes":"","testes":"comando, resultado, saída","limites":"","proximo":"revisar"}
+STATUS: DONE
+SUMMARY: verificado
+```
+
+O recibo guarda handoff com fields, status e summary ou null se inválido. O checkpoint versão 1 contém version, task_id, worker_id, attempt, previous, handoff, request_sha256 dos bytes assinados e brief_sha256 do texto UTF-8 compilado antes do sufixo de retomada. Nunca deduza aprovação do texto.
+
 ## Contrato de entrada
 
 Exemplo de pedido UTF-8 sem BOM, com hash da política completa.
@@ -71,7 +95,7 @@ Cancelamento usa outro pedido assinado com action cancel, policy, project, id, r
 
 ## Contabilidade
 
-O teto local cobre a soma das estimativas em voo, consumo informado e débitos revisados das missões assinadas. Escopo acumulado do diário, global e por projeto. A unidade segue o v19, com leituras de cache separadas nas contagens por componentes. O recibo conserva os campos observados e distingue custo USD, cota, estimativa e uso. Um total explícito do provedor prevalece. Faltando uso, novas admissões ficam bloqueadas. Após investigação, use pedido assinado de action review com os mesmos campos do cancelamento mais attempt, debit positivo e reason. O débito administrativo fica separado das medições. O provedor pode ultrapassar a estimativa.
+O teto local cobre a soma das estimativas em voo, consumo informado e débitos revisados das missões assinadas. Escopo acumulado do diário, global e por projeto. A unidade segue o v19, com leituras de cache separadas nas contagens por componentes. O recibo conserva os campos observados e distingue custo USD, cota, estimativa e uso. O total bruto fica em observed.total. A unidade v19_excluding_cache_reads soma entrada sem hits, criação de cache e saída. Só o total bruto não determina essa unidade e exige revisão. Eventos repetidos com identidade estável dentro da tentativa contam uma vez. IDs divergentes com o mesmo valor são distintos. Conflitos com o mesmo ID impedem liquidação automática. Sem ID, não se deduplica por igualdade de valores. Faltando uso, novas admissões ficam bloqueadas. Após investigação, use pedido assinado de action review com os mesmos campos do cancelamento mais attempt, debit positivo e reason. O débito administrativo fica separado das medições. O provedor pode ultrapassar a estimativa.
 
 Para avaliar economia, compare o mesmo checkout, tarefa, critério de qualidade, ferramentas e estado de cache. Some todos os workers e tentativas de cada braço com receipts, reportando separadamente cache, custo, falhas e revisões. Descarte comparações incompletas. Nenhuma economia paga foi medida.
 

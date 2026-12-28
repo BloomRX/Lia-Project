@@ -2901,8 +2901,50 @@ def extract_session(values: Sequence[Any]) -> Optional[str]:
     return None
 
 
+def distinct_usage_events(values):
+    """A stream is scoped to one worker attempt. Equal counts are not event identities."""
+    seen, unique = {}, []
+    for event in values:
+        if isinstance(event, dict) and event.get("type") in ("turn.completed", "result"):
+            identity = next((event.get(key) for key in ("event_id", "eventId", "uuid", "id", "turn_id", "turnId")
+                             if type(event.get(key)) in (str, int) and event.get(key) != ""), None)
+            if identity is not None:
+                session = event.get("session_id") or event.get("thread_id")
+                if session is not None and not isinstance(session, str):
+                    return [], True
+                key = (session, event["type"], identity)
+                usage = event.get("usage") or event.get("tokenUsage") or event.get("token_usage")
+                signature = json.dumps([usage, event.get("total_cost_usd")], sort_keys=True)
+                if key in seen:
+                    if seen[key] != signature:
+                        return [], True
+                    continue
+                seen[key] = signature
+        unique.append(event)
+    return unique, False
+
+
+def observed_budget(observed):
+    """v19 units: uncached input + cache creation + output. Gross totals stay separate."""
+    if observed.get("conflict"):
+        return None
+    source = observed.get("format")
+    parts = [observed.get("input"), observed.get("output")]
+    if source in ("normalized", "claude"):
+        parts.append(observed.get("cache_write"))
+    if not all(type(part) is int and part >= 0 for part in parts):
+        return None
+    if source == "codex":
+        cached = observed.get("cache_read")
+        return sum(parts) - cached if type(cached) is int and 0 <= cached <= parts[0] else None
+    return sum(parts) if source in ("normalized", "claude") else None
+
+
 def observed_usage(values: Sequence[Any]) -> Dict[str, Any]:
     """Preserve missing fields before v19 normalizes them to zero. Never add a final to its turns."""
+    values, conflict = distinct_usage_events(values)
+    if conflict:
+        return {"conflict": True, "samples": 0}
     turns, final = [], None
     for event in values:
         if not isinstance(event, dict):
@@ -2925,7 +2967,16 @@ def observed_usage(values: Sequence[Any]) -> Dict[str, Any]:
             parts.append(value)
         return sum(parts) if parts else None
 
-    return {"input": total("input_tokens", "inputTokens"), "output": total("output_tokens", "outputTokens"),
+    formats = set()
+    for sample in samples:
+        if isinstance(sample, dict):
+            if "inputTokens" in sample:
+                formats.add("normalized")
+            if "input_tokens" in sample:
+                formats.add("claude" if "cache_creation_input_tokens" in sample
+                            or "cache_read_input_tokens" in sample else "codex")
+    return {"format": next(iter(formats)) if len(formats) == 1 else None,
+            "input": total("input_tokens", "inputTokens"), "output": total("output_tokens", "outputTokens"),
             "cache_read": total("cached_input_tokens", "cache_read_input_tokens", "cacheReadTokens"),
             "cache_write": total("cache_creation_input_tokens", "cacheWriteTokens"),
             "total": total("total_tokens", "totalTokens"), "samples": len(samples),
@@ -2933,6 +2984,9 @@ def observed_usage(values: Sequence[Any]) -> Dict[str, Any]:
 
 
 def extract_metrics(values: Sequence[Any]) -> Dict[str, Any]:
+    values, conflict = distinct_usage_events(values)
+    if conflict:
+        return {"usageConflict": True}
     metrics: Dict[str, Any] = {}
     turns = []
     final = None
@@ -3384,7 +3438,8 @@ class BudgetTracker:
             if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
                 self.cost_seen = True
                 self.reported_cost += cost
-            tokens = reported_total_tokens(metrics.get("usage"))
+            tokens = (observed_budget(metrics["observed"]) if "observed" in metrics
+                      else reported_total_tokens(metrics.get("usage")))
             if tokens is not None and tokens >= 0:
                 self.tokens_seen = True
                 self.reported_tokens += tokens
@@ -4641,7 +4696,8 @@ def collect_run(run_dir: Path) -> Dict[str, Any]:
                 "error": outcome.get("error"),
                 "stderrTail": last_line(stderr_path) if status != "succeeded" else None,
                 "durationSeconds": number(outcome.get("durationSeconds")),
-                "tokens": reported_total_tokens(metrics.get("usage")),
+                "tokens": (observed_budget(metrics["observed"]) if "observed" in metrics
+                           else reported_total_tokens(metrics.get("usage"))),
                 "cachedTokens": cached_tokens(metrics.get("usage")),
                 "cacheReadTokens": cached_tokens(metrics.get("usage")),
                 "costByModel": metrics.get("costByModel", {}),
