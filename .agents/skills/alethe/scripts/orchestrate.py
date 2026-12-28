@@ -2416,6 +2416,10 @@ def build_invocation(
             permission,
         ]
         help_text = command_help(launch, help_cache, help_lock)
+        if "LIA_CONDUCTOR_TOOLS" in os.environ:
+            if "--tools" not in help_text or (not worker["mcp"] and "--strict-mcp-config" not in help_text):
+                raise PlanError("Claude CLI cannot enforce the approved tool profile")
+            args += ["--tools", os.environ["LIA_CONDUCTOR_TOOLS"]]
         if "--permission-prompts" in help_text:
             args += ["--permission-prompts", "none"]
         if "--disable-slash-commands" in help_text:
@@ -2895,6 +2899,37 @@ def extract_session(values: Sequence[Any]) -> Optional[str]:
             if isinstance(session, str) and session.strip():
                 return session.strip()
     return None
+
+
+def observed_usage(values: Sequence[Any]) -> Dict[str, Any]:
+    """Preserve missing fields before v19 normalizes them to zero. Never add a final to its turns."""
+    turns, final = [], None
+    for event in values:
+        if not isinstance(event, dict):
+            continue
+        usage = event.get("usage") or event.get("tokenUsage") or event.get("token_usage")
+        if event.get("type") == "turn.completed":
+            turns.append(usage)
+        elif event.get("type") == "result":
+            final = usage
+    samples = [final] if final is not None else turns
+
+    def total(*names):
+        parts = []
+        for sample in samples:
+            if not isinstance(sample, dict):
+                return None
+            value = next((sample[name] for name in names if name in sample), None)
+            if type(value) is not int or value < 0:
+                return None
+            parts.append(value)
+        return sum(parts) if parts else None
+
+    return {"input": total("input_tokens", "inputTokens"), "output": total("output_tokens", "outputTokens"),
+            "cache_read": total("cached_input_tokens", "cache_read_input_tokens", "cacheReadTokens"),
+            "cache_write": total("cache_creation_input_tokens", "cacheWriteTokens"),
+            "total": total("total_tokens", "totalTokens"), "samples": len(samples),
+            "source": "result" if final is not None else "turns"}
 
 
 def extract_metrics(values: Sequence[Any]) -> Dict[str, Any]:
@@ -3525,6 +3560,8 @@ def run_worker(
         if ended == "stalled":
             error = f"worker printed nothing for {worker['idleTimeoutSeconds']}s"
         metrics = extract_metrics(values)
+        if worker["provider"] in ("codex", "claude"):
+            metrics["observed"] = observed_usage(values)
         details = extract_details(values)
         handoff = parse_handoff(result_text)
         kind, reset_hint = classify_failure(status, error, stderr_path, result_text, ended == "stalled")

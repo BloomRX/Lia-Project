@@ -1,0 +1,83 @@
+# Lia Conductor • núcleo Windows
+
+Candidato local sobre Lia-Project `affcdcca`. A pasta operacional chamada `68ab9d7` está nesse HEAD, com runner v19, fila, recibos, Job Objects, controle de contas, reserva e recuperação próprios. A [PR 75](https://github.com/BloomRX/Lia-Project/pull/75) aberta em `d3c9753d` diverge da distribuição. O Studio já possui coordenação e inventário de processos. Preservar esses consumidores. [LR-CMP-009](https://github.com/BloomRX/Lia-Research/blob/main/comparisons/alethe-upstream/MIGRATION.md) orienta a migração seletiva.
+
+## Invariantes
+
+Uma única pasta de fila local em NTFS por máquina, um `tick` existente e uma trava pesada absoluta compartilhada com os gates. Todos os projetos e jogos usam essa pasta. Processos externos que ignorem a trava ficam fora da exclusão. O JSON v1 contém a reserva e o histórico na mesma troca atômica. Manter esse diário evita dupla gravação com SQLite durante a migração. Medir contenção e custo de regravação antes de trocar o armazenamento. Cadastro espera até 15 minutos. Ao expirar, reenviar os mesmos bytes e ID.
+
+Somente o operador controla diretório, política, código, perfis, executáveis, chaves públicas e fontes. Use ACLs de Windows e contas de execução segregadas. Não dê acesso de escrita ao diário a clientes ou projetos. O cliente entrega um pedido ao operador. As assinaturas comprovam o uso de chaves cadastradas. O SID do processo, PID e nascimento do runner identificam a execução local. Um processo com controle dos arquivos ou do mesmo usuário privilegiado está dentro do limite de confiança.
+
+## Preparar um piloto sem mexer na produção
+
+Use Python base, OpenSSH do Windows e uma pasta nova. `test_conductor.py` monta um piloto descartável com chaves temporárias e executor simulado. Rode na pasta tools/alethe-queue.
+
+```powershell
+python -I -B -m unittest discover -s . -p test_conductor.py
+```
+
+Para operação futura, use o `accounts.json` do motor, com rótulos P1 a P4 e caminhos absolutos de perfis dedicados. Prepare um arquivo OpenSSH allowed_signers com uma identidade e chave pública por linha, sem curingas. Restrinja cada papel a chaves distintas. Veja um modelo de `conductor.json` com valores ilustrativos. Substitua os hashes pelos SHA-256 hexadecimais minúsculos dos bytes dos arquivos.
+
+```json
+{
+  "queue":"J:/piloto/fila",
+  "heavy_lock":"J:\\piloto\\heavy.lock",
+  "executor":"S-1-5-21-SUBSTITUIR",
+  "accounts_sha256":"HASH",
+  "signers":"J:/piloto/allowed_signers",
+  "tokens":100000,
+  "projects":{
+    "jogo":{
+      "cwd":"J:/piloto/jogo", "requester":["ana"], "approver":["bia"],
+      "bytes":4096, "tokens":25000,
+      "routes":{"T1":{"provider":"codex","model":"MODELO_APROVADO","effort":"low",
+        "mode":"read-only","heavy":false,"mcp":false,"accounts":["P1"],
+        "cost":"small","estimate":3000,"attempts":2}},
+      "sources":{"pesquisa":{"path":"J:/piloto/resumo.md","sha256":"HASH",
+        "inputs":[{"path":"J:/piloto/entradas.json","sha256":"HASH"}]}}
+    }
+  }
+}
+```
+
+O autor escolhe a faixa justificada no brief da skill lia-agent-orchestration. A rota aprovada determina modelo, esforço, perfil, ferramentas e capacidade. Use perfil dedicado à lista mínima de MCPs quando mcp for true. Codex recebe o sandbox do modo escolhido. Para Claude, use um perfil com subpasta claude e `"tools":["Read","Grep"]` na rota. O preflight de cotas e a disponibilidade de opções continuam dependentes do CLI e da conta. A reserva especial do Alethe segue exclusiva do fluxo legado.
+
+Para conhecimento do Research, fixe o resumo e suas entradas. Para testes reutilizados inclua no manifesto de entradas revisão, árvore, comando e ambiente. Atualize-o quando qualquer um mudar. O núcleo valida os hashes no cadastro e confere as entradas de novo antes de lançar. Cada referência entra uma vez por hash. Para uma skill, substitua o objeto da fonte por `{"hub":["CAMINHO_PYTHON","-m","lia_agenthub"],"lock":"LOCK","package":"PACOTE","member":"references/guia.md","sha256":"HASH"}`. Use o Python que já resolve o Hub e passe revogações e dependências por options conforme [read-context](https://github.com/BloomRX/Lia-AgentHub/blob/main/docs/operations/SKILL-CONTEXT-SELECTIVE.md). O Hub permanece dono do catálogo e da descoberta.
+
+## Contrato de entrada
+
+Exemplo de pedido UTF-8 sem BOM, com hash da política completa.
+
+```json
+{"action":"submit","policy":"HASH","id":"jogo-01","project":"jogo","requester":"ana","approver":"bia","tier":"T1","priority":2,"depends_on":[],"context":["pesquisa"],"brief":"Verifique a conclusão do relatório no checkout em leitura. Sem alterações. Cite o teste local e sua saída."}
+```
+
+Cada responsável assina os mesmos bytes em seu ambiente. Os arquivos finais ficam junto do pedido. Mudar qualquer byte invalida as assinaturas. Os comandos abaixo ilustram a entrega ao operador.
+
+```powershell
+ssh-keygen -Y sign -f $chaveAna -n lia-requester pedido.json
+Rename-Item pedido.json.sig pedido.json.requester
+ssh-keygen -Y sign -f $chaveBia -n lia-approver pedido.json
+Rename-Item pedido.json.sig pedido.json.approver
+python -I -B queue.py --dir $fila submit pedido.json
+python -I -B queue.py --dir $fila notifications --after 0
+python -I -B queue.py --dir $fila receipts jogo-01
+python -I -B queue.py --dir $fila balance --project jogo
+```
+
+Prioridade de −10 a 10, maior primeiro. Cadastre dependências antes dos dependentes. O ID é global. Repetir um pedido igual é idempotente. Após processar cada lote de até 100 eventos, persista a última sequence no consumidor. O recibo mantém o retorno compacto quando o worker respeita o formato. Saída inválida permanece na tentativa. Falha de telemetria não comprova sucesso nem autoriza duplicação.
+
+Cancelamento usa outro pedido assinado com action cancel, policy, project, id, requester, approver e target igual ao hash do pedido original. Em execução, o marcador stop pede encerramento cooperativo. A reserva permanece até prova de término. Sucesso já consumado prevalece. Na interrupção, o próximo plano aponta ao checkpoint e à tentativa anterior. Recuperação manual segue o comando recover existente com token exato.
+
+## Contabilidade
+
+O teto local cobre a soma das estimativas em voo, consumo informado e débitos revisados das missões assinadas. Escopo acumulado do diário, global e por projeto. A unidade segue o v19, com leituras de cache separadas nas contagens por componentes. O recibo conserva os campos observados e distingue custo USD, cota, estimativa e uso. Um total explícito do provedor prevalece. Faltando uso, novas admissões ficam bloqueadas. Após investigação, use pedido assinado de action review com os mesmos campos do cancelamento mais attempt, debit positivo e reason. O débito administrativo fica separado das medições. O provedor pode ultrapassar a estimativa.
+
+Para avaliar economia, compare o mesmo checkout, tarefa, critério de qualidade, ferramentas e estado de cache. Some todos os workers e tentativas de cada braço com receipts, reportando separadamente cache, custo, falhas e revisões. Descarte comparações incompletas. Nenhuma economia paga foi medida.
+
+## Transição e retorno
+
+1. Com autorização operacional, suspenda novas admissões e drene a fila. Preserve os agendamentos, allowlist, executáveis, pastas de tentativas, planos e perfis no lugar. Faça novo `python -I -B queue.py --dir $fila snapshot $destinoNovo`. Confira manifest.json. O snapshot contém metadados do diário e configuração da fila. Restrinja sua ACL. O histórico recompõe events.jsonl.
+2. Valide a cópia sem executar tick nela. Use status ou leitor read_only. No corte aprovado, aponte os agendamentos existentes ao mesmo build testado, preserve a pasta e a trava e habilite a política. Nunca mantenha dois despachantes. Planos legados conservam suas autorizações. Com a política instalada, add para planos novos é recusado. Gates continuam na allowlist existente.
+3. Para voltar, congele admissões, aguarde a drenagem e restaure os apontamentos para affcdcca mantendo o diário mais recente. O motor antigo exige authorized booleano verdadeiro e deixa as missões signed-v1 paradas. Preserve essas missões para retomada no build novo. Nunca restaure um snapshot antigo sobre trabalho posterior. Se houver corrupção, reconcilie tentativas e recibos em cópia isolada antes de qualquer troca.
+4. O Agendador usa InteractiveToken. O fechamento do cliente foi testado com processos Windows independentes. Logoff, reinicialização física, operação paga e troca do serviço real exigem ensaio autorizado.

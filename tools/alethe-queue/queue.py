@@ -102,6 +102,20 @@ def load_alethe():
 alethe = load_alethe()
 
 
+def conductor():
+    # -I excludes sibling modules. Legacy deployments also copy queue.py on its own.
+    spec = importlib.util.spec_from_file_location("lia_conductor", SCRIPT.with_name("conductor.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def admitted(task):
+    # An old tick must never launch a signed plan without checking its policy.
+    return task.get("authorized") is True or (
+        task.get("kind") != "gate" and task.get("authorized") == "signed-v1" and "conductor" in task)
+
+
 def read_record(path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -1386,7 +1400,7 @@ def reserve_demand(tasks, task, cost):
     for other in tasks.values():
         if other["id"] == task["id"]:
             break
-        if (other.get("kind") == "gate" or other.get("authorized") is not True
+        if (other.get("kind") == "gate" or not admitted(other)
                 or other.get("manual_block")):
             continue
         state = other["state"]
@@ -1541,7 +1555,13 @@ def is_reserve_worker(worker):
 
 def prepare_plan(task, target, running=(), *, reserve=False):
     source = Path(task["plan"])
-    plan = alethe.read_json(source)
+    if "conductor" in task:
+        raw = source.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != task["conductor"]["plan"]:
+            raise ValueError("mission plan changed")
+        plan = json.loads(raw)
+    else:
+        plan = alethe.read_json(source)
     if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list) or not plan["workers"]:
         raise ValueError("invalid Alethe plan")
     worktrees = set()
@@ -1567,6 +1587,13 @@ def prepare_plan(task, target, running=(), *, reserve=False):
             if worker.get("taskFile") is not None and worker.get("task") is None:
                 task_file = source.parent / worker.pop("taskFile")
                 worker["task"] = task_file.read_text(encoding="utf-8").strip()
+            if "conductor" in task:
+                checkpoint = Path(task["checkpoint"])
+                previous = Path(task["retry_from"]) / "workers" / worker["id"] / "result.md"
+                alethe.atomic_write_json(checkpoint, dict(
+                    attempt=Path(task["retry_from"]).parent.name, previous=str(previous),
+                    handoff=conductor().handoff(Path(task["retry_from"]), worker["id"]),
+                    brief_sha256=task["conductor"]["digest"]))
             if isinstance(worker.get("task"), str) and worker["task"].strip():
                 worker["task"] += (
                     f"\n\nRetomada após interrupção. Leia o checkpoint em {task['checkpoint']} "
@@ -1605,6 +1632,12 @@ def runner_environment(profile, runner_home, playbooks):
         "ALETHE_ORCHESTRATE_HOME": str(runner_home),
         "ALETHE_ORCHESTRATE_PLAYBOOKS": str(playbooks),
     }
+    with scoped_environment(overrides), runner_quota():
+        yield
+
+
+@contextmanager
+def scoped_environment(overrides):
     saved = {key: os.environ.get(key) for key in overrides}
     try:
         for key, value in overrides.items():
@@ -1612,8 +1645,7 @@ def runner_environment(profile, runner_home, playbooks):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        with runner_quota():
-            yield
+        yield
     finally:
         for key, value in saved.items():
             if value is None:
@@ -1723,9 +1755,15 @@ def run_plan_process(mode, plan, policy, inherited_job=None):
         name = attempt_job_name(plan.parent.name)
         task = next((item for item in (journal or {}).get("tasks", {}).values()
                      if item.get("run_dir") == str(run_dir)), None)
-        if (not task or task["state"] != "running" or task["authorized"] is not True
+        if (not task or task["state"] != "running" or not admitted(task)
                 or task["attempt"].get("cleanup") != "pending" or task["attempt"].get("job_name") != name):
             raise ValueError("no authorized plan reservation")
+        if "conductor" in task:
+            attempt = task["attempt"]
+            if (attempt["executor"] != conductor().executor()
+                    or attempt["plan_hash"] != hashlib.sha256(plan.read_bytes()).hexdigest()
+                    or task["env"]["CODEX_HOME"] != os.environ.get("CODEX_HOME")):
+                raise ValueError("mission reservation changed")
         if task["attempt"].get("account") == RESERVE_LABEL:
             profile = task["env"]["CODEX_HOME"]
             floor = current_reserve_floor(directory, profile)
@@ -1969,11 +2007,38 @@ def worker_receipts(task, state, result, after, quota_errors):
                 tokens = missing
             if duration == NOT_REPORTED:
                 duration = missing
+        metrics = outcome.get("metrics")
+        metrics = metrics if isinstance(metrics, dict) else {}
+        price = metrics.get("totalCostUsd")
+        observed = metrics.get("observed")
+        cache = None
+        if "conductor" in task and isinstance(metrics.get("usage"), dict):
+            usage = metrics["usage"]
+            cache = next((usage[k] for k in ("cacheReadTokens", "cache_read_input_tokens", "cached_input_tokens")
+                          if type(usage.get(k)) is int and usage[k] >= 0), None)
+        if "conductor" in task and isinstance(observed, dict):
+            cache = observed.get("cache_read")
+            parts = [observed.get("input"), observed.get("output")]
+            if task["conductor"]["provider"] == "claude":
+                parts.append(observed.get("cache_write"))
+            explicit = observed.get("total")
+            if type(explicit) is int and explicit >= 0:
+                tokens = explicit
+            elif all(type(part) is int and part >= 0 for part in parts):
+                # Codex raw input includes cache hits. The v19 budget excludes them.
+                tokens = sum(parts)
+                if task["conductor"]["provider"] == "codex":
+                    tokens = tokens - cache if type(cache) is int and 0 <= cache <= parts[0] else NOT_REPORTED
+            else:
+                tokens = NOT_REPORTED
         receipts.append({
             "task_id": task["id"], "worker_id": key, "attempt_id": Queue.attempt_token(task),
             "run_id": run_id if isinstance(run_id, str) and alethe.ID_PATTERN.fullmatch(run_id) else NOT_REPORTED,
             "profile": attempt.get("account", collection_failed("accounts.json missing")),
             "model": model, "effort": effort, "duration_seconds": duration,
+            **({"cache_read_tokens": cache, "observed": observed,
+                "cost_usd": price if type(price) in (float, int) and 0 <= price < math.inf else None}
+               if "conductor" in task else {}),
             "tokens": tokens, "result": status if status in TERMINAL_WORKER else result,
             "quota_before": receipt_quota(attempt.get("quota_before", {}), attempt.get("quota_error")),
             "quota_after": receipt_quota(after, quota_errors[0] if quota_errors else None),
@@ -2119,6 +2184,8 @@ class Queue:
                 else:
                     after = quota_after(home, attempt.get("reserved_at"), quota_errors, reserve=is_reserve)
             details["worker_receipts"] = worker_receipts(task, run_state, result, after, quota_errors)
+            if "conductor" in task:
+                conductor().settle(task, details)
         state = result
         backoff = self.data.get("quota_backoff", {})
         if result == "quota":
@@ -2148,6 +2215,8 @@ class Queue:
             }
         elif result == "succeeded":
             backoff.pop(profile, None)
+        if task.get("cancel_requested") and result != "succeeded":
+            state, reason = "cancelled", "signed cancellation"
         self.change(task, state, reason, attempt_id=run_dir.name if gate else run_dir.parent.name,
                     profile=profile, quota_before=attempt.get("quota_before", quota_snapshot({})),
                     quota_after=after, workers=None if gate else resolved_workers(run_dir),
@@ -2161,7 +2230,7 @@ class Queue:
             raise ValueError("add dependencies before their dependents")
 
     def add(self, task_id, plan, home, checkpoint, depends_on=(), heavy=False,
-            authorized=False, max_attempts=2, cost="small", reserve=False):
+            authorized=False, max_attempts=2, cost="small", reserve=False, *, conductor=None):
         self.validate_new_task(task_id, depends_on)
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
@@ -2181,6 +2250,8 @@ class Queue:
                     max_attempts=max_attempts, checkpoint=str(Path(checkpoint).resolve()),
                     state="queued", reason=None, run_dir=None, history=[], attempt=None,
                     attempts=0, retry_from=None, manual_block=False)
+        if conductor is not None:
+            task["conductor"] = conductor
         if reserve:
             task["reserve"] = True
         self.tasks[task_id] = task
@@ -2539,6 +2610,8 @@ class Queue:
         try:
             attempt = task["attempt"]
             run_dir = Path(task["run_dir"])
+            if task.get("cancel_requested") and run_dir.is_dir():
+                (run_dir / alethe.STOP_FILE).touch()
             if (attempt.get("cleanup") == "dispatching" and "runner_pid" not in attempt
                     and not entry_present(run_dir.parent / "runner.json")
                     and not entry_present(run_dir / "state.json") and not entry_present(run_dir / "workers")):
@@ -2576,6 +2649,10 @@ class Queue:
     def return_unstarted(self, task, reason):
         """Give back an attempt that provably never ran. Not charged, but not endless either."""
         task["attempts"] -= 1
+        task.pop("reservation", None)
+        if task.get("cancel_requested"):
+            self.change(task, "cancelled", reason)
+            return
         task["dispatch_returns"] = task.get("dispatch_returns", 0) + 1
         state = "interrupted" if task["retry_from"] else "queued"
         if task["dispatch_returns"] >= DISPATCH_RETURN_LIMIT:
@@ -2674,6 +2751,13 @@ class Queue:
         return result
 
     def dispatch(self, task, profile, selection, launch, account):
+        overrides = {}
+        if "conductor" in task:
+            try:
+                sid, estimate, overrides = conductor().reserve(self, task, profile, account)
+            except (KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                self.change(task, "blocked", str(exc) if type(exc) is ValueError else "authorization unavailable")
+                return
         attempt_dir = self.directory / "runs" / uuid.uuid4().hex
         run_dir = attempt_dir / "run"
         plan = attempt_dir / "plan.json"
@@ -2720,11 +2804,15 @@ class Queue:
                              "quota_error": selection.get("quota_error"),
                              **restart_baseline(attempt_dir.name), "cleanup": "dispatching", "worktrees": worktrees},
                     state="running", reason=None)
+        if "conductor" in task:
+            task["reservation"] = estimate
+            task["attempt"].update(executor=sid, plan_hash=hashlib.sha256(plan.read_bytes()).hexdigest())
         self.save()
         started = time.monotonic()
         error = None
         try:
-            launch(plan, run_dir, profile)
+            with scoped_environment(overrides):
+                launch(plan, run_dir, profile)
         except (OSError, ValueError, alethe.PlanError) as failure:
             error = failure
             task["attempt"]["cleanup"] = "unconfirmed"
@@ -2827,7 +2915,8 @@ class Queue:
             self.remember_heavy_lock(gate_allowlist)
         self.recover_gate_lease()
         # Stable: tasks the account ran out on go behind the rest, the latest return last.
-        initial_tasks = sorted(self.tasks.values(), key=lambda task: task.get("quota_return_seq", 0))
+        initial_tasks = sorted(self.tasks.values(), key=lambda task: (
+            -task.get("conductor", {}).get("priority", 0), task.get("quota_return_seq", 0)))
         running_gates = set()
         quota_blocked = set()
         for task in initial_tasks:
@@ -2862,13 +2951,13 @@ class Queue:
             if task["attempts"] >= task["max_attempts"]:
                 continue
             deps = [self.tasks[item] for item in task["depends_on"]]
-            blockers = [dep["id"] for dep in deps if dep["state"] in ("failed", "timeout", "blocked", "skipped")
+            blockers = [dep["id"] for dep in deps if dep["state"] in ("failed", "timeout", "blocked", "skipped", "cancelled")
                         or dep["state"] == "interrupted" and dep["attempts"] >= dep["max_attempts"]]
             if blockers:
                 self.change(task, "blocked", "dependencies: " + ", ".join(blockers))
                 continue
             pending = "interrupted" if task["retry_from"] else "queued"
-            if not all(dep["state"] == "succeeded" for dep in deps) or task["authorized"] is not True:
+            if not all(dep["state"] == "succeeded" for dep in deps) or not admitted(task):
                 self.change(task, pending)
                 continue
             if (is_gate or task["heavy"]) and heavy_running:
@@ -3092,6 +3181,11 @@ def main():
     commands.add_parser("tick").add_argument("--gates-only", action="store_true")
     commands.add_parser("status").add_argument("--schedule", action="store_true")
     commands.add_parser("report")
+    commands.add_parser("submit").add_argument("request", type=Path)
+    commands.add_parser("notifications").add_argument("--after", type=int, default=0)
+    commands.add_parser("snapshot").add_argument("destination", type=Path)
+    commands.add_parser("receipts").add_argument("id")
+    commands.add_parser("balance").add_argument("--project")
     commands.add_parser("install-schedule").add_argument("--apply", action="store_true")
     commands.add_parser("remove-schedule")
     args = parser.parse_args()
@@ -3104,13 +3198,34 @@ def main():
             return 0
         if args.command in ("tick", "install-schedule", "add-gate", "recover") and os.environ.get(alethe.WORKER_ENV_FLAG):
             raise ValueError("an Alethe worker cannot start or schedule ticks or add gates")
-        with queue_lock(directory):
+        if args.command == "snapshot":
+            print(json.dumps(conductor().snapshot(directory, args.destination)))
+            return 0
+        if args.command == "receipts":
+            task = Queue(directory, read_only=True).tasks[args.id]
+            for event in task["history"]:
+                for receipt in event.get("worker_receipts", []):
+                    print(json.dumps(dict(receipt, estimate=event.get("estimate"))))
+            return 0
+        if args.command in ("notifications", "balance"):
+            tasks = Queue(directory, read_only=True).tasks
+            module = conductor()
+            print(json.dumps(module.notifications(tasks, args.after) if args.command == "notifications"
+                             else module.balance(tasks, args.project)))
+            return 0
+        if args.command == "submit" and os.environ.get(alethe.WORKER_ENV_FLAG):
+            raise ValueError("workers cannot admit missions")
+        with queue_lock(directory, timeout=SUPERVISOR_LOCK_TIMEOUT if args.command in ("submit", "add", "add-gate") else None):
             if args.command in ("install-schedule", "remove-schedule"):
                 print(schedule(directory, args.command, getattr(args, "apply", False),
                                gate_allowlist=args.gate_allowlist))
                 return 0
             queue = Queue(directory, read_only=args.command == "report")
-            if args.command == "add":
+            if args.command == "submit":
+                conductor().submit(queue, args.request, sys.modules[__name__])
+            elif args.command == "add":
+                if entry_present(directory / "conductor.json"):
+                    raise ValueError("signed submission required")
                 queue.add(args.id, args.plan, args.codex_home, args.checkpoint, args.depends_on,
                           args.heavy, args.authorized, args.max_attempts, args.cost, args.reserve)
             elif args.command == "add-gate":
@@ -3134,7 +3249,7 @@ def main():
                 print(json.dumps(output, indent=2))
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError, KeyError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     return 0

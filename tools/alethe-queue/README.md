@@ -1,5 +1,7 @@
 # Fila do Alethe no Windows
 
+O [núcleo Lia Conductor](CONDUCTOR.md) acrescenta missões assinadas, perfis, orçamento e notificações ao mesmo motor. Consulte o procedimento de migração antes de habilitar a política.
+
 Use Python com `pythonw.exe` na mesma instalação. Na raiz do repositório, use `python tools/alethe-queue/queue.py --dir <fila-privada>` seguido de um comando:
 
 - `add A --plan <plano.json> --codex-home <perfil-dedicado> --checkpoint <checkpoint.md> --authorized`. Cadastre as dependências primeiro e repita `--depends-on ID` conforme necessário. Use `--heavy` para tarefas pesadas. Sem `--authorized`, a tarefa fica na fila.
