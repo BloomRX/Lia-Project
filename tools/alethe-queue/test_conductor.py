@@ -407,6 +407,43 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
         rows = q.worker_receipts(task, dict(workers=dict(worker=dict(reportedModel=model))), "succeeded", {}, [])
         self.assertEqual(rows[0]["model"], model)
 
+    def test_windows_chat_authorization_followup_and_revoke(self):
+        from unittest.mock import patch
+        self.route["attempts"] = 1
+        self.config["windows_authorization"] = True
+        self.config["tokens"] = self.project["tokens"] = 500
+        template = dict(tier="T1", brief="Approved brief", context=["report"])
+        self.project["windows_missions"] = {"review": dict(
+            initial="read", tokens=150, max_tasks=2, hours=1,
+            templates=dict(read=dict(template, next={"failed": "fix"}), fix=dict(template, after="read")))}
+        self.write_config()
+        command = [*self.cli, "authorize-local", "missionA", "--project", "lia",
+                   "--workflow", "review", "--chat-ref", "thread/test"]
+        self.assertEqual(json.loads(subprocess.check_output(command))["state"], "queued")
+        self.assertEqual(json.loads(subprocess.check_output(command))["state"], "queued")
+        env = {**os.environ, q.alethe.WORKER_ENV_FLAG: "1"}
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        with patch.object(c, "executor", return_value="S-1-0-0"):
+            with self.assertRaisesRegex(ValueError, "unauthorized Windows operator"):
+                c.windows_policy(q.Queue(self.directory))
+        self.tick()
+        self.runner.finish(0, "failed")
+        run = self.runner.calls[0][1]
+        path = run / "workers/worker/outcome.json"
+        outcome = q.read_record(path)
+        outcome["metrics"] = dict(usage=dict(input_tokens=3, output_tokens=2, cached_input_tokens=0))
+        q.alethe.atomic_write_json(path, outcome)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.tasks()["missionA-fix"]["state"], "running")
+        subprocess.run([*self.cli, "revoke-local", "missionA"], check=True)
+        self.tick()
+        self.assertTrue((self.runner.calls[1][1] / q.alethe.STOP_FILE).exists())
+        saved = q.Queue(self.directory).data["grants"]["missionA"]
+        self.assertEqual(saved["windows"]["chat_ref"], "thread/test")
+        self.assertIn("revocation", saved)
+        self.assertNotIn("envelope", saved)
+
     def test_delegated_cycle_with_bounded_authority(self):
         self.route["attempts"] = 1
         exchange = self.root / "exchange"

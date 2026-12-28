@@ -134,3 +134,23 @@ admissões e despachos. Autorizações e revogações ficam no diário e no snap
 consumo aferido e reservas respeita os limites da concessão, do projeto e da fila.
 
 Uma rota Claude pode fixar claude_config_dir com o caminho absoluto do perfil Pro dedicado. Isso preserva o mapa de contas e os diretórios Codex já usados pela fila.
+
+
+## Autorização pelo operador Windows
+
+Habilite windows_authorization e, em cada projeto aprovado, defina windows_missions.
+Cada fluxo fixa initial, tokens, hours, max_tasks e templates. Os templates indicam tier,
+brief e context. Use next para transições condicionadas a succeeded, failed ou timeout.
+Cada destino declara after com o nome da etapa anterior. A implementação automática
+aceita apenas rotas somente leitura, sem MCP e com uma tentativa.
+
+O agente de coordenação executa authorize-local após a autorização explícita no chat.
+A referência do chat fica no diário como dado informado pelo coordenador. A autenticação
+local vem do SID executor e das ACLs do Windows. O registro não prova criptograficamente
+a autoria da mensagem de chat. Qualquer processo com as mesmas permissões do operador
+está dentro da mesma fronteira de confiança. Não dê essas permissões aos workers.
+
+A concessão fica no diário com escopo, limite, validade e referência de autorização.
+O tick existente usa o fluxo aprovado e registra cada etapa. revoke-local marca o
+escopo revogado e o próximo tick cancela pendências e interrompe execuções em curso.
+As concessões assinadas anteriores continuam verificáveis.

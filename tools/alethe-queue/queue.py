@@ -3214,6 +3214,12 @@ def main():
     track.add_argument("id")
     track.add_argument("--after", type=int, default=0)
     commands.add_parser("submit").add_argument("request", type=Path)
+    authorize = commands.add_parser("authorize-local")
+    authorize.add_argument("id")
+    authorize.add_argument("--project", required=True)
+    authorize.add_argument("--workflow", required=True)
+    authorize.add_argument("--chat-ref", required=True)
+    commands.add_parser("revoke-local").add_argument("id")
     commands.add_parser("notifications").add_argument("--after", type=int, default=0)
     commands.add_parser("snapshot").add_argument("destination", type=Path)
     commands.add_parser("receipts").add_argument("id")
@@ -3252,9 +3258,9 @@ def main():
             print(json.dumps(module.notifications(tasks, args.after) if args.command == "notifications"
                              else module.balance(tasks, args.project)))
             return 0
-        if args.command == "submit" and os.environ.get(alethe.WORKER_ENV_FLAG):
+        if args.command in ("submit", "authorize-local", "revoke-local") and os.environ.get(alethe.WORKER_ENV_FLAG):
             raise ValueError("workers cannot admit missions")
-        with queue_lock(directory, timeout=SUPERVISOR_LOCK_TIMEOUT if args.command in ("submit", "add", "add-gate") else None):
+        with queue_lock(directory, timeout=SUPERVISOR_LOCK_TIMEOUT if args.command in ("submit", "authorize-local", "revoke-local", "add", "add-gate") else None):
             if args.command in ("install-schedule", "remove-schedule"):
                 print(schedule(directory, args.command, getattr(args, "apply", False),
                                gate_allowlist=args.gate_allowlist))
@@ -3262,6 +3268,11 @@ def main():
             queue = Queue(directory, read_only=args.command == "report")
             if args.command == "submit":
                 submit_signed(queue, args.request)
+            elif args.command == "authorize-local":
+                api = SimpleNamespace(alethe=alethe, account_labels=account_labels)
+                print(json.dumps(conductor().authorize_local(queue, args, api)))
+            elif args.command == "revoke-local":
+                conductor().revoke_local(queue, args.id)
             elif args.command == "add":
                 if entry_present(directory / "conductor.json"):
                     raise ValueError("signed submission required")

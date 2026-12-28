@@ -268,19 +268,87 @@ def register_grant(queue, body, envelope, project):
         queue.save()
 
 
+def windows_policy(queue):
+    config = parse(read(queue.directory / "conductor.json"))
+    require(config.get("windows_authorization") is True, "Windows authorization disabled")
+    require(executor() == config["executor"], "unauthorized Windows operator")
+    require(Path(config["queue"]).resolve() == queue.directory, "wrong queue")
+    require(digest(read(queue.directory / "accounts.json")) == config["accounts_sha256"], "profile map changed")
+    return config
+
+
+def authorize_local(queue, args, api):
+    config = windows_policy(queue)
+    project = config["projects"][args.project]
+    scope = project["windows_missions"][args.workflow]
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,36}", args.id), "invalid mission ID")
+    require(re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", args.chat_ref), "invalid approval reference")
+    limits = [scope[k] for k in ("tokens", "hours", "max_tasks")]
+    require(all(type(n) is int and n > 0 for n in limits), "invalid mission limits")
+    templates = scope["templates"]
+    initial = scope["initial"]
+    require(initial in templates and not templates[initial].get("after"), "invalid initial step")
+    for step, template in templates.items():
+        route = project["routes"][template["tier"]]
+        require(re.fullmatch(r"[A-Za-z0-9_-]{1,24}", step)
+                and route["mode"] == "read-only" and not route["mcp"] and route["attempts"] == 1,
+                "operation requires separate authorization")
+        for outcome, target in template.get("next", {}).items():
+            require(outcome in ("failed", "succeeded", "timeout") and target in templates
+                    and templates[target].get("after") == step, "invalid workflow transition")
+    event = dict(project=args.project, workflow=args.workflow, chat_ref=args.chat_ref,
+                 sid=config["executor"], policy=policy_scope(config))
+    grants = queue.data.setdefault("grants", {})
+    previous = grants.get(args.id)
+    if previous:
+        require(previous.get("windows") == event, "mission authorization conflict")
+        require(not previous.get("revocation"), "authorization revoked")
+        return track(queue.tasks, args.id, 0)
+    body = dict(project=args.project, requester=event["sid"], approver=event["sid"],
+                templates=templates, tokens=scope["tokens"], max_tasks=scope["max_tasks"],
+                expires=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=scope["hours"])).isoformat())
+    grants[args.id] = dict(windows=event, authorization=body,
+                           issued=dt.datetime.now(dt.timezone.utc).isoformat())
+    return delegated_action(queue, args.id, dict(action="submit", id=args.id, template=initial), api,
+                            body, config, project)
+
+
+def revoke_local(queue, key):
+    config = parse(read(queue.directory / "conductor.json"))
+    require(executor() == config["executor"], "unauthorized Windows operator")
+    grant = queue.data["grants"][key]
+    require(grant.get("windows", {}).get("sid") == config["executor"], "not a Windows authorization")
+    if not grant.get("revocation"):
+        grant["revocation"] = dict(sid=config["executor"], at=dt.datetime.now(dt.timezone.utc).isoformat())
+        queue.save()
+
+
 def active_grant(queue, key):
     grant = queue.data.get("grants", {})[key]
     require(not grant.get("revocation"), "grant revoked")
-    body, config, project = verify(queue.directory, grant["envelope"])
+    if "windows" in grant:
+        config = windows_policy(queue)
+        event = grant["windows"]
+        require(event["policy"] == policy_scope(config) and event["sid"] == config["executor"],
+                "Windows authorization scope changed")
+        project = config["projects"][event["project"]]
+        body = grant["authorization"]
+    else:
+        body, config, project = verify(queue.directory, grant["envelope"])
     require(dt.datetime.fromisoformat(body["expires"]) > dt.datetime.now(dt.timezone.utc), "grant expired")
     return body, config, project
 
 
 def delegate(queue, grant_id, request, api):
+    require("windows" not in queue.data["grants"][grant_id], "not an exchange grant")
     grant, config, project = active_grant(queue, grant_id)
     token = request["token"]
     require(isinstance(token, str) and re.fullmatch(r"[0-9a-f]{64}", token)
             and hmac.compare_digest(digest(token.encode()), grant["token_sha256"]), "unauthorized delegate")
+    return delegated_action(queue, grant_id, request, api, grant, config, project)
+
+
+def delegated_action(queue, grant_id, request, api, grant, config, project):
     key = request["id"]
     owned = {k: t for k, t in queue.tasks.items() if t.get("conductor", {}).get("grant") == grant_id}
     if request["action"] == "track":
@@ -324,12 +392,32 @@ def service_delegation(queue, api):
             elif task["state"] in ("queued", "blocked", "interrupted"):
                 task["manual_block"] = True
                 queue.change(task, "cancelled", "grant revoked", grant=key)
-    if not grants:
+    for task in list(queue.tasks.values()):
+        meta = task.get("conductor", {})
+        key = meta.get("grant")
+        if not key or "windows" not in grants[key] or grants[key].get("revocation"):
+            continue
+        step = meta["request"]
+        successor = step.get("next", {}).get(task["state"])
+        if not successor or not task.get("attempt") or task["attempt"].get("cleanup") not in ("empty", "reboot"):
+            continue
+        next_id = f"{key}-{successor}"
+        if next_id in queue.tasks:
+            continue
+        try:
+            grant, config, project = active_grant(queue, key)
+            delegated_action(queue, key, dict(action="submit", id=next_id, parent=task["id"], template=successor),
+                             api, grant, config, project)
+        except (KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError) as error:
+            if not any(e["event"] == "followup_blocked" for e in task["history"]):
+                queue.event(task, "followup_blocked", detail=str(error) if type(error) is ValueError else "authorization unavailable")
+    exchange_grants = [key for key, grant in grants.items() if "windows" not in grant]
+    if not exchange_grants:
         return
     config = parse(read(queue.directory / "conductor.json"))
     root = Path(config["delegation_exchange"])
     require(root.is_absolute() and root.resolve(strict=True) == root, "invalid delegation exchange")
-    for key in grants:
+    for key in exchange_grants:
         inbox, outbox = root / key / "inbox", root / key / "outbox"
         if not inbox.is_dir() or not outbox.is_dir():
             continue
