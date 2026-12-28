@@ -154,3 +154,19 @@ A concessão fica no diário com escopo, limite, validade e referência de autor
 O tick existente usa o fluxo aprovado e registra cada etapa. revoke-local marca o
 escopo revogado e o próximo tick cancela pendências e interrompe execuções em curso.
 As concessões assinadas anteriores continuam verificáveis.
+
+
+## Projetos registrados
+
+projects lista workspaces, aliases e fluxos. authorize-local aceita o alias e --brief
+com o pedido do usuário. Rotas de leitura podem receber somente fontes fixadas por hash.
+Para desenvolvimento, o projeto fixa origin e base. O Conductor cria uma worktree nova
+a partir da revisão aprovada e a reutiliza para implementação, teste e correção. O worker
+respeita as instruções e skills do repositório nessa revisão. Trabalho não publicado na
+árvore de origem fica fora da nova missão.
+
+Rotas de escrita exigem Codex, project_sandbox, rede desativada, uma tentativa e ausência
+de MCP. O Conductor confere a disponibilidade do sandbox antes de cadastrar a missão e
+novamente antes de iniciar o worker. O fluxo bloqueia se o sandbox estiver indisponível.
+Claude pode acompanhar e coordenar o fluxo. A integração de alterações ao branch original
+fica fora da etapa autônoma.

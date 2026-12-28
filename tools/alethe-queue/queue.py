@@ -3219,6 +3219,8 @@ def main():
     authorize.add_argument("--project", required=True)
     authorize.add_argument("--workflow", required=True)
     authorize.add_argument("--chat-ref", required=True)
+    authorize.add_argument("--brief", type=Path)
+    commands.add_parser("projects")
     commands.add_parser("revoke-local").add_argument("id")
     commands.add_parser("notifications").add_argument("--after", type=int, default=0)
     commands.add_parser("snapshot").add_argument("destination", type=Path)
@@ -3238,6 +3240,12 @@ def main():
             raise ValueError("an Alethe worker cannot start or schedule ticks or add gates")
         if args.command == "prepare":
             print(json.dumps(conductor().prepare(directory, args)))
+            return 0
+        if args.command == "projects":
+            config = conductor().parse(conductor().read(directory / "conductor.json"))
+            print(json.dumps({key: dict(aliases=project.get("aliases", []), cwd=project["cwd"],
+                                       workflows=list(project.get("windows_missions", {})))
+                              for key, project in config["projects"].items()}))
             return 0
         if args.command == "track":
             print(json.dumps(conductor().track(Queue(directory, read_only=True).tasks, args.id, args.after)))

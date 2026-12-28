@@ -2415,6 +2415,27 @@ def claude_primary_model(values):
     return None
 
 
+PROJECT_SANDBOX_ARGS = (
+    "-c", 'default_permissions="conductor-project"',
+    "-c", 'permissions.conductor-project.extends=":workspace"',
+    "-c", 'permissions.conductor-project.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
+    "-c", "permissions.conductor-project.network.enabled=false",
+    "-c", 'web_search="disabled"',
+    "-c", 'approval_policy="never"',
+)
+
+
+def project_sandbox_probe(cwd):
+    """Verify provisioning without contacting a model or writing into the project."""
+    launch = launch_command(resolve_executable("codex"))
+    result = subprocess.run([*launch, "sandbox", *PROJECT_SANDBOX_ARGS, "--",
+                             sys.executable, "-I", "-B", "-c", "print('conductor-sandbox-ready')"],
+                            cwd=cwd, capture_output=True, timeout=30)
+    if result.returncode or b"conductor-sandbox-ready" not in result.stdout:
+        error = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        raise ValueError(f"Codex project sandbox unavailable: {error[0][:200] if error else result.returncode}")
+
+
 def build_invocation(
     worker: Dict[str, Any],
     cwd: Path,
@@ -2445,7 +2466,13 @@ def build_invocation(
             if not re.search(r"^shell_tool\s", features, re.MULTILINE):
                 raise PlanError("Codex CLI cannot disable shell tools")
             args += ["--disable", "shell_tool", "--config", 'web_search="disabled"']
-        args += ["exec", "--sandbox", sandbox]
+        if os.environ.get("LIA_CONDUCTOR_PROJECT_SANDBOX") == "1":
+            if mode != "write" or resume or worker["mcp"]:
+                raise PlanError("invalid project sandbox invocation")
+            project_sandbox_probe(cwd)
+            args += ["exec", *PROJECT_SANDBOX_ARGS]
+        else:
+            args += ["exec", "--sandbox", sandbox]
         if resume:
             args.append("resume")
         args += ["--json", "--output-last-message", str(result_path)]

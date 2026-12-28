@@ -407,6 +407,49 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
         rows = q.worker_receipts(task, dict(workers=dict(worker=dict(reportedModel=model))), "succeeded", {}, [])
         self.assertEqual(rows[0]["model"], model)
 
+    def test_project_alias_sandbox_and_workspace_preserve_checkout(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        repo = self.root / "repo"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+        git("init", "-q")
+        git("remote", "add", "origin", "https://example.test/team/game.git")
+        original = repo / "game.txt"
+        original.write_text("committed")
+        git("add", "game.txt")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base")
+        original.write_text("in progress")
+        self.route.update(attempts=1, mode="write", project_sandbox=True)
+        self.project.update(cwd=str(repo), aliases=["Lia Game"], origin="https://example.test/team/game.git",
+                            base="HEAD")
+        self.project["windows_missions"] = {
+            "develop": dict(initial="develop", max_tasks=1, hours=1, tokens=100, prompt_required=True,
+                            templates=dict(develop=dict(tier="T1", brief="Scoped", context=[])))}
+        self.config["projects"].pop("game")
+        self.config["windows_authorization"] = True
+        self.write_config()
+        prompt = self.root / "prompt"
+        prompt.write_text("Change game.txt")
+        args = SimpleNamespace(id="dev", project="Lia Game", workflow="develop",
+                               chat_ref="thread/test", brief=prompt)
+        with patch.object(q.alethe, "project_sandbox_probe", side_effect=ValueError("sandbox unavailable")):
+            with self.assertRaisesRegex(ValueError, "sandbox unavailable"):
+                c.authorize_local(q.Queue(self.directory), args, q)
+        self.assertFalse((self.directory / "workspaces").exists())
+        with patch.object(q.alethe, "project_sandbox_probe"):
+            c.authorize_local(q.Queue(self.directory), args, q)
+        task = self.tasks()["dev"]
+        plan = q.read_record(Path(task["plan"]))
+        isolated = Path(plan["workers"][0]["cwd"])
+        self.assertEqual((isolated / "game.txt").read_text(), "committed")
+        self.assertEqual(original.read_text(), "in progress")
+        self.assertIn("Change game.txt", plan["workers"][0]["task"])
+        self.assertEqual(task["conductor"]["project"], "lia")
+        self.assertEqual(c.project_key(self.config, "LIA GAME"), "lia")
+
     def test_windows_chat_authorization_followup_and_revoke(self):
         from unittest.mock import patch
         self.route["attempts"] = 1

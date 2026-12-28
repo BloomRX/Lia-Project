@@ -277,26 +277,62 @@ def windows_policy(queue):
     return config
 
 
+def project_key(config, name):
+    matches = [key for key, project in config["projects"].items()
+               if name.casefold() in {label.casefold() for label in [key, *project.get("aliases", [])]}]
+    require(len(matches) == 1, "unknown or ambiguous project")
+    return matches[0]
+
+
+def git_workspace(api, queue, key, project):
+    repository = Path(project["cwd"]).resolve(strict=True)
+    root = Path(api.alethe.run_git(repository, ["rev-parse", "--show-toplevel"]).decode().strip()).resolve()
+    require(repository == root, "workspace must be a repository root")
+    remote = api.alethe.run_git(root, ["remote", "get-url", "origin"]).decode().strip()
+    require(remote == project["origin"], "workspace origin changed")
+    base = api.alethe.run_git(root, ["rev-parse", "--verify", project["base"] + "^{commit}"]).decode().strip()
+    require(re.fullmatch(r"[0-9a-f]{40,64}", base), "invalid workspace revision")
+    parent = queue.directory / "workspaces"
+    parent.mkdir(exist_ok=True)
+    require(parent.resolve(strict=True) == parent, "redirected workspace storage")
+    workspace = parent / key
+    require(not os.path.lexists(workspace), "mission workspace already exists")
+    api.alethe.run_git(root, ["-c", "core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null",
+                             "worktree", "add", "--detach", str(workspace), base])
+    return workspace, base
+
+
 def authorize_local(queue, args, api):
     config = windows_policy(queue)
-    project = config["projects"][args.project]
+    key = project_key(config, args.project)
+    project = config["projects"][key]
     scope = project["windows_missions"][args.workflow]
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,36}", args.id), "invalid mission ID")
     require(re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", args.chat_ref), "invalid approval reference")
     limits = [scope[k] for k in ("tokens", "hours", "max_tasks")]
     require(all(type(n) is int and n > 0 for n in limits), "invalid mission limits")
-    templates = scope["templates"]
+    brief_file = getattr(args, "brief", None)
+    brief = read(brief_file, 4096).decode("utf-8").strip() if brief_file else ""
+    require(not scope.get("prompt_required") or brief, "approved mission brief required")
+    templates = {step: {**template, "brief": template["brief"] + ("\nPedido autorizado: " + brief if brief else "")}
+                 for step, template in scope["templates"].items()}
     initial = scope["initial"]
     require(initial in templates and not templates[initial].get("after"), "invalid initial step")
+    needs_workspace = False
     for step, template in templates.items():
         route = project["routes"][template["tier"]]
         require(re.fullmatch(r"[A-Za-z0-9_-]{1,24}", step)
-                and route["mode"] == "read-only" and not route["mcp"] and route["attempts"] == 1,
+                and not route["mcp"] and route["attempts"] == 1
+                and (route["mode"] == "read-only" or (
+                    route["mode"] == "write" and route["provider"] == "codex"
+                    and route.get("project_sandbox") is True and project.get("base") and project.get("origin"))),
                 "operation requires separate authorization")
+        needs_workspace |= route["mode"] == "write"
+        compile_plan(dict(template, priority=0, depends_on=[]), project)
         for outcome, target in template.get("next", {}).items():
             require(outcome in ("failed", "succeeded", "timeout") and target in templates
                     and templates[target].get("after") == step, "invalid workflow transition")
-    event = dict(project=args.project, workflow=args.workflow, chat_ref=args.chat_ref,
+    event = dict(project=key, workflow=args.workflow, chat_ref=args.chat_ref, brief_sha256=digest(brief.encode()),
                  sid=config["executor"], policy=policy_scope(config))
     grants = queue.data.setdefault("grants", {})
     previous = grants.get(args.id)
@@ -304,9 +340,14 @@ def authorize_local(queue, args, api):
         require(previous.get("windows") == event, "mission authorization conflict")
         require(not previous.get("revocation"), "authorization revoked")
         return track(queue.tasks, args.id, 0)
-    body = dict(project=args.project, requester=event["sid"], approver=event["sid"],
+    body = dict(project=key, requester=event["sid"], approver=event["sid"],
                 templates=templates, tokens=scope["tokens"], max_tasks=scope["max_tasks"],
                 expires=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=scope["hours"])).isoformat())
+    if needs_workspace:
+        api.alethe.project_sandbox_probe(Path(project["cwd"]))
+        workspace, base = git_workspace(api, queue, args.id, project)
+        body.update(workspace=str(workspace), base=base)
+        project = dict(project, cwd=str(workspace))
     grants[args.id] = dict(windows=event, authorization=body,
                            issued=dt.datetime.now(dt.timezone.utc).isoformat())
     return delegated_action(queue, args.id, dict(action="submit", id=args.id, template=initial), api,
@@ -333,6 +374,11 @@ def active_grant(queue, key):
                 "Windows authorization scope changed")
         project = config["projects"][event["project"]]
         body = grant["authorization"]
+        if "workspace" in body:
+            workspace = queue.directory / "workspaces" / key
+            require(workspace.resolve(strict=True) == workspace and Path(body["workspace"]) == workspace,
+                    "mission workspace changed")
+            project = dict(project, cwd=str(workspace))
     else:
         body, config, project = verify(queue.directory, grant["envelope"])
     require(dt.datetime.fromisoformat(body["expires"]) > dt.datetime.now(dt.timezone.utc), "grant expired")
@@ -505,6 +551,9 @@ def reserve(queue, task, profile, account):
     require(meta["provider"] == route["provider"] and meta["tools"] == route.get("tools", []),
             "provider profile changed")
     require(bool(meta.get("read_context_only")) == bool(route.get("read_context_only")), "route changed")
+    if route.get("project_sandbox"):
+        require(grant_id and grant.get("workspace") and Path(grant["workspace"]) == Path(project["cwd"]),
+                "project sandbox requires an authorized mission workspace")
     return sid, route["estimate"], provider_environment(task, profile, route)
 
 
@@ -568,6 +617,7 @@ def provider_environment(task, profile, route=None):
     if "conductor" not in task:
         return {}
     result = {"OPENAI_API_KEY": None, "CODEX_API_KEY": None, "LIA_CONDUCTOR_CONTEXT_ONLY": None}
+    result["LIA_CONDUCTOR_PROJECT_SANDBOX"] = "1" if (route or {}).get("project_sandbox") else None
     if task["conductor"].get("read_context_only"):
         result["LIA_CONDUCTOR_CONTEXT_ONLY"] = "1"
     if task["conductor"]["provider"] == "claude":

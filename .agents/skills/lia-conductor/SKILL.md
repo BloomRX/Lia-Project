@@ -5,7 +5,13 @@ description: Autorize, cadastre e acompanhe missões do Lia Conductor a partir d
 
 Uma autorização explícita no chat basta para iniciar um fluxo habilitado na política local. Use
 o processo do operador Windows e os caminhos configurados em ALETHE_QUEUE_PY e LIA_CONDUCTOR_DIR.
-Não inscreva uma solicitação do próprio worker como autorização do usuário.
+Não inscreva uma solicitação do próprio worker como autorização do usuário. Em prompts normais,
+identifique o projeto pelo nome ou pelo workspace atual. Use o comando projects internamente
+para consultar aliases e fluxos aprovados. Quando houver uma solicitação livre de trabalho,
+salve o pedido em um arquivo local temporário e passe --brief CAMINHO. Escolha leitura
+para análise sem edição e desenvolvimento para implementação, testes e correções.
+Mantenha as instruções e skills do repositório. Um pedido para Claude pode ser coordenado
+por ele e delegado ao Codex quando o sandbox de escrita do Windows for necessário.
 
 ```powershell
 $q = @('-I','-B',$env:ALETHE_QUEUE_PY,'--dir',$env:LIA_CONDUCTOR_DIR)
