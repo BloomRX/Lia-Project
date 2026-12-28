@@ -54,7 +54,7 @@ Defina ALETHE_QUEUE_PY e LIA_CONDUCTOR_DIR no ambiente do piloto autorizado e si
 
 Os novos pedidos de prepare assinam scope-v1, a política canônica exceto tokens da raiz e de cada projeto. Altere somente esses tetos inteiros não negativos sob a trava da fila, por substituição atômica. Os valores são acumulados. Para renovar 5000 unidades acrescente 5000 ao teto aplicável. Reduzir um teto bloqueia novas reservas acima dele. O histórico, os débitos e as reservas permanecem. Alterar autorização, modelos, estimativas ou fontes exige novo pedido. As chaves e os perfis continuam verificados em cada despacho.
 
-Pedidos anteriores com hash do arquivo integral são aceitos. A versão original fica em policy-history/HASH.json na admissão. Para missões anteriores a este build, preserve ali os bytes originais da política antes de alterar o teto. Inclua essa pasta no backup do operador. Se faltar a versão original ou o conteúdo divergir, o despacho é recusado.
+Pedidos anteriores com hash do arquivo integral são aceitos. A versão original fica em policy-history/HASH.json na admissão. Para missões anteriores a este build, preserve ali os bytes originais da política antes de alterar o teto. O snapshot inclui automaticamente policy-history, verifica cada hash e recusa arquivos divergentes. Na restauração, preserve os caminhos relativos de manifest.json e confira todos os hashes antes de retomar. Se faltar a versão original ou o conteúdo divergir, o despacho é recusado.
 
 ## Retorno e retomada
 
@@ -101,7 +101,7 @@ Para avaliar economia, compare o mesmo checkout, tarefa, critério de qualidade,
 
 ## Transição e retorno
 
-1. Com autorização operacional, suspenda novas admissões e drene a fila. Preserve os agendamentos, allowlist, executáveis, pastas de tentativas, planos e perfis no lugar. Faça novo `python -I -B queue.py --dir $fila snapshot $destinoNovo`. Confira manifest.json. O snapshot contém metadados do diário e configuração da fila. Restrinja sua ACL. O histórico recompõe events.jsonl.
+1. Com autorização operacional, suspenda novas admissões e drene a fila. Preserve os agendamentos, allowlist, executáveis, pastas de tentativas, planos e perfis no lugar. Faça novo `python -I -B queue.py --dir $fila snapshot $destinoNovo`. Confira manifest.json. O snapshot contém metadados do diário, configuração da fila e policy-history. Preserve também allowed_signers e suas ACLs separadamente. Restrinja sua ACL. O histórico recompõe events.jsonl.
 2. Valide a cópia sem executar tick nela. Use status ou leitor read_only. No corte aprovado, aponte os agendamentos existentes ao mesmo build testado, preserve a pasta e a trava e habilite a política. Nunca mantenha dois despachantes. Planos legados conservam suas autorizações. Com a política instalada, add para planos novos é recusado. Gates continuam na allowlist existente.
 3. Para voltar, congele admissões, aguarde a drenagem e restaure os apontamentos para affcdcca mantendo o diário mais recente. O motor antigo exige authorized booleano verdadeiro e deixa as missões signed-v1 paradas. Preserve essas missões para retomada no build novo. Nunca restaure um snapshot antigo sobre trabalho posterior. Se houver corrupção, reconcilie tentativas e recibos em cópia isolada antes de qualquer troca.
 4. O Agendador usa InteractiveToken. O fechamento do cliente foi testado com processos Windows independentes. Logoff, reinicialização física, operação paga e troca do serviço real exigem ensaio autorizado.

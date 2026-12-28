@@ -241,6 +241,17 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
         dest = self.root / "recovery"
         self.assertEqual(c.snapshot(self.directory, dest)["tasks"], 1)
         self.assertEqual(q.Queue(dest, read_only=True).tasks, self.tasks())
+        pin = c.digest(self.policy.read_bytes())
+        entry = "policy-history/" + pin + ".json"
+        self.assertEqual(q.read_record(dest / "manifest.json")[entry], pin)
+        self.assertEqual((dest / entry).read_bytes(), self.policy.read_bytes())
+        self.config["tokens"] += 10
+        self.write_config()
+        (self.directory / entry).write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            c.snapshot(self.directory, self.root / "corrupt")
+        shutil.copyfile(dest / entry, self.directory / entry)
+        self.assertEqual(c.verify(self.directory, self.tasks()["A"]["conductor"]["envelope"])[1]["tokens"], 110)
         with self.assertRaises(FileExistsError):
             c.snapshot(self.directory, dest)
 

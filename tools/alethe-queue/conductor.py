@@ -299,14 +299,26 @@ def snapshot(directory, destination):
     require(not destination.resolve().is_relative_to(directory.resolve()), "use a separate backup directory")
     names = ("queue.json", "accounts.json", "reserve.json", "conductor.json")
     def capture():
-        return {name: (directory / name).read_bytes() for name in names if (directory / name).exists()}
+        files = {name: (directory / name).read_bytes() for name in names if (directory / name).exists()}
+        history = directory / "policy-history"
+        if os.path.lexists(history):
+            require(history.resolve(strict=True) == directory.resolve() / history.name, "redirected policy history")
+            for path in history.iterdir():
+                require(re.fullmatch(r"[0-9a-f]{64}\.json", path.name) and not path.is_symlink()
+                        and path.is_file(), "invalid policy history entry")
+                raw = read(path)
+                require(digest(raw) == path.stem, "policy history checksum mismatch")
+                files[path.relative_to(directory).as_posix()] = raw
+        return files
     records = capture()
     journal = parse(records["queue.json"])
     require(journal["version"] == 1 and not any(t["state"] == "running" for t in journal["tasks"].values())
             and not journal.get("plan_lease") and not journal.get("gate_lease"), "drain queue first")
     destination.mkdir(parents=True, exist_ok=False)
     for name, data in records.items():
-        (destination / name).write_bytes(data)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
     require(records == capture(), "queue changed during snapshot")
     manifest = {name: digest(data) for name, data in records.items()}
     require(all(digest((destination / name).read_bytes()) == value for name, value in manifest.items()),
