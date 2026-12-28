@@ -105,3 +105,32 @@ Para avaliar economia, compare o mesmo checkout, tarefa, critério de qualidade,
 2. Valide a cópia sem executar tick nela. Use status ou leitor read_only. No corte aprovado, aponte os agendamentos existentes ao mesmo build testado, preserve a pasta e a trava e habilite a política. Nunca mantenha dois despachantes. Planos legados conservam suas autorizações. Com a política instalada, add para planos novos é recusado. Gates continuam na allowlist existente.
 3. Para voltar, congele admissões, aguarde a drenagem e restaure os apontamentos para affcdcca mantendo o diário mais recente. O motor antigo exige authorized booleano verdadeiro e deixa as missões signed-v1 paradas. Preserve essas missões para retomada no build novo. Nunca restaure um snapshot antigo sobre trabalho posterior. Se houver corrupção, reconcilie tentativas e recibos em cópia isolada antes de qualquer troca.
 4. O Agendador usa InteractiveToken. O fechamento do cliente foi testado com processos Windows independentes. Logoff, reinicialização física, operação paga e troca do serviço real exigem ensaio autorizado.
+
+## Autorizações delegadas
+
+O operador usa as duas assinaturas existentes para um pedido action grant com id, policy, project,
+requester, approver, expires (ISO 8601 com fuso), token_sha256, tokens, max_tasks e templates.
+Use um token aleatório de 32 bytes representado em hexadecimal, mantido em arquivo privado
+da identidade delegada. O hash assinado é o SHA-256 dos 64 caracteres ASCII sem quebra de linha.
+Em cada template, fixe tier, brief e context. Defina after para indicar qual template anterior
+permite a correção ou a revalidação. As rotas delegadas usam uma tentativa e os perfis da política.
+
+Configure delegation_exchange como caminho absoluto na política antes de assinar. Para cada
+concessão, crie os subdiretórios ID/inbox e ID/outbox. Proteja a raiz e o diretório ID contra
+escrita por agentes. Permita à identidade delegada escrever apenas em inbox e ler outbox.
+Mantenha o diário e a política fora da exchange e graváveis apenas pelo operador. O processo
+da fila precisa ler, gravar e remover arquivos da exchange. Não compartilhe o token com outros
+agentes nem o inclua em prompts ou logs. Mantenha outbox sob retenção operacional.
+
+O agente executa conductor.py diretamente com --exchange, --grant, --credential e
+submit ID TEMPLATE ou track ID --after CURSOR. Use --parent ID para correção ou revalidação.
+O comando retorna o nome da resposta pendente quando o tick ainda não passou. Leia esse
+arquivo em outbox após a passagem. Reenvios de cadastro com o mesmo ID e template são
+idempotentes. O mesmo tick responsável pela fila processa a exchange e despacha as missões.
+
+Para revogar, assine um pedido action revoke com o mesmo ID e projeto. O próximo tick
+cancela pendências e pede a interrupção das tarefas em execução. A expiração impede novas
+admissões e despachos. Autorizações e revogações ficam no diário e no snapshot. A soma de
+consumo aferido e reservas respeita os limites da concessão, do projeto e da fila.
+
+Uma rota Claude pode fixar claude_config_dir com o caminho absoluto do perfil Pro dedicado. Isso preserva o mapa de contas e os diretórios Codex já usados pela fila.

@@ -235,6 +235,11 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
         self.assertEqual(len(self.runner.calls), 1)
         self.assertEqual(self.tasks()["B"]["reason"], "heavy slot busy")
         self.assertTrue(Path(self.config["heavy_lock"]).exists())
+        separate = self.root / "separate-claude"
+        separate.mkdir()
+        task = self.tasks()["A"]
+        overrides = c.provider_environment(task, self.root / "unused", {"claude_config_dir": str(separate)})
+        self.assertEqual(overrides["CLAUDE_CONFIG_DIR"], str(separate))
 
     def test_snapshot_compatibility(self):
         self.submit()
@@ -401,6 +406,91 @@ run_batch.__globals__.update(run_worker=synthetic, codex_quota=lambda: None, quo
                     attempt=dict(worker_ids=["worker"]))
         rows = q.worker_receipts(task, dict(workers=dict(worker=dict(reportedModel=model))), "succeeded", {}, [])
         self.assertEqual(rows[0]["model"], model)
+
+    def test_delegated_cycle_with_bounded_authority(self):
+        self.route["attempts"] = 1
+        exchange = self.root / "exchange"
+        self.config["delegation_exchange"] = str(exchange)
+        self.config["tokens"] = self.project["tokens"] = 500
+        self.write_config()
+        token = "a" * 64
+        default = dict(tier="T1", brief="fixed approved task", context=["report"])
+        self.submit("grant1", action="grant", tokens=70, max_tasks=3, token_sha256=c.digest(token.encode()),
+                    expires="2099-01-01T00:00:00Z",
+                    templates=dict(initial=default, fix=dict(default, after="initial"),
+                                   check=dict(default, after="fix")))
+        root = exchange / "grant1"
+        inbox, outbox = root / "inbox", root / "outbox"
+        inbox.mkdir(parents=True)
+        outbox.mkdir()
+
+        def send(index, key, template=None, parent=None, credential=token):
+            name = f"{index:032x}.json"
+            request = dict(token=credential, id=key, action="submit" if template else "track",
+                           template=template, parent=parent, brief="untrusted replacement")
+            q.alethe.atomic_write_json(inbox / name, request)
+            self.tick()
+            return q.read_record(outbox / name)
+
+        def finish(index, status):
+            run = self.runner.calls[index][1]
+            self.runner.finish(index, status)
+            path = run / "workers/worker/outcome.json"
+            outcome = q.read_record(path)
+            outcome["metrics"] = dict(usage=dict(input_tokens=3, output_tokens=2, cached_input_tokens=0))
+            q.alethe.atomic_write_json(path, outcome)
+            self.tick()
+
+        self.assertFalse(send(1, "task-a", "initial", credential="b" * 64)["ok"])
+        self.assertTrue(send(2, "task-a", "initial")["ok"])
+        plan = q.read_record(self.runner.calls[0][0])
+        self.assertNotIn("untrusted replacement", plan["workers"][0]["task"])
+        finish(0, "failed")
+        credential = self.root / "credential"
+        credential.write_text(token)
+        response = json.loads(subprocess.check_output([
+            sys.executable, "-I", "-B", q.SCRIPT.with_name("conductor.py"),
+            "--exchange", exchange, "--grant", "grant1", "--credential", credential,
+            "track", "task-a",
+        ]))
+        self.tick()
+        tracked = q.read_record(outbox / response["pending"])
+        self.assertEqual(tracked["task"]["state"], "failed")
+        self.assertEqual(tracked["task"]["receipts"][0]["tokens"], 5)
+        self.assertFalse(send(4, "task-b", "check", "task-a")["ok"])
+        self.assertTrue(send(5, "task-b", "fix", "task-a")["ok"])
+        finish(1, "succeeded")
+        self.assertTrue(send(6, "task-c", "check", "task-b")["ok"])
+        finish(2, "succeeded")
+        self.assertFalse(send(7, "task-d", "initial")["ok"])
+        self.assertNotIn(token, (self.directory / "queue.json").read_text())
+        self.submit("grant1", action="revoke")
+        self.assertFalse(send(8, "task-b")["ok"])
+
+    def test_delegated_reservation_and_revocation(self):
+        self.route["attempts"] = 1
+        exchange = self.root / "exchange"
+        self.config["delegation_exchange"] = str(exchange)
+        self.config["tokens"] = self.project["tokens"] = 500
+        self.write_config()
+        token = "a" * 64
+        self.submit("grant1", action="grant", tokens=60, max_tasks=2, token_sha256=c.digest(token.encode()),
+                    expires="2099-01-01T00:00:00Z", templates=dict(
+                        initial=dict(tier="T1", brief="fixed", context=["report"])))
+        inbox = exchange / "grant1/inbox"
+        inbox.mkdir(parents=True)
+        (inbox.parent / "outbox").mkdir()
+        for index in range(2):
+            q.alethe.atomic_write_json(inbox / f"{index:032x}.json",
+                                      dict(action="submit", id=f"task-{index}", template="initial", token=token))
+        self.tick()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(c.balance(self.tasks(), grant="grant1")["reserved"], 60)
+        self.assertEqual(self.tasks()["task-1"]["reason"], "grant budget exhausted")
+        self.submit("grant1", action="revoke")
+        self.tick()
+        self.assertEqual(self.tasks()["task-1"]["state"], "cancelled")
+        self.assertTrue((self.runner.calls[0][1] / q.alethe.STOP_FILE).exists())
 
     def test_strict_handoff(self):
         path = self.root / "workers/worker/result.md"

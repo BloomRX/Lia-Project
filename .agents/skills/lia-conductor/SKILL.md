@@ -20,3 +20,10 @@ python @q track $id --after 0
 ```
 
 Retome com o cursor devolvido. Após timeout reenvie somente os mesmos bytes. Consulte receipts ID apenas para evidência necessária. Informe estado, motivo, tentativa, próximo passo e cursor. Não desbloqueie, renove, cancele ou revise débitos por conta própria.
+
+
+Com concessão delegada, use o conductor.py do pacote, com --exchange, --grant e --credential
+fornecidos pelo operador. Use submit ID MODELO para cadastro e track ID --after CURSOR para
+acompanhar. Passe --parent ID somente para as transições de correção e revalidação previstas
+na concessão. Consulte o resultado na caixa outbox da concessão. Nunca leia, mostre ou copie
+o conteúdo do arquivo de credencial. A fila processa o pedido no tick existente.

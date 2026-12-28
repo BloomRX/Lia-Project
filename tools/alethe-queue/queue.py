@@ -2928,6 +2928,8 @@ class Queue:
 
     def tick(self, launch=detach, probe=windows_process_birth, *, gate_allowlist=None, gates_only=False):
         check_runtime(self.directory)
+        if not gates_only and self.data.get("grants"):
+            conductor().service_delegation(self, SimpleNamespace(alethe=alethe, account_labels=account_labels))
         if gate_allowlist:
             self.remember_heavy_lock(gate_allowlist)
         self.recover_gate_lease()

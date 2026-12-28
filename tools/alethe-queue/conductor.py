@@ -1,11 +1,16 @@
 """Signed admission and metering for the existing queue. No dispatch loop here."""
 import csv
+import datetime as dt
+import hmac
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import time
+import uuid
 import tempfile
 
 
@@ -164,6 +169,9 @@ def submit(queue, path, api):
     body, config, project = verify(queue.directory, envelope)
     key = body["id"]
     old = queue.tasks.get(key)
+    if body["action"] in ("grant", "revoke"):
+        register_grant(queue, body, envelope, project)
+        return
     if body["action"] == "review":
         require(old and old.get("conductor", {}).get("digest") == body["target"]
                 and old["conductor"]["project"] == body["project"], "wrong review target")
@@ -194,8 +202,14 @@ def submit(queue, path, api):
             queue.change(old, "cancelled", cancellation=envelope)
         return
     require(body["action"] == "submit", "invalid action")
+    admit(queue, body, config, project, digest(raw), api, envelope)
+
+
+def admit(queue, body, config, project, request_hash, api, envelope=None, grant=None):
+    key = body["id"]
+    old = queue.tasks.get(key)
     if old:
-        require(old.get("conductor", {}).get("digest") == digest(raw), "idempotency conflict")
+        require(old.get("conductor", {}).get("digest") == request_hash, "idempotency conflict")
         return
     queue.validate_new_task(key, body["depends_on"])
     plan, route = compile_plan(body, project)
@@ -205,19 +219,135 @@ def submit(queue, path, api):
     require(not queue.data.get("gate_lease") and not queue.data.get("plan_lease")
             or queue.data.get("heavy_lock") == str(lock), "active lease")
     queue.data["heavy_lock"] = str(lock)
-    folder = queue.directory / "missions" / digest(raw)
+    folder = queue.directory / "missions" / request_hash
     target = folder / "plan.json"
     profiles = [str(profile) for profile, label in (api.account_labels(queue.directory) or {}).items()
                 if label in route["accounts"]]
     require(profiles, "no approved account")
     api.alethe.atomic_write_json(target, plan)
-    meta = dict(envelope=envelope, digest=digest(raw), project=body["project"], priority=body["priority"],
+    meta = dict(envelope=envelope, digest=request_hash, project=body["project"], priority=body["priority"],
                 requester=body["requester"], approver=body["approver"], tier=body["tier"],
                 estimate=route["estimate"], tools=route.get("tools", []), provider=route["provider"], plan=digest(read(target, 524288)))
+    if grant:
+        meta.update(grant=grant, request=body)
     if route.get("read_context_only"):
         meta["read_context_only"] = True
     queue.add(key, target, profiles, folder / "checkpoint.json", body["depends_on"], route["heavy"],
               "signed-v1", route["attempts"], route["cost"], conductor=meta)
+
+
+def register_grant(queue, body, envelope, project):
+    key = body["id"]
+    require(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", key), "invalid grant ID")
+    grants = queue.data.setdefault("grants", {})
+    old = grants.get(key)
+    if body["action"] == "revoke":
+        require(old and parse(old["envelope"]["body"])["project"] == body["project"],
+                "unknown grant")
+        if not old.get("revocation"):
+            old["revocation"] = envelope
+            queue.save()
+        return
+    require(not old or old["envelope"] == envelope, "grant ID already in use")
+    require(re.fullmatch(r"[0-9a-f]{64}", body["token_sha256"]), "invalid credential hash")
+    for field in ("tokens", "max_tasks"):
+        require(type(body[field]) is int and body[field] > 0, "invalid grant limit")
+    require(dt.datetime.fromisoformat(body["expires"]) > dt.datetime.now(dt.timezone.utc), "grant expired")
+    templates = body["templates"]
+    require(isinstance(templates, dict) and templates, "missing templates")
+    for name, entry in templates.items():
+        require(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name)
+                and entry.get("after") in (None, *templates), "invalid template transition")
+        route = project["routes"][entry["tier"]]
+        require(route["attempts"] == 1, "delegated routes require one attempt")
+        compile_plan({**entry, "priority": 0, "depends_on": []}, project)
+    require(Path(parse(read(queue.directory / "conductor.json"))["delegation_exchange"]).is_absolute(),
+            "missing delegation exchange")
+    if not old:
+        grants[key] = {"envelope": envelope}
+        queue.save()
+
+
+def active_grant(queue, key):
+    grant = queue.data.get("grants", {})[key]
+    require(not grant.get("revocation"), "grant revoked")
+    body, config, project = verify(queue.directory, grant["envelope"])
+    require(dt.datetime.fromisoformat(body["expires"]) > dt.datetime.now(dt.timezone.utc), "grant expired")
+    return body, config, project
+
+
+def delegate(queue, grant_id, request, api):
+    grant, config, project = active_grant(queue, grant_id)
+    token = request["token"]
+    require(isinstance(token, str) and re.fullmatch(r"[0-9a-f]{64}", token)
+            and hmac.compare_digest(digest(token.encode()), grant["token_sha256"]), "unauthorized delegate")
+    key = request["id"]
+    owned = {k: t for k, t in queue.tasks.items() if t.get("conductor", {}).get("grant") == grant_id}
+    if request["action"] == "track":
+        after = request.get("after", 0)
+        require(type(after) is int and after >= 0, "invalid cursor")
+        result = track(owned, key, after)
+        result["receipts"] = [
+            {k: row[k] for k in ("provider", "model", "tokens", "result", "handoff") if k in row}
+            for event in unique_events(owned[key]) if event.get("sequence", 0) > after
+            for row in event.get("worker_receipts", [])
+        ][:100]
+        return result
+    require(request["action"] == "submit", "invalid delegated action")
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", key), "invalid task ID")
+    template = request["template"]
+    entry = grant["templates"][template]
+    parent = request.get("parent")
+    if entry.get("after") is None:
+        require(parent is None, "unexpected parent")
+    else:
+        require(parent in owned and owned[parent]["state"] in ("failed", "succeeded", "timeout")
+                and owned[parent]["conductor"]["request"]["template"] == entry["after"], "invalid parent")
+    body = {**entry, "id": key, "template": template, "parent": parent,
+            "project": grant["project"], "requester": grant["requester"], "approver": grant["approver"],
+            "priority": 0, "depends_on": []}
+    fingerprint = digest(json.dumps([grant_id, body], sort_keys=True, allow_nan=False).encode())
+    require(key in owned or len(owned) < grant["max_tasks"], "grant task limit")
+    admit(queue, body, config, project, fingerprint, api, grant=grant_id)
+    return track(queue.tasks, key, 0)
+
+
+def service_delegation(queue, api):
+    """Process requests under the queue lock using the existing operator tick."""
+    grants = queue.data.get("grants", {})
+    for task in queue.tasks.values():
+        key = task.get("conductor", {}).get("grant")
+        if key and grants.get(key, {}).get("revocation"):
+            if task["state"] == "running" and not task.get("cancel_requested"):
+                task["cancel_requested"] = True
+                queue.event(task, "cancel_requested", grant=key)
+            elif task["state"] in ("queued", "blocked", "interrupted"):
+                task["manual_block"] = True
+                queue.change(task, "cancelled", "grant revoked", grant=key)
+    if not grants:
+        return
+    config = parse(read(queue.directory / "conductor.json"))
+    root = Path(config["delegation_exchange"])
+    require(root.is_absolute() and root.resolve(strict=True) == root, "invalid delegation exchange")
+    for key in grants:
+        inbox, outbox = root / key / "inbox", root / key / "outbox"
+        if not inbox.is_dir() or not outbox.is_dir():
+            continue
+        require(inbox.resolve(strict=True) == inbox and outbox.resolve(strict=True) == outbox,
+                "redirected delegation exchange")
+        for index, path in enumerate(inbox.iterdir()):
+            if index >= 32:
+                break
+            if not re.fullmatch(r"[0-9a-f]{32}\.json", path.name) or path.is_symlink() or not path.is_file():
+                continue
+            reply = outbox / path.name
+            if not reply.exists():
+                try:
+                    response = {"ok": True, "task": delegate(queue, key, parse(read(path)), api)}
+                except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+                    response = {"ok": False, "error": "unauthorized or invalid delegated request"}
+                api.alethe.atomic_write_json(reply, response)
+            path.unlink(missing_ok=True)
 
 
 def unique_events(task):
@@ -233,11 +363,12 @@ def unique_events(task):
         yield event
 
 
-def balance(tasks, project=None):
+def balance(tasks, project=None, grant=None):
     actual = pending = unknown = reviewed = 0
     for task in tasks.values():
         meta = task.get("conductor")
-        if not meta or project is not None and meta["project"] != project:
+        if (not meta or (project is not None and meta["project"] != project)
+                or (grant is not None and meta.get("grant") != grant)):
             continue
         pending += task.get("reservation", 0)
         for event in unique_events(task):
@@ -256,7 +387,13 @@ def balance(tasks, project=None):
 
 def reserve(queue, task, profile, account):
     meta = task["conductor"]
-    body, config, project = verify(queue.directory, meta["envelope"])
+    grant_id = meta.get("grant")
+    if grant_id:
+        grant, config, project = active_grant(queue, grant_id)
+        body = meta["request"]
+        require(grant["project"] == body["project"], "grant project changed")
+    else:
+        body, config, project = verify(queue.directory, meta["envelope"])
     route = project["routes"][body["tier"]]
     for key in body["context"]:
         check_inputs(project["sources"][key])
@@ -272,10 +409,15 @@ def reserve(queue, task, profile, account):
         totals = balance(queue.tasks, name)
         require(not totals["unknown_attempts"], "unreported usage needs review")
         require(totals["reported"] + totals["reviewed_debits"] + totals["reserved"] + route["estimate"] <= cap, "budget exhausted")
+    if grant_id:
+        require(not any(e["event"] == "dispatch" for e in task["history"]), "delegated attempt already dispatched")
+        totals = balance(queue.tasks, grant=grant_id)
+        require(not totals["unknown_attempts"] and totals["reported"] + totals["reviewed_debits"]
+                + totals["reserved"] + route["estimate"] <= grant["tokens"], "grant budget exhausted")
     require(meta["provider"] == route["provider"] and meta["tools"] == route.get("tools", []),
             "provider profile changed")
     require(bool(meta.get("read_context_only")) == bool(route.get("read_context_only")), "route changed")
-    return sid, route["estimate"], provider_environment(task, profile)
+    return sid, route["estimate"], provider_environment(task, profile, route)
 
 
 def settle(task, details):
@@ -334,15 +476,17 @@ def snapshot(directory, destination):
     return dict(tasks=len(journal["tasks"]), sha256=manifest["queue.json"])
 
 
-def provider_environment(task, profile):
+def provider_environment(task, profile, route=None):
     if "conductor" not in task:
         return {}
     result = {"OPENAI_API_KEY": None, "CODEX_API_KEY": None, "LIA_CONDUCTOR_CONTEXT_ONLY": None}
     if task["conductor"].get("read_context_only"):
         result["LIA_CONDUCTOR_CONTEXT_ONLY"] = "1"
     if task["conductor"]["provider"] == "claude":
-        home = profile / "claude"
-        require(home.is_dir(), "missing dedicated Claude profile")
+        configured = (route or {}).get("claude_config_dir")
+        home = Path(configured) if configured else profile / "claude"
+        require(home.is_absolute() and home.resolve(strict=True) == home and home.is_dir(),
+                "invalid dedicated Claude profile")
         result.update(ANTHROPIC_BASE_URL=None, ANTHROPIC_MODEL=None, CLAUDE_CODE_USE_AUTH_TOKEN=None,
                       CLAUDE_CONFIG_DIR=str(home), ANTHROPIC_API_KEY=None,
                       ANTHROPIC_AUTH_TOKEN=None, CLAUDE_CODE_OAUTH_TOKEN=None,
@@ -393,3 +537,55 @@ def track(tasks, key, after):
     return dict(id=key, state=task["state"], reason=task.get("reason"), attempts=task["attempts"],
                 reserved=task.get("reservation"), events=events,
                 cursor=events[-1]["sequence"] if events else after)
+
+
+def exchange_request(exchange, grant, credential, request, wait):
+    require(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", grant), "invalid grant ID")
+    token = read(credential, 256).decode("ascii").strip()
+    require(re.fullmatch(r"[0-9a-f]{64}", token), "invalid credential file")
+    box = exchange / grant
+    name = uuid.uuid4().hex
+    pending = box / "inbox" / (name + ".tmp")
+    ready = pending.with_suffix(".json")
+    with pending.open("x", encoding="utf-8") as stream:
+        json.dump({**request, "token": token}, stream)
+    pending.rename(ready)
+    reply = box / "outbox" / ready.name
+    deadline = time.monotonic() + wait
+    while not reply.is_file() and time.monotonic() < deadline:
+        time.sleep(0.25)
+    return parse(read(reply, 262144)) if reply.is_file() else {"pending": reply.name}
+
+
+def exchange_cli():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Use an operator-issued Conductor grant")
+    parser.add_argument("--exchange", required=True, type=Path)
+    parser.add_argument("--grant", required=True)
+    parser.add_argument("--credential", required=True, type=Path)
+    parser.add_argument("--wait", default=0, type=int)
+    commands = parser.add_subparsers(dest="action", required=True)
+    submit = commands.add_parser("submit")
+    submit.add_argument("id")
+    submit.add_argument("template")
+    submit.add_argument("--parent")
+    track_cmd = commands.add_parser("track")
+    track_cmd.add_argument("id")
+    track_cmd.add_argument("--after", type=int, default=0)
+    args = vars(parser.parse_args())
+    wait = args.pop("wait")
+    if not 0 <= wait <= 45:
+        parser.error("--wait must be between 0 and 45 seconds")
+    try:
+        response = exchange_request(args.pop("exchange"), args.pop("grant"),
+                                    args.pop("credential"), args, wait)
+        print(json.dumps(response))
+        return 2 if response.get("ok") is False else 0
+    except (OSError, ValueError, TypeError) as error:
+        print(f"delegation request failed: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(exchange_cli())
