@@ -4,7 +4,7 @@ Coleta CPU e memória de **PIDs explicitamente informados**, em Windows PowerShe
 
 ## Uso
 
-Na raiz `J:\Lia-Project`, com os PIDs reais que o responsável escolheu observar:
+Na raiz do checkout do Lia Project, com os PIDs reais que o responsável escolheu observar:
 
 ```powershell
 # Substitua 1234 e 5678 por PIDs existentes; não são valores detectados.
@@ -20,7 +20,7 @@ Não alterar política de execução do sistema para usar o coletor. Rodar no Po
 
 `DurationSeconds`: 1–86400. `IntervalSeconds`: 0,1–3600, menor ou igual à duração. A primeira amostra tem CPU `unavailable/first_sample`, pois não há delta anterior. `ScenarioLabel` é um rótulo declarado pelo responsável, de 1–64 caracteres ASCII alfanuméricos, `_` ou `-`; o script não confirma que o cenário descrito esteja acontecendo.
 
-`OutputRoot` padrão: `J:\lia-evidence`, fora do repositório. Cada execução cria uma pasta UTC+rótulo+GUID nova e usa criação exclusiva para os arquivos. Não sobrescreve pastas anteriores, não limpa evidências e rejeita saída no repositório ou através de junction/symlink existente na ancestralidade. Proteção não se destina a resistir a outro processo malicioso trocando diretórios simultaneamente.
+`OutputRoot` padrão: pasta `_evidence` ao lado do checkout, fora do repositório. Use `-OutputRoot` para reaproveitar um diretório de evidências existente. Cada execução cria uma pasta UTC+rótulo+GUID nova e usa criação exclusiva para os arquivos. Não sobrescreve pastas anteriores, não limpa evidências e rejeita saída no repositório ou através de junction/symlink existente na ancestralidade. Proteção não se destina a resistir a outro processo malicioso trocando diretórios simultaneamente.
 
 ## Arquivos e unidades
 

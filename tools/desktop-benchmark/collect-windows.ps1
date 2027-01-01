@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z')]
     [string] $ScenarioLabel,
-    [string] $OutputRoot = 'J:\lia-evidence',
+    [string] $OutputRoot = (Join-Path $PSScriptRoot '..\..\..\_evidence'),
     [switch] $IncludeGpu,
     [switch] $IncludePrivateWorkingSet
 )

@@ -9,7 +9,7 @@ Aplique a diretriz canônica “Git como fonte de verdade e retenção mínima�
 
 ## CI/CD local-first
 
-Antes de testes, builds, push ou CI, siga a [política do Lia Agent Hub](https://github.com/BloomRX/Lia-AgentHub/blob/5cc4064e136f4437170054f71d840dd9996958c1/docs/operations/LOCAL-FIRST-CI-CD.md) (revisão `5cc4064`, PR #11 em revisão): validação local primeiro, gates obrigatórios preservados, evidência por SHA, orçamento adicional zero e nenhum runner no computador pessoal sem isolamento e autorização.
+Antes de testes, builds, push ou CI, siga a [política do Lia Agent Hub](https://github.com/BloomRX/Lia-AgentHub/blob/58c5afe5c05f38d7d89b061d08d3b95e84510c58/docs/operations/LOCAL-FIRST-CI-CD.md) (revisão `58c5afe`, integrada pela PR #11): validação local primeiro, gates obrigatórios preservados, evidência por SHA, orçamento adicional zero e nenhum runner no computador pessoal sem isolamento e autorização.
 
 ## Entrada vigente na main
 
@@ -30,7 +30,7 @@ e as proteções de cofre, credenciais, IPC, origem e consentimento.
 - Projeto ativo desde 02/12/2026: [Lia Ecosystem Design Foundation v2](https://stitch.google.com/projects/16024010420848713258), ID `16024010420848713258`, modo nativo Stitch Agent. O projeto anterior (`2609333465053449490`) é só referência histórica.
 - A Lia Design Foundation V1.2.0-FROZEN continua sendo a especificação canônica até a aprovação formal de uma sucessora.
 - Não implemente automaticamente designs que ainda não foram aprovados. Direção criativa, design, UI/UX, componentes e prototipagem ficam com ChatGPT + Stitch Agent. Implementação, integração, validação funcional e testes ficam com Claude + Codex.
-- Não presuma que as capacidades do Stitch anterior valem no modo Stitch Agent. O estado da integração (MCP com 18 ferramentas, leitura ao vivo de 02/12/2026, o que foi recuperado e os limites) está em `J:\Lia\Stitch-Design-Hub\docs\LIA-STITCH-ACTIVE-PROJECT.md`, e os IDs das telas e do design system em `J:\Lia\Stitch-Design-Hub\specs\STITCH-V2-RETRIEVAL-MAP.json`, ambos fora deste repositório. Consulte só a tela ou o componente necessário (não baixe o projeto inteiro) e não implemente telas `NEEDS_REVIEW` sem aprovação humana. No Claude Code deste computador, o servidor `stitch` do perfil do usuário é um intermediário somente leitura (só `get_project`, `get_screen`, `list_screens`, `list_projects`, `list_design_systems` e `download_file`; escrita é recusada) e o subagente `stitch-reader` consulta o design sem encher o contexto; gerar, editar ou apagar no Stitch é do Dev e do Stitch Agent. Detalhes em `J:\Lia\Stitch-Design-Hub\docs\LIA-STITCH-CLAUDE-INTEGRATION.md`.
+- Consulte o [manifesto visual](https://github.com/BloomRX/Stitch-Design-Hub/blob/main/docs/REVISOES-VISUAIS.md) e o [procedimento de transferência seletiva](https://github.com/BloomRX/Stitch-Design-Hub/blob/main/docs/TRANSFERENCIA-STITCH.md). Recupere apenas a tela ou o componente necessário. Use o intermediário somente leitura quando configurado e encaminhe alterações no Stitch ao responsável pelo design. Preserve o estado NEEDS_REVIEW até o aceite humano.
 
 Você é a principal Agent AI responsável pelo desenvolvimento do projeto LIA.
 
